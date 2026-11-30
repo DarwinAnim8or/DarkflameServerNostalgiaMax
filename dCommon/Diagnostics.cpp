@@ -5,6 +5,7 @@
 
 #include <Windows.h>
 #include <Dbghelp.h>
+#pragma comment(lib, "dbghelp.lib")
 
 #include "Game.h"
 #include "dLogger.h"
@@ -50,7 +51,60 @@ void make_minidump(EXCEPTION_POINTERS* e) {
     return;
 }
 
+// Log the crashing thread's stack (function, file:line from the PDB). There is usually no debugger around to read
+// the minidump, so this is what tells us where a world server died.
+static void log_crash_stack(EXCEPTION_POINTERS* e) {
+    if (e == nullptr || Game::logger == nullptr) return;
+
+    Game::logger->Log("Crash", "Exception 0x%08lX at %p\n", e->ExceptionRecord->ExceptionCode, e->ExceptionRecord->ExceptionAddress);
+
+    const auto process = GetCurrentProcess();
+    const auto thread = GetCurrentThread();
+    SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_DEFERRED_LOADS | SYMOPT_UNDNAME);
+    SymInitialize(process, nullptr, TRUE);
+
+    CONTEXT context = *e->ContextRecord;
+    STACKFRAME64 frame = {};
+#ifdef _M_X64
+    const DWORD machine = IMAGE_FILE_MACHINE_AMD64;
+    frame.AddrPC.Offset = context.Rip;
+    frame.AddrFrame.Offset = context.Rbp;
+    frame.AddrStack.Offset = context.Rsp;
+#else
+    const DWORD machine = IMAGE_FILE_MACHINE_I386;
+    frame.AddrPC.Offset = context.Eip;
+    frame.AddrFrame.Offset = context.Ebp;
+    frame.AddrStack.Offset = context.Esp;
+#endif
+    frame.AddrPC.Mode = AddrModeFlat;
+    frame.AddrFrame.Mode = AddrModeFlat;
+    frame.AddrStack.Mode = AddrModeFlat;
+
+    char symbolBuffer[sizeof(SYMBOL_INFO) + 256] = {};
+    auto* symbol = reinterpret_cast<SYMBOL_INFO*>(symbolBuffer);
+    symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
+    symbol->MaxNameLen = 255;
+
+    for (int i = 0; i < 32; i++) {
+        if (!StackWalk64(machine, process, thread, &frame, &context, nullptr, SymFunctionTableAccess64, SymGetModuleBase64, nullptr)) break;
+        if (frame.AddrPC.Offset == 0) break;
+
+        DWORD64 displacement = 0;
+        const char* name = SymFromAddr(process, frame.AddrPC.Offset, &displacement, symbol) ? symbol->Name : "?";
+
+        IMAGEHLP_LINE64 line = {};
+        line.SizeOfStruct = sizeof(line);
+        DWORD lineDisplacement = 0;
+        if (SymGetLineFromAddr64(process, frame.AddrPC.Offset, &lineDisplacement, &line)) {
+            Game::logger->Log("Crash", "  [%02d] %s (%s:%lu)\n", i, name, line.FileName, line.LineNumber);
+        } else {
+            Game::logger->Log("Crash", "  [%02d] %s\n", i, name);
+        }
+    }
+}
+
 LONG CALLBACK unhandled_handler(EXCEPTION_POINTERS* e) {
+    log_crash_stack(e);
     make_minidump(e);
     if (Game::logger)
         Game::logger->Flush(); // Flush our log if we have one, before exiting.

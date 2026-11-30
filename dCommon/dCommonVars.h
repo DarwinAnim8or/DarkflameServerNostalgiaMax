@@ -340,15 +340,16 @@ enum eCombatState {
 };
 
 enum eControlSceme {
-	SCHEME_A,
-	SCHEME_D,
-	SCHEME_GAMEPAD,
-	SCHEME_E,
-	SCHEME_FPS,
-	SCHEME_DRIVING,
-	SCHEME_TAMING,
-	SCHEME_MODULAR_BUILD,
-	SCHEME_WEAR_A_ROBOT //== freecam? 
+	SCHEME_A = 0,
+	SCHEME_D = 1,
+	SCHEME_GAMEPAD = 2,
+	SCHEME_E = 3,
+	SCHEME_FPS = 4,
+	SCHEME_DRIVING = 5,
+	SCHEME_FLIGHT = 6, // alpha factory 0x00d7b060: 6 builds LWOControlSchemeFlight, 7 Taming
+	SCHEME_TAMING = 7,
+	SCHEME_MODULAR_BUILD = 8,
+	SCHEME_WEAR_A_ROBOT = 9 //== freecam? 
 };
 
 enum eStunState {
@@ -365,54 +366,104 @@ enum eNotifyType {
     NOTIFY_TYPE_NAMINGPET
 };
 
+// Component type ids of the 0.179.12 alpha client (factory-verified in reference_only/components/_OVERVIEW.md).
+// The alpha ids match the classic eReplicaComponentType values for ids 1..74; the alpha has no Buff component
+// (id 7 is LWODestroyableComponent there — here COMPONENT_TYPE_BUFF keeps id 7 as the registry query key for the
+// DestructibleComponent row, while the destroyable component itself is stored under COMPONENT_TYPE_DESTROYABLE).
 enum eReplicaComponentType : int32_t {
-    COMPONENT_TYPE_CONTROLLABLE_PHYSICS     = 1,            //!< The ControllablePhysics Component
-    COMPONENT_TYPE_RENDER                   = 2,            //!< The Render Component
-    COMPONENT_TYPE_SIMPLE_PHYSICS           = 3,            //!< The SimplePhysics Component
-    COMPONENT_TYPE_CHARACTER                = 4,            //!< The Character Component
-    COMPONENT_TYPE_SCRIPT                   = 5,            //!< The Script Component
-    COMPONENT_TYPE_BOUNCER                  = 6,            //!< The Bouncer Component
-    COMPONENT_TYPE_BUFF                     = 7,            //!< The Buff Component
-    COMPONENT_TYPE_SKILL                    = 9,            //!< The Skill Component
-	COMPONENT_TYPE_ITEM                     = 11,           //!< The Item Component
-    COMPONENT_TYPE_VENDOR                   = 16,           //!< The Vendor Component
-    COMPONENT_TYPE_INVENTORY                = 17,           //!< The Inventory Component
-    COMPONENT_TYPE_SHOOTING_GALLERY         = 19,           //!< The Shooting Gallery Component
-    COMPONENT_TYPE_RIGID_BODY_PHANTOM_PHYSICS   = 20,       //!< The RigidBodyPhantomPhysics Component
-    COMPONENT_TYPE_COLLECTIBLE              = 23,           //!< The Collectible Component
-    COMPONENT_TYPE_MOVING_PLATFORM          = 25,           //!< The MovingPlatform Component
-    COMPONENT_TYPE_PET                      = 26,           //!< The Pet Component
-    COMPONENT_TYPE_VEHICLE_PHYSICS          = 30,           //!< The VehiclePhysics Component
-	COMPONENT_TYPE_MOVEMENT_AI              = 31,           //!< The MovementAI Component
-	COMPONENT_TYPE_PROPERTY                 = 36,           //!< The Property Component
-    COMPONENT_TYPE_SCRIPTED_ACTIVITY        = 39,           //!< The ScriptedActivity Component
-    COMPONENT_TYPE_PHANTOM_PHYSICS          = 40,           //!< The PhantomPhysics Component
-    COMPONENT_TYPE_PROPERTY_ENTRANCE        = 43,           //!< The PhantomPhysics Component
-	COMPONENT_TYPE_PROPERTY_MANAGEMENT      = 45,           //!< The PropertyManagement Component
-    COMPONENT_TYPE_REBUILD                  = 48,           //!< The Rebuild Component
-    COMPONENT_TYPE_SWITCH                   = 49,           //!< The Switch Component
-    COMPONENT_TYPE_ZONE_CONTROL             = 50,           //!< The ZoneControl Component
-	COMPONENT_TYPE_PACKAGE                  = 53,           //!< The Package Component
+    COMPONENT_TYPE_CONTROLLABLE_PHYSICS     = 1,            //!< LWOControllablePhysComponent
+    COMPONENT_TYPE_RENDER                   = 2,            //!< LWOBaseRenderComponent (alpha slot-5 empty: 0 replica bits)
+    COMPONENT_TYPE_SIMPLE_PHYSICS           = 3,            //!< LWOSimplePhysComponent
+    COMPONENT_TYPE_CHARACTER                = 4,            //!< LWOCharacterComponent (serializes minifig appearance in the alpha)
+    COMPONENT_TYPE_SCRIPT                   = 5,            //!< LWOScriptComponent (ScriptNetworkVarUpdate table)
+    COMPONENT_TYPE_BOUNCER                  = 6,            //!< LWOBouncerComponent (flag + collisionEnabled bit)
+    COMPONENT_TYPE_BUFF                     = 7,            //!< alpha id 7 = LWODestroyableComponent; used here as registry key for the DestructibleComponent row
+    COMPONENT_TYPE_GHOST                    = 8,            //!< LWOGhostComponent (client-side auto-add, 0 replica bits)
+    COMPONENT_TYPE_SKILL                    = 9,            //!< LWOSkillComponent (0 replica bits)
+    COMPONENT_TYPE_SPAWNER                  = 10,           //!< LWOSpawnerComponent (0 replica bits)
+    COMPONENT_TYPE_ITEM                     = 11,           //!< LWOItemComponent (0 replica bits)
+    COMPONENT_TYPE_MODULAR_BUILD            = 12,           //!< LWOModularBuildComponent (0 replica bits)
+    COMPONENT_TYPE_VENDOR                   = 16,           //!< LWOVendorComponent (0 replica bits)
+    COMPONENT_TYPE_INVENTORY                = 17,           //!< LWOInventoryComponent (consumables + placed models)
+    COMPONENT_TYPE_PROJECTILE_PHYSICS       = 18,           //!< LWOProjectilePhysComponent
+    COMPONENT_TYPE_SHOOTING_GALLERY         = 19,           //!< LWOShootingGalleryComponent (activity base + camera/firing state)
+    COMPONENT_TYPE_RIGID_BODY_PHANTOM_PHYSICS   = 20,       //!< LWORigidBodyPhantomComponent
+    COMPONENT_TYPE_DROP_EFFECT              = 21,           //!< LWODropEffectComponent (0 replica bits)
+    COMPONENT_TYPE_CHEST                    = 22,           //!< LWOChestComponent (isCon: owner objId + lootSourceId)
+    COMPONENT_TYPE_COLLECTIBLE              = 23,           //!< LWOCollectibleComponent (isCon: u16 collectibleId)
+    COMPONENT_TYPE_BLUEPRINT                = 24,           //!< LWOBlueprintComponent (isCon: full metadata block)
+    COMPONENT_TYPE_MOVING_PLATFORM          = 25,           //!< LWOPlatformComponent (early name of MovingPlatform)
+    COMPONENT_TYPE_PET                      = 26,           //!< LWOPetComponent (state block)
+    COMPONENT_TYPE_PLATFORM_BOUNDARY        = 27,           //!< LWOPlatformBoundaryComponent (0 replica bits)
+    COMPONENT_TYPE_MODULE                   = 28,           //!< LWOModuleComponent (0 replica bits)
+    COMPONENT_TYPE_ARCADE                   = 29,           //!< LWOArcadeComponent (0 replica bits)
+    COMPONENT_TYPE_VEHICLE_PHYSICS          = 30,           //!< LWOHavokVehiclePhysicsComponent (base phys + 4 construction fields / wheel locks)
+    COMPONENT_TYPE_MOVEMENT_AI              = 31,           //!< LWOMovementAIComponent (0 replica bits)
+    COMPONENT_TYPE_EXHIBIT                  = 32,           //!< LWOExhibitComponent (0 replica bits)
+    COMPONENT_TYPE_OVERHEAD_ICON            = 33,           //!< LWOOverheadIconComponent (client-side auto-add, 0 replica bits)
+    COMPONENT_TYPE_PET_CONTROL              = 34,           //!< LWOPetControlComponent (player-local, 0 replica bits)
+    COMPONENT_TYPE_MINIFIG                  = 35,           //!< LWOMinifigComponent (0 replica bits; appearance is on CHARACTER)
+    COMPONENT_TYPE_PROPERTY                 = 36,           //!< LWOPropertyComponent (0 replica bits)
+    COMPONENT_TYPE_PET_CREATOR              = 37,           //!< LWOPetCreatorComponent (0 replica bits)
+    COMPONENT_TYPE_MODEL_BUILDER            = 38,           //!< LWOModelBuilderComponent (0 replica bits)
+    COMPONENT_TYPE_SCRIPTED_ACTIVITY        = 39,           //!< LWOScriptedActivityComponent (activity users)
+    COMPONENT_TYPE_PHANTOM_PHYSICS          = 40,           //!< LWOPhanPhysComponent (early name of PhantomPhysics)
+    COMPONENT_TYPE_SPRING_PAD               = 41,           //!< LWOSpringPadComponent (0 replica bits)
+    COMPONENT_TYPE_MODEL                    = 42,           //!< LWOB3BehaviorsComponent (hasState flag + state32; early model-behavior form)
+    COMPONENT_TYPE_PROPERTY_ENTRANCE        = 43,           //!< LWOPropertyEntranceComponent
+    COMPONENT_TYPE_FX                       = 44,           //!< LWOFXComponent (client-side auto-add; isCon: effect list)
+    COMPONENT_TYPE_PROPERTY_MANAGEMENT      = 45,           //!< LWOPropertyManagementComponent
+    COMPONENT_TYPE_VEHICLE_PHYSICS_ALT      = 46,           //!< LWOVehiclePhysicsComponent (base phys transform only)
+    COMPONENT_TYPE_PHYSICS_SYSTEM           = 47,           //!< LWOPhysicsSystemComponent (transform block)
+    COMPONENT_TYPE_REBUILD                  = 48,           //!< LWOQuickBuildComponent (activity base + quickbuild state)
+    COMPONENT_TYPE_SWITCH                   = 49,           //!< LWOSwitchComponent (0 replica bits in the alpha)
+    COMPONENT_TYPE_MINIGAME_CONTROL         = 50,           //!< LWOMinigameComponent / zone-control id (activity users)
+    COMPONENT_TYPE_CHANGELING_BUILD         = 51,           //!< LWOChangelingBuildComponent (0 replica bits)
+    COMPONENT_TYPE_CHOICE_BUILD             = 52,           //!< LWOChoiceBuildComponent (flag + state/selected/reserved)
+    COMPONENT_TYPE_PACKAGE                  = 53,           //!< The Package Component
+    COMPONENT_TYPE_SOUND_REPEATER           = 54,           //!< LWOSoundRepeaterComponent (isCon: music cues/params + 2D ambients)
+    COMPONENT_TYPE_SOUND_AMBIENT_2D         = 55,           //!< LWOSoundAmbient2DComponent (0 replica bits)
+    COMPONENT_TYPE_SOUND_AMBIENT_3D         = 56,           //!< (absent in the alpha)
+    COMPONENT_TYPE_PRECONDITION             = 57,           //!< LWOPreconditionComponent
     COMPONENT_TYPE_PLAYER_FLAG              = 58,           //!< The PlayerFlag Component
-    COMPONENT_TYPE_BASE_COMBAT_AI           = 60,           //!< The BaseCombatAI Component
-    COMPONENT_TYPE_MODULE_ASSEMBLY          = 61,           //!< The ModuleAssembly Component
-	COMPONENT_TYPE_PROPERTY_VENDOR          = 65,           //!< The PropertyVendor Component
-    COMPONENT_TYPE_ROCKET_LAUNCH            = 67,           //!< The RocketLaunch Component
-    COMPONENT_TYPE_RACING_CONTROL           = 71,           //!< The RacingControl Component
-    COMPONENT_TYPE_MISSION_OFFER            = 73,           //!< The MissionOffer Component
-    COMPONENT_TYPE_EXHIBIT                  = 75,           //!< The Exhibit Component
-    COMPONENT_TYPE_RACING_STATS             = 74,           //!< The Exhibit Component
+    COMPONENT_TYPE_CUSTOM_BUILD_ASSEMBLY    = 59,           //!< LWOCustomBuildAssemblyComponent (0 replica bits)
+    COMPONENT_TYPE_BASE_COMBAT_AI           = 60,           //!< LWOBaseCombatAIComponent (0 replica bits)
+    COMPONENT_TYPE_MODULE_ASSEMBLY          = 61,           //!< LWOModuleAssemblyComponent (0 replica bits)
+    COMPONENT_TYPE_SHOWCASE_MODEL_HANDLER   = 62,           //!< LWOShowcaseModelHandlerComponent (0 replica bits)
+    COMPONENT_TYPE_GENERIC_ACTIVATOR        = 64,           //!< LWOGenericActivatorComponent (0 replica bits)
+    COMPONENT_TYPE_PROPERTY_VENDOR          = 65,           //!< LWOPropertyVendorComponent
+    COMPONENT_TYPE_HF_LIGHT_DIRECTION_GADGET = 66,          //!< LWOHFLightDirectionGadgetComponent (0 replica bits)
+    COMPONENT_TYPE_ROCKET_LAUNCH            = 67,           //!< LWORocketLaunchComponent (early name of RocketLaunchpadControl)
+    COMPONENT_TYPE_ROCKET_LANDING           = 68,           //!< LWORocketLandingComponent (0 replica bits)
+    COMPONENT_TYPE_DROPPED_LOOT             = 70,           //!< LWODroppedLootComponent (0 replica bits)
+    COMPONENT_TYPE_RACING_CONTROL           = 71,           //!< LWORacingControlComponent (activity users)
+    COMPONENT_TYPE_FACTION_TRIGGER          = 72,           //!< LWOFactionTriggerComponent (0 replica bits)
+    COMPONENT_TYPE_MISSION_OFFER            = 73,           //!< LWOMissionOfferComponent (client-side auto-add, 0 replica bits)
+    COMPONENT_TYPE_RACING_STATS             = 74,           //!< LWORacingStatsComponentCommon (0 replica bits)
+    COMPONENT_TYPE_LUP_EXHIBIT              = 75,           //!< The LUP Exhibit Component
     COMPONENT_TYPE_SOUND_TRIGGER            = 77,           //!< The Sound Trigger Component
-	COMPONENT_TYPE_PROXIMITY_MONITOR        = 78,           //!< The Proximity Monitor Component
-    COMPONENT_TYPE_MISSION                  = 84,           //!< The Mission Component
-    COMPONENT_TYPE_ROCKET_LAUNCH_LUP        = 97,           //!< The LUP Launchpad Componen
+    COMPONENT_TYPE_PROXIMITY_MONITOR        = 78,           //!< LWOProximityMonitorComponent (client-side auto-add, 0 replica bits)
+    COMPONENT_TYPE_CHAT_BUBBLE              = 80,           //!< LWOChatBubbleComponent (player-local, 0 replica bits)
+    COMPONENT_TYPE_FRIENDS_LIST             = 81,           //!< LWOFriendsListComponent (player-local, 0 replica bits)
+    COMPONENT_TYPE_GUILD                    = 82,           //!< LWOGuildComponent (player-local, 0 replica bits)
+    COMPONENT_TYPE_MISSION                  = 84,           //!< LWOMissionComponent (player-local, 0 replica bits)
+    COMPONENT_TYPE_PATHFINDING_CONTROL      = 86,           //!< LWOPathfindingControlComponent (0 replica bits)
+    COMPONENT_TYPE_PLAYER_PET_TAMING        = 87,           //!< LWOPlayerPetTamingComponent (player-local, 0 replica bits)
+    COMPONENT_TYPE_PROPERTY_EDITOR          = 88,           //!< LWOPropertyEditorComponent (player-local, 0 replica bits)
+    COMPONENT_TYPE_SKINNED_RENDER           = 89,           //!< LWOSkinnedRenderComponent (0 replica bits)
+    COMPONENT_TYPE_SLASH_COMMAND            = 90,           //!< LWOSlashCommandComponent (player-local, 0 replica bits)
+    COMPONENT_TYPE_TEAMS                    = 92,           //!< LWOTeamsComponent (player-local, 0 replica bits)
+    COMPONENT_TYPE_TEXT_EFFECT              = 93,           //!< LWOTextEffectComponent (player-local, 0 replica bits)
+    COMPONENT_TYPE_TRADE                    = 94,           //!< LWOTradeComponent (player-local, 0 replica bits)
+    COMPONENT_TYPE_USER_CONTROL             = 95,           //!< LWOUserControlComponent (player-local, 0 replica bits)
+    COMPONENT_TYPE_IGNORE_LIST              = 96,           //!< LWOIgnoreListComponent (player-local, 0 replica bits)
+    COMPONENT_TYPE_ROCKET_LAUNCH_LUP        = 97,           //!< The LUP Launchpad Component
     COMPONENT_TYPE_RAIL_ACTIVATOR           = 104,
-    COMPONENT_TYPE_POSSESSOR                = 107,          //!< The Component 107
-    COMPONENT_TYPE_POSSESSABLE              = 108,          //!< The Component 108
-	COMPONENT_TYPE_BUILD_BORDER             = 114,          //!< The Build Border Component
-    COMPONENT_TYPE_DESTROYABLE              = 1000,         //!< The Destroyable Component
-
-    COMPONENT_TYPE_MODEL = 5398484 //look man idk
+    COMPONENT_TYPE_POSSESSOR                = 107,          //!< The Possessor Component
+    COMPONENT_TYPE_POSSESSABLE              = 108,          //!< The Possessable Component
+    COMPONENT_TYPE_BUILD_BORDER             = 114,          //!< The Build Border Component
+    COMPONENT_TYPE_DESTROYABLE              = 1000,         //!< The Destroyable Component (server-side map key; alpha wire id is 7)
+    COMPONENT_TYPE_PICO                     = 5398485,      //!< Alpha-only LWOPicoComponent (no replica id in the alpha)
 };
 
 /**

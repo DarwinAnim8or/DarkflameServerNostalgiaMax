@@ -318,6 +318,18 @@ protected:
 
 	bool m_IsGhostingCandidate = false;
 
+	// Whether the alpha client creates a script component (id 5) for this object, i.e. reads its replica bit.
+	bool m_ClientHasScriptComponent = false;
+
+	// Components the alpha client builds from its own data/LDF (ObjectLoader2, verified in LEGO_MMOG):
+	// a DESTROYABLE registry row puts the destroyable in the ordered loop; otherwise a smashable object (LDF
+	// is_smashable, else a quick build) gets one appended after the loop (FUN_00821d90); LDF trigger_id appends a
+	// TRIGGER read last (FUN_00822f90 -> 0x00d780b0); FX only exists when the render loader builds it (FUN_00820a00).
+	bool m_ClientHasDestroyableInLoop = false;
+	bool m_ClientSmashable = false;
+	bool m_ClientHasTrigger = false;
+	bool m_ClientHasFX = false;
+
 	int8_t m_Observers = 0;
 
 	/*

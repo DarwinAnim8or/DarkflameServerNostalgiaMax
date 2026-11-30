@@ -78,10 +78,12 @@ void Level::ReadChunks(std::ifstream & file) {
 				Header header;
 				header.id = ChunkTypeID::FileInfo; //I guess?
 				FileInfoChunk* fileInfo = new FileInfoChunk();
+				// Layout verified against the 0.179 client reader (0x0082d6a0 and its section readers).
 				BinaryIO::BinaryRead(file, header.chunkVersion);
 				BinaryIO::BinaryRead(file, header.chunkType);
-				file.ignore(1);
-				BinaryIO::BinaryRead(file, fileInfo->revision);
+				uint8_t headerFlag = 0; // client +0x40; when set, the point-list section (0x0082e630) is absent
+				if (header.chunkVersion >= 0x20) BinaryIO::BinaryRead(file, headerFlag);
+				if (header.chunkVersion > 0x24) BinaryIO::BinaryRead(file, fileInfo->revision);
 
 				if (header.chunkVersion >= 45) file.ignore(4);
 				file.ignore(4 * (4 * 3));
@@ -112,11 +114,13 @@ void Level::ReadChunks(std::ifstream & file) {
 				}
 				
 				if (header.chunkVersion < 42) {
-					file.ignore(3 * 4);
+					BinaryIO::BinaryRead(file, m_StartPos);
 
 					if (header.chunkVersion >= 33) {
-						file.ignore(4 * 4);
+						BinaryIO::BinaryRead(file, m_StartRot); // w, x, y, z
 					}
+
+					m_HasStartPoint = file.good() && m_StartPos != NiPoint3::ZERO;
 				}
 
 				for (uint32_t i = 0; i < 6; ++i) {
@@ -125,11 +129,12 @@ void Level::ReadChunks(std::ifstream & file) {
 					file.ignore(count);
 				}
 
-				file.ignore(4);
-
-				uint32_t count = 0;
-				BinaryIO::BinaryRead(file, count);
-				file.ignore(count * 12);
+				if (header.chunkVersion > 0x24 && headerFlag == 0) {
+					file.ignore(4); // section size
+					uint32_t count = 0;
+					BinaryIO::BinaryRead(file, count);
+					file.ignore(count * 12);
+				}
 
 				header.fileInfo = fileInfo;
 				m_ChunkHeaders.insert(std::make_pair(header.id, header));
@@ -176,13 +181,6 @@ void Level::ReadSceneObjectDataChunk(std::ifstream & file, Header & header) {
 		BinaryIO::BinaryRead(file, obj.rotation);
 		BinaryIO::BinaryRead(file, obj.scale);
 
-		//This is a little bit of a bodge, but because the alpha client (HF) doesn't store the 
-		//spawn position / rotation like the later versions do, we need to check the LOT for the spawn pos & set it.
-		if (obj.lot == LOT_MARKER_PLAYER_START) {
-			dZoneManager::Instance()->GetZone()->SetSpawnPos(obj.position);
-			dZoneManager::Instance()->GetZone()->SetSpawnRot(obj.rotation);
-		}
-
         std::u16string ldfString = u"";
         uint32_t length = 0;
         BinaryIO::BinaryRead(file, length);
@@ -203,7 +201,10 @@ void Level::ReadSceneObjectDataChunk(std::ifstream & file, Header & header) {
             obj.settings.push_back(ldfData);
         }
 
+		// The client reads this as a count; when nonzero it is followed by a 0x40-byte block and
+		// count records of 0x40 bytes + u32 + u8 + 16 floats (0x0082f510). No current map has any, but skip them like the client.
 		BinaryIO::BinaryRead(file, obj.value3);
+		if (obj.value3 != 0) file.ignore(0x40 + std::streamsize(obj.value3) * (0x40 + 4 + 1 + 16 * 4));
 
         if (obj.lot == 176) { //Spawner
 			SpawnerInfo spawnInfo = SpawnerInfo();

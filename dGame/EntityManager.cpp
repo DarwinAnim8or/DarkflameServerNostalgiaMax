@@ -10,6 +10,7 @@
 #include "Player.h"
 #include "SkillComponent.h"
 #include "SwitchComponent.h"
+#include "ControllablePhysicsComponent.h"
 #include "UserManager.h"
 #include "PacketUtils.h"
 #include "Metrics.hpp"
@@ -164,8 +165,27 @@ void EntityManager::UpdateEntities(const float deltaTime) {
 	    e.second->Update(deltaTime);
 	}
 
+	// Held entities keep their queued update until the hold ends.
+	std::vector<LWOOBJID> heldBack;
+	for (auto it = m_SerializationHolds.begin(); it != m_SerializationHolds.end();) {
+		it->second -= deltaTime;
+		if (it->second <= 0.0f) {
+			Game::logger->Log("EntityManager", "Serialization hold for %llu ended\n", it->first);
+			if (std::find(m_EntitiesToSerialize.begin(), m_EntitiesToSerialize.end(), it->first) == m_EntitiesToSerialize.end())
+				m_EntitiesToSerialize.push_back(it->first);
+			it = m_SerializationHolds.erase(it);
+		} else {
+			++it;
+		}
+	}
+
 	for (const auto entityId : m_EntitiesToSerialize)
 	{
+		if (m_SerializationHolds.find(entityId) != m_SerializationHolds.end()) {
+			heldBack.push_back(entityId);
+			continue;
+		}
+
 		auto* entity = GetEntity(entityId);
 
 		if (entity == nullptr) continue;
@@ -180,15 +200,36 @@ void EntityManager::UpdateEntities(const float deltaTime) {
 		entity->WriteBaseReplicaData(&stream, PACKET_TYPE_SERIALIZATION);
 		entity->WriteComponents(&stream, PACKET_TYPE_SERIALIZATION);
 
+		// A player's own copy leaves out the transform: the alpha client applies it to the local player,
+		// snapping it back to the server's last known position (e.g. right after a client-side SetPosition).
+		SystemAddress ownerAddress = UNASSIGNED_SYSTEM_ADDRESS;
+		RakNet::BitStream ownerStream;
+		auto* controllablePhysics = entity->IsPlayer() ? entity->GetComponent<ControllablePhysicsComponent>() : nullptr;
+		if (controllablePhysics != nullptr && controllablePhysics->m_LastTransformEnd > controllablePhysics->m_LastTransformStart + 1
+			&& controllablePhysics->m_LastTransformEnd <= stream.GetNumberOfBitsUsed()) {
+			ownerAddress = entity->GetSystemAddress();
+			stream.ResetReadPointer();
+			ownerStream.Write(&stream, controllablePhysics->m_LastTransformStart);
+			ownerStream.Write0(); // no transform
+			stream.SetReadOffset(controllablePhysics->m_LastTransformEnd);
+			ownerStream.Write(&stream, stream.GetNumberOfBitsUsed() - controllablePhysics->m_LastTransformEnd);
+		}
+
 		if (entity->GetIsGhostingCandidate())
 		{
 			for (auto* player : Player::GetAllPlayers())
 			{
 				if (player->IsObserved(entityId))
 				{
-					Game::server->Send(&stream, player->GetSystemAddress(), false);
+					const bool isOwner = ownerAddress != UNASSIGNED_SYSTEM_ADDRESS && player->GetSystemAddress() == ownerAddress;
+					Game::server->Send(isOwner ? &ownerStream : &stream, player->GetSystemAddress(), false);
 				}
 			}
+		}
+		else if (ownerAddress != UNASSIGNED_SYSTEM_ADDRESS)
+		{
+			Game::server->Send(&stream, ownerAddress, true); // everyone but the owner
+			Game::server->Send(&ownerStream, ownerAddress, false);
 		}
 		else
 		{
@@ -196,7 +237,7 @@ void EntityManager::UpdateEntities(const float deltaTime) {
 		}
 	}
 
-	m_EntitiesToSerialize.clear();
+	m_EntitiesToSerialize = heldBack;
 
 	for (const auto& entry : m_EntitiesToKill)
 	{
@@ -439,6 +480,11 @@ void EntityManager::DestructEntity(Entity* entity, const SystemAddress& sysAddr)
 			player->RemoveLimboConstruction(entity->GetObjectID());
 		}
 	}
+}
+
+void EntityManager::HoldSerialization(LWOOBJID id, float seconds) {
+	Game::logger->Log("EntityManager", "Holding back serialization of %llu for %.1fs\n", id, seconds);
+	m_SerializationHolds[id] = seconds;
 }
 
 void EntityManager::SerializeEntity(Entity* entity) {

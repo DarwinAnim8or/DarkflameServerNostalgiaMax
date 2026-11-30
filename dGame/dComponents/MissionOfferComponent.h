@@ -63,6 +63,12 @@ public:
     static const uint32_t ComponentType = COMPONENT_TYPE_MISSION_OFFER;
 	
     MissionOfferComponent(Entity* parent, LOT parentLot);
+
+    /**
+     * Whether the alpha client gives this LOT a mission offer component: it has no registry row for it and
+     * adds one to any object with a mission row (LoadMissionOfferComponent 0x00820960).
+     */
+    static bool HasMissionsFor(LOT lot);
     ~MissionOfferComponent() override;
 
     /**

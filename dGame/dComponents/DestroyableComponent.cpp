@@ -123,7 +123,9 @@ void DestroyableComponent::Serialize(RakNet::BitStream* outBitStream,
         if (m_FactionIDs.size() > 0) {
             outBitStream->Write(m_FactionIDs[0]);
         } else {
-            outBitStream->Write<uint32_t>(0);
+            // No faction is -1, never 0: alpha faction 0 is "Generic Enemy" (hostile to players), so NPCs whose
+            // DestructibleComponent.faction is -1 (AddFaction skips those) showed red names and could be attacked.
+            outBitStream->Write<int32_t>(-1);
         }
 
         outBitStream->Write(m_IsSmashable);

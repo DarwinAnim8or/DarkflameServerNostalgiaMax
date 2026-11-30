@@ -37,26 +37,20 @@ BaseCombatAIComponent::BaseCombatAIComponent(Entity* parent, const uint32_t id) 
 	//Grab the aggro information from BaseCombatAI:
 	std::stringstream componentQuery;
 
-	componentQuery << "SELECT aggroRadius, tetherSpeed, pursuitSpeed, softTetherRadius, hardTetherRadius FROM BaseCombatAIComponent WHERE id = " << std::to_string(id);
+	// The alpha BaseCombatAIComponent table has no aggroRadius/softTetherRadius/hardTetherRadius columns (only
+	// tetherSpeed and pursuitSpeed); asking for them threw "no such column" and crashed the first zone with enemies (AG).
+	// The radii keep their header defaults.
+	componentQuery << "SELECT tetherSpeed, pursuitSpeed FROM BaseCombatAIComponent WHERE id = " << std::to_string(id);
 
 	auto componentResult = CDClientDatabase::ExecuteQuery(componentQuery.str());
 
 	if (!componentResult.eof())
 	{
 		if (!componentResult.fieldIsNull(0))
-			m_AggroRadius = componentResult.getFloatField(0);
+			m_TetherSpeed = componentResult.getFloatField(0);
 
 		if (!componentResult.fieldIsNull(1))
-			m_TetherSpeed = componentResult.getFloatField(1);
-
-		if (!componentResult.fieldIsNull(2))
-			m_PursuitSpeed = componentResult.getFloatField(2);
-
-		if (!componentResult.fieldIsNull(3))
-			m_SoftTetherRadius = componentResult.getFloatField(3);
-
-		if (!componentResult.fieldIsNull(4))
-			m_HardTetherRadius = componentResult.getFloatField(4);
+			m_PursuitSpeed = componentResult.getFloatField(1);
 	}
 
 	componentResult.finalize();

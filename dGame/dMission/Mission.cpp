@@ -413,7 +413,15 @@ void Mission::YieldRewards() {
 
         const auto& param = task->GetParameters();
 
-        if (param.empty() || (param[0] & 1) == 0) // Should items be removed?
+        // Alpha gather-task rules (client task loader 0x00a1a900): a nonzero taskParam1 lets the player keep the items,
+        // and a task listing several LOTs can never take them ("Gather Task cannot be set to take a player's items if there
+        // are multiple LOTs"). Mission 308 (find a nosecone/cockpit/engine) relies on the second rule: the rocket modules
+        // must stay in the models bag so the rocket can be built.
+        // Achievements never take items: the AG rocket-set achievements (353/354/355, single-LOT gather tasks without a
+        // keep flag) auto-complete on pickup and would otherwise delete the modules the player needs for mission 308.
+        const bool keepItems = !info->isMission || (!param.empty() && param[0] != 0) || task->GetTargets().size() > 1; // GetTargets = targetGroup
+
+        if (!keepItems)
         {
             for (const auto target : task->GetAllTargets()) {
                 inventoryComponent->RemoveItem(target, task->GetClientInfo().targetValue);

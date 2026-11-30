@@ -121,18 +121,27 @@ LWOZONEID dZoneManager::GetZoneID() const
 
 uint32_t dZoneManager::GetMaxLevel() {
 	if (m_MaxLevel == 0) {
-		auto tableData = CDClientDatabase::ExecuteQuery("SELECT LevelCap FROM WorldConfig WHERE WorldConfigID = 1 LIMIT 1;");
-    	m_MaxLevel = tableData.getIntField(0, -1);
-    	tableData.finalize();
+		// The alpha WorldConfig has no LevelCap column (and no level cap): treat a failed lookup as uncapped.
+		try {
+			auto tableData = CDClientDatabase::ExecuteQuery("SELECT LevelCap FROM WorldConfig WHERE WorldConfigID = 1 LIMIT 1;");
+			m_MaxLevel = tableData.getIntField(0, -1);
+			tableData.finalize();
+		} catch (...) {
+			m_MaxLevel = UINT32_MAX;
+		}
 	}
 	return m_MaxLevel;
 }
 
 int32_t dZoneManager::GetLevelCapCurrencyConversion() {
 	if (m_CurrencyConversionRate == 0) {
-		auto tableData = CDClientDatabase::ExecuteQuery("SELECT LevelCapCurrencyConversion FROM WorldConfig WHERE WorldConfigID = 1 LIMIT 1;");
-    	m_CurrencyConversionRate = tableData.getIntField(0, -1);
-    	tableData.finalize();
+		try {
+			auto tableData = CDClientDatabase::ExecuteQuery("SELECT LevelCapCurrencyConversion FROM WorldConfig WHERE WorldConfigID = 1 LIMIT 1;");
+			m_CurrencyConversionRate = tableData.getIntField(0, -1);
+			tableData.finalize();
+		} catch (...) {
+			m_CurrencyConversionRate = 0;
+		}
 	}
 	return m_CurrencyConversionRate;
 }

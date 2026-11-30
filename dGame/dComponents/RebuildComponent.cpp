@@ -36,17 +36,10 @@ RebuildComponent::~RebuildComponent() {
 }
 
 void RebuildComponent::Serialize(RakNet::BitStream* outBitStream, bool bIsInitialUpdate, unsigned int& flags) {
-	if (m_Parent->GetComponent(COMPONENT_TYPE_DESTROYABLE) == nullptr) {
-		if (bIsInitialUpdate) {
-			outBitStream->Write(false);
-		}
+	// Alpha LWOQuickBuildComponent::Unserialize (0x00d33e30). Unlike 1.10.64 there is no embedded
+	// destroyable block when the object lacks a DestroyableComponent.
 
-		outBitStream->Write(false);
-
-		outBitStream->Write(false);
-	}
-
-	// BEGIN Scripted Activity
+	// BEGIN Scripted Activity (0x00c41b90)
 	outBitStream->Write1();
 
 	Entity* builder = GetBuilder();
@@ -64,21 +57,27 @@ void RebuildComponent::Serialize(RakNet::BitStream* outBitStream, bool bIsInitia
 	}
 	// END Scripted Activity
 
-	outBitStream->Write1();
+	outBitStream->Write1(); // hasQBState
 
 	outBitStream->Write<uint32_t>(m_State);
 
 	outBitStream->Write(m_ShowResetEffect);
-	outBitStream->Write(m_Activator != nullptr);
-	
-	outBitStream->Write(m_Timer);
-	outBitStream->Write(m_TimerIncomplete);
+	outBitStream->Write<LWOOBJID>(m_Activator != nullptr ? m_Activator->GetObjectID() : LWOOBJID_EMPTY); // 64-bit activator id
+
+	outBitStream->Write(m_Timer);             // duration (+0x148)
+	outBitStream->Write(m_TimerIncomplete);   // total_incomplete_time (+0x14c)
 
 	if (bIsInitialUpdate) {
-		outBitStream->Write(false);
-		outBitStream->Write(m_ActivatorPosition);
-		outBitStream->Write(m_RepositionPlayer);
+		// Quick-build settings sub-block (construction only).
+		outBitStream->Write0();               // is_ChoiceBuild (+0x7c); if set, 2x32 follow
+		outBitStream->Write0();               // settings +0xa5; if set, 32 + 1 bit follow
+		// Trailing 3x32 (+0x98/+0x9c/+0xa0): the activator position, as in 1.10.64.
+		outBitStream->Write(m_ActivatorPosition.x);
+		outBitStream->Write(m_ActivatorPosition.y);
+		outBitStream->Write(m_ActivatorPosition.z);
 	}
+
+	outBitStream->Write0(); // hasBuildEffectTime (+0x80)
 }
 
 void RebuildComponent::Update(float deltaTime) {

@@ -25,6 +25,7 @@ void ShootingGalleryComponent::Serialize(RakNet::BitStream *outBitStream, bool i
     }
     else {
         outBitStream->Write<uint32_t>(1);
+        outBitStream->Write<LWOOBJID>(m_CurrentPlayerID); // alpha activity reader: objid then 10 floats
         for (size_t i = 0; i < 10; i++)
         {
             outBitStream->Write<float_t>(0.0f);

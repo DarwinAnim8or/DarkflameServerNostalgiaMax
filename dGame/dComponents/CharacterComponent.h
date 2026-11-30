@@ -74,6 +74,11 @@ public:
      */
 	void SetLastRocketConfig(std::u16string config);
 
+	/**
+	 * Gets the last launched rocket's parts ("1:a;1:b;1:c;")
+	 */
+	const std::u16string& GetLastRocketConfig() const { return m_LastRocketConfig; }
+
     /**
      * Gets the current level of the entity
      * @return the current level of the entity

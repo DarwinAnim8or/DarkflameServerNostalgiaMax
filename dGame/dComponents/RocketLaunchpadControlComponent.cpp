@@ -18,7 +18,12 @@
 #include "PacketUtils.h"
 
 RocketLaunchpadControlComponent::RocketLaunchpadControlComponent(Entity* parent, int rocketId) : Component(parent) {
-
+	// The alpha has no RocketLaunchpadControlComponent table: the launchpad's settings are its own level-object LDF,
+	// the same keys LWORocketLaunchComponent::LoadConfigData (0x00d40510) reads (targetZone, targetScene, ...).
+	m_TargetZone = static_cast<LWOMAPID>(parent->GetVarAs<int32_t>(u"targetZone"));
+	m_DefaultZone = m_TargetZone;
+	m_TargetScene = parent->GetVarAsString(u"targetScene");
+	m_AltPrecondition = nullptr;
 }
 
 RocketLaunchpadControlComponent::~RocketLaunchpadControlComponent() {
@@ -83,9 +88,10 @@ void RocketLaunchpadControlComponent::Launch(Entity* originator, LWOOBJID option
 		return;
 	}
 
-	if (rocket->GetConfig().empty()) // Sanity check
+	if (rocket->GetConfig().empty()) // Sanity check: a rocket without its module list can't be launched
 	{
-		rocket->SetCount(0, false, false);
+		// (Used to delete the rocket outright; keep it so a missing config never costs the player their build.)
+		Game::logger->Log("RocketLaunchpadControlComponent", "Rocket %llu has no assemblyPartLOTs config, not launching\n", rocket->GetId());
 
 		return;
 	}
@@ -102,17 +108,7 @@ void RocketLaunchpadControlComponent::Launch(Entity* originator, LWOOBJID option
 	if (characterComponent) {
 		for (LDFBaseData* data : rocket->GetConfig()) {
 			if (data->GetKey() == u"assemblyPartLOTs") {
-				std::string newRocketStr;
-				for (char character : data->GetValueAsString()) {
-					if (character == '+') {
-						newRocketStr.push_back(';');
-					}
-					else {
-						newRocketStr.push_back(character);
-					}
-				}
-				newRocketStr.push_back(';');
-				characterComponent->SetLastRocketConfig(GeneralUtils::ASCIIToUTF16(newRocketStr));
+				characterComponent->SetLastRocketConfig(GeneralUtils::ASCIIToUTF16(Item::AlphaAssemblyParts(data->GetValueAsString())));
 			}
 		}
 	}

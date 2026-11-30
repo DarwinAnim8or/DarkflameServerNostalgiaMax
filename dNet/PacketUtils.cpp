@@ -97,12 +97,11 @@ void PacketUtils::WriteString(RakNet::BitStream& bitStream, const std::string& s
 
 void PacketUtils::WriteWString(RakNet::BitStream& bitStream, const std::string& string, uint32_t maxSize) {
     uint32_t size = static_cast<uint32_t>(string.length());
+    if (size > maxSize) size = maxSize;
     uint32_t remSize = static_cast<uint32_t>(maxSize - size);
     
-    if (size > maxSize) size = maxSize;
-    
     for (uint32_t i = 0; i < size; ++i) {
-        bitStream.Write(static_cast<uint16_t>(string[i]));
+        bitStream.Write(static_cast<uint16_t>(static_cast<uint8_t>(string[i])));
     }
     
     for (uint32_t j = 0; j < remSize; ++j) {
@@ -112,9 +111,8 @@ void PacketUtils::WriteWString(RakNet::BitStream& bitStream, const std::string& 
 
 void PacketUtils::WriteWString(RakNet::BitStream& bitStream, const std::u16string& string, uint32_t maxSize) {
     uint32_t size = static_cast<uint32_t>(string.length());
-    uint32_t remSize = static_cast<uint32_t>(maxSize - size);
-    
     if (size > maxSize) size = maxSize;
+    uint32_t remSize = static_cast<uint32_t>(maxSize - size);
     
     for (uint32_t i = 0; i < size; ++i) {
         bitStream.Write(static_cast<uint16_t>(string[i]));
@@ -127,12 +125,11 @@ void PacketUtils::WriteWString(RakNet::BitStream& bitStream, const std::u16strin
 
 void PacketUtils::WritePacketWString(const std::string& string, uint32_t maxSize, RakNet::BitStream * bitStream) {
     uint32_t size = static_cast<uint32_t>(string.length());
+    if (size > maxSize) size = maxSize;
     uint32_t remSize = static_cast<uint32_t>(maxSize - size);
     
-    if (size > maxSize) size = maxSize;
-    
     for (uint32_t i = 0; i < size; ++i) {
-        bitStream->Write(static_cast<uint16_t>(string[i]));
+        bitStream->Write(static_cast<uint16_t>(static_cast<uint8_t>(string[i])));
     }
     
     for (uint32_t j = 0; j < remSize; ++j) {

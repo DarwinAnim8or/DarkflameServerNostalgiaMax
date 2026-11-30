@@ -7,6 +7,7 @@
 // C++
 #include <string>
 #include <sstream>
+#include <algorithm>
 
 // RakNet
 
@@ -227,9 +228,12 @@ inline void LDFData<bool>::WriteValue(RakNet::BitStream * packet) {
 template<>
 inline void LDFData<std::string>::WriteValue(RakNet::BitStream * packet) {
     packet->Write(static_cast<uint8_t>(this->GetValueType()));
-    
-    packet->Write(static_cast<uint32_t>(this->value.length()));
-    for (uint32_t i = 0; i < this->value.length(); ++i) {
+
+    // The 0.179 alpha LDF reader (0x0063a270, case 0xd) takes a u16 length for UTF-8 values, like it does for UTF-16.
+    // A u32 here made it read 2 bytes short and garble every key that followed.
+    const auto length = static_cast<uint16_t>(std::min<size_t>(this->value.length(), 0xFFFF));
+    packet->Write(length);
+    for (uint32_t i = 0; i < length; ++i) {
         packet->Write(static_cast<uint8_t>(this->value[i]));
     }
 }

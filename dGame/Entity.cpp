@@ -59,6 +59,57 @@
 #include "ShootingGalleryComponent.h"
 #include "RailActivatorComponent.h"
 #include "LUPExhibitComponent.h"
+// Alpha 0.179.12 components (see reference_only/components):
+#include "GhostComponent.h"
+#include "SpawnerComponent.h"
+#include "ItemComponent.h"
+#include "ModularBuildComponent.h"
+#include "ProjectilePhysicsComponent.h"
+#include "DropEffectComponent.h"
+#include "ChestComponent.h"
+#include "CollectibleComponent.h"
+#include "BlueprintComponent.h"
+#include "PlatformBoundaryComponent.h"
+#include "ModuleComponent.h"
+#include "ArcadeComponent.h"
+#include "ExhibitComponent.h"
+#include "OverheadIconComponent.h"
+#include "PetControlComponent.h"
+#include "MinifigComponent.h"
+#include "PetCreatorComponent.h"
+#include "ModelBuilderComponent.h"
+#include "SpringPadComponent.h"
+#include "FXComponent.h"
+#include "VehiclePhysicsAltComponent.h"
+#include "PhysicsSystemComponent.h"
+#include "MinigameComponent.h"
+#include "ChangelingBuildComponent.h"
+#include "ChoiceBuildComponent.h"
+#include "PackageComponent.h"
+#include "SoundRepeaterComponent.h"
+#include "SoundAmbient2DComponent.h"
+#include "PreconditionComponent.h"
+#include "CustomBuildAssemblyComponent.h"
+#include "ShowcaseModelHandlerComponent.h"
+#include "GenericActivatorComponent.h"
+#include "HFLightGadgetComponent.h"
+#include "RocketLandingComponent.h"
+#include "DroppedLootComponent.h"
+#include "FactionTriggerComponent.h"
+#include "ChatBubbleComponent.h"
+#include "FriendsListComponent.h"
+#include "GuildComponent.h"
+#include "PathfindingControlComponent.h"
+#include "PetTamingComponent.h"
+#include "PropertyEditorComponent.h"
+#include "SkinnedRenderComponent.h"
+#include "SlashCommandComponent.h"
+#include "TeamsComponent.h"
+#include "TextEffectComponent.h"
+#include "TradeComponent.h"
+#include "UserControlComponent.h"
+#include "IgnoreListComponent.h"
+#include "PicoComponent.h"
 
 Entity::Entity(const LWOOBJID& objectID, EntityInfo info, Entity* parentEntity) {
 	m_ObjectID = objectID;
@@ -181,20 +232,10 @@ void Entity::Initialize() {
 	 * Special case for BBB models. They have components not corresponding to the registry.
 	 */
 
-	if (m_TemplateID == 14) {
-		const auto simplePhysicsComponentID = compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_SIMPLE_PHYSICS);
-
-		SimplePhysicsComponent* comp = new SimplePhysicsComponent(simplePhysicsComponentID, this);
-		m_Components.insert(std::make_pair(COMPONENT_TYPE_SIMPLE_PHYSICS, comp));
-
-		ModelComponent* modelcomp = new ModelComponent(0, this);
-		m_Components.insert(std::make_pair(COMPONENT_TYPE_MODEL, modelcomp));
-
-		RenderComponent* render = new RenderComponent(this);
-		m_Components.insert(std::make_pair(COMPONENT_TYPE_RENDER, render));
-
-		// We have all our components.
-		return;
+	// Special case for BBB models (LOT 14): guarantee the model (B3 behaviors, id 42) component exists.
+	if (m_TemplateID == 14 && !HasComponent(COMPONENT_TYPE_MODEL)) {
+		const auto modelComponentID = compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_MODEL, 0);
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_MODEL, new ModelComponent(modelComponentID, this)));
 	}
 
 	/**
@@ -214,8 +255,10 @@ void Entity::Initialize() {
 		m_Components.insert(std::make_pair(COMPONENT_TYPE_PET, new PetComponent(this, petComponentId)));
 	}
 
-	if (compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_ZONE_CONTROL) > 0) {
-		m_Components.insert(std::make_pair(COMPONENT_TYPE_ZONE_CONTROL, nullptr));
+	if (compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_MINIGAME_CONTROL, -1) != -1) {
+		// Includes the zone control object (LOT 2365): the alpha registry has (50, 0) for it, so the client
+		// builds an LWOMinigameComponent and reads the activity-user block.
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_MINIGAME_CONTROL, new MinigameComponent(this)));
 	}
 
 	if (compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_POSSESSABLE) > 0) {
@@ -231,14 +274,19 @@ void Entity::Initialize() {
 	}
 
 	if (compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_ITEM) > 0) {
-		m_Components.insert(std::make_pair(COMPONENT_TYPE_ITEM, nullptr));
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_ITEM, new ItemComponent(this)));
+	}
+
+	if (compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_LUP_EXHIBIT, -1) >= 0) {
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_LUP_EXHIBIT, new LUPExhibitComponent(this)));
 	}
 
 	if (compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_EXHIBIT, -1) >= 0) {
-		m_Components.insert(std::make_pair(COMPONENT_TYPE_EXHIBIT, new LUPExhibitComponent(this)));
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_EXHIBIT, new ExhibitComponent(this)));
 	}
 
-	if (compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_RACING_CONTROL) > 0) {
+	// All alpha registry rows count (several use component_id 0), since the client builds the component for any row.
+	if (compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_RACING_CONTROL, -1) != -1) {
 		m_Components.insert(std::make_pair(COMPONENT_TYPE_RACING_CONTROL, new RacingControlComponent(this)));
 	}
 
@@ -254,27 +302,10 @@ void Entity::Initialize() {
 		if (m_Character) {
 			controllablePhysics->LoadFromXML(m_Character->GetXMLDoc());
 
-			const auto mapID = Game::server->GetZoneID();
-
 			//If we came from another zone, put us in the starting loc
-			if (m_Character->GetZoneID() != Game::server->GetZoneID() || mapID == 1603) { // Exception for Moon Base as you tend to spawn on the roof.
-				NiPoint3 pos;
-				NiQuaternion rot;
-
-				const auto& targetSceneName = m_Character->GetTargetScene();
-				auto* targetScene = EntityManager::Instance()->GetSpawnPointEntity(targetSceneName);
-
-				if (m_Character->HasBeenToWorld(mapID) && targetSceneName.empty()) {
-					pos = m_Character->GetRespawnPoint(mapID);
-					rot = dZoneManager::Instance()->GetZone()->GetSpawnRot();
-				} else if (targetScene != nullptr) {
-					pos = targetScene->GetPosition();
-					rot = targetScene->GetRotation();
-				} else {
-					pos = dZoneManager::Instance()->GetZone()->GetSpawnPos();
-					rot = dZoneManager::Instance()->GetZone()->GetSpawnRot();
-				}
-
+			NiPoint3 pos;
+			NiQuaternion rot;
+			if (m_Character->GetArrivalPoint(pos, rot)) {
 				controllablePhysics->SetPosition(pos);
 				controllablePhysics->SetRotation(rot);
 			}
@@ -338,7 +369,7 @@ void Entity::Initialize() {
 	int collectibleComponentID = compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_COLLECTIBLE);
 
 	if (collectibleComponentID > 0) {
-		m_Components.insert(std::make_pair(COMPONENT_TYPE_COLLECTIBLE, nullptr));
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_COLLECTIBLE, new CollectibleComponent(this, m_CollectibleID)));
 	}
 
 	/**
@@ -449,6 +480,26 @@ void Entity::Initialize() {
 
 	CDScriptComponentTable* scriptCompTable = CDClientManager::Instance()->GetTable<CDScriptComponentTable>("ScriptComponent");
 	int scriptComponentID = compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_SCRIPT);
+
+	// The alpha client (ObjectLoader FUN_00821e90) builds an LWOScriptComponent when the LOT has a SCRIPT registry
+	// row or the object's LDF has custom_script_server/custom_script_client (LOT 176 excluded). The client has the
+	// LDF itself: level objects from the level file, spawned objects copied from their spawner.
+	m_ClientHasScriptComponent = compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_SCRIPT, -1) != -1
+		|| (m_TemplateID != 176 && (HasVar(u"custom_script_server") || HasVar(u"custom_script_client")));
+
+	// Registry id 7 is the alpha destroyable (COMPONENT_TYPE_BUFF here; COMPONENT_TYPE_DESTROYABLE = 1000 is server-only).
+	m_ClientHasDestroyableInLoop = compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_BUFF, -1) != -1;
+	m_ClientSmashable = HasVar(u"is_smashable")
+		? GetVar<bool>(u"is_smashable")
+		: compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_REBUILD, -1) != -1;
+	m_ClientHasTrigger = m_TemplateID != 176 && HasVar(u"trigger_id");
+	{
+		// Render loader FUN_00820a00: no FX/render for renderDisabled, Objects.type "BlockingVolume" or LOTs 5937/5938.
+		const auto& objectInfo = CDClientManager::Instance()->GetTable<CDObjectsTable>("Objects")->GetByID(m_TemplateID);
+		m_ClientHasFX = compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_RENDER, -1) != -1
+			&& !HasVar(u"renderDisabled") && objectInfo.type != "BlockingVolume"
+			&& m_TemplateID != 5937 && m_TemplateID != 5938;
+	}
 
 	std::string scriptName = "";
 	bool client = false;
@@ -606,7 +657,7 @@ void Entity::Initialize() {
 		m_Components.insert(std::make_pair(COMPONENT_TYPE_BOUNCER, comp));
 	}
 
-	if ((compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_RENDER) > 0 && m_TemplateID != 2365) || m_Character) {
+	if ((compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_RENDER, -1) != -1 && m_TemplateID != 2365) || m_Character) {
 		RenderComponent* render = new RenderComponent(this);
 		m_Components.insert(std::make_pair(COMPONENT_TYPE_RENDER, render));
 	}
@@ -615,7 +666,8 @@ void Entity::Initialize() {
 		m_Components.insert(std::make_pair(COMPONENT_TYPE_POSSESSOR, new PossessorComponent(this)));
 	}
 
-	if ((compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_MISSION_OFFER) > 0) || m_Character) {
+	// Alpha: mission offer has no registry row; the client adds it to any object with a mission row.
+	if (MissionOfferComponent::HasMissionsFor(m_TemplateID) || m_Character) {
 		m_Components.insert(std::make_pair(COMPONENT_TYPE_MISSION_OFFER, new MissionOfferComponent(this, m_TemplateID)));
 	}
 
@@ -624,13 +676,13 @@ void Entity::Initialize() {
 	}
 
 	// Scripted activity component
-	int scriptedActivityID = compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_SCRIPTED_ACTIVITY);
-	if ((scriptedActivityID > 0)) {
+	int scriptedActivityID = compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_SCRIPTED_ACTIVITY, -1);
+	if (scriptedActivityID != -1) {
 		m_Components.insert(std::make_pair(COMPONENT_TYPE_SCRIPTED_ACTIVITY, new ScriptedActivityComponent(this, scriptedActivityID)));
 	}
 
 	// Shooting gallery component
-	if (compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_SHOOTING_GALLERY) > 0) {
+	if (compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_SHOOTING_GALLERY, -1) != -1) {
 		m_Components.insert(std::make_pair(COMPONENT_TYPE_SHOOTING_GALLERY, new ShootingGalleryComponent(this)));
 	}
 
@@ -638,8 +690,11 @@ void Entity::Initialize() {
 		m_Components.insert(std::make_pair(COMPONENT_TYPE_PROPERTY, new PropertyComponent(this)));
 	}
 
-	const int rocketId = compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_ROCKET_LAUNCH);
-	if ((rocketId > 0)) {
+	// The alpha property launchers (LOT 7243, "UGG - Property Rocket Launcher") register component 67 with id 0, and
+	// the client builds the component for any row. The settings come from the object's LDF (targetZone=1250 for the
+	// NS property), not a table, so id 0 is fine. Requiring > 0 left them without one: rockets used on them did nothing.
+	const int rocketId = compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_ROCKET_LAUNCH, -1);
+	if (rocketId >= 0) {
 		m_Components.insert(std::make_pair(COMPONENT_TYPE_ROCKET_LAUNCH, new RocketLaunchpadControlComponent(this, rocketId)));
 	}
 
@@ -712,6 +767,143 @@ void Entity::Initialize() {
 	//		m_Components.insert(std::make_pair(COMPONENT_TYPE_PROXIMITY_MONITOR, comp));
 	//	}
 	//}
+
+	/**
+	 * Remaining alpha 0.179.12 components (reference_only/components), created from the ComponentsRegistry.
+	 * Most have an empty slot-5 Unserialize in the alpha and contribute 0 replica bits; the ones that carry
+	 * replica data (18, 22, 23, 24, 42, 46, 47, 50, 52, 54) are serialized in Entity::WriteComponents.
+	 */
+
+	if (compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_SPAWNER, -1) != -1) {
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_SPAWNER, new SpawnerComponent(this)));
+	}
+
+	if (compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_MODULAR_BUILD, -1) != -1) {
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_MODULAR_BUILD, new ModularBuildComponent(this)));
+	}
+
+	if (compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_PROJECTILE_PHYSICS, -1) != -1) {
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_PROJECTILE_PHYSICS, new ProjectilePhysicsComponent(this)));
+	}
+
+	if (compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_CHEST, -1) != -1) {
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_CHEST, new ChestComponent(this)));
+	}
+
+	if (compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_BLUEPRINT, -1) != -1) {
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_BLUEPRINT, new BlueprintComponent(this)));
+	}
+
+	if (compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_PLATFORM_BOUNDARY, -1) != -1) {
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_PLATFORM_BOUNDARY, new PlatformBoundaryComponent(this)));
+	}
+
+	if (compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_MODULE, -1) != -1) {
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_MODULE, new ModuleComponent(this)));
+	}
+
+	if (compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_ARCADE, -1) != -1) {
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_ARCADE, new ArcadeComponent(this)));
+	}
+
+	if (compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_MINIFIG, -1) != -1) {
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_MINIFIG, new MinifigComponent(this)));
+	}
+
+	if (compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_PET_CREATOR, -1) != -1) {
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_PET_CREATOR, new PetCreatorComponent(this)));
+	}
+
+	if (compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_MODEL_BUILDER, -1) != -1) {
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_MODEL_BUILDER, new ModelBuilderComponent(this)));
+	}
+
+	if (compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_SPRING_PAD, -1) != -1) {
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_SPRING_PAD, new SpringPadComponent(this)));
+	}
+
+	if (!HasComponent(COMPONENT_TYPE_MODEL) && compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_MODEL, -1) != -1) {
+		const auto modelComponentID = compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_MODEL);
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_MODEL, new ModelComponent(modelComponentID, this)));
+	}
+
+	if (compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_VEHICLE_PHYSICS_ALT, -1) != -1) {
+		auto* comp = new VehiclePhysicsAltComponent(this);
+		comp->SetPosition(m_DefaultPosition);
+		comp->SetRotation(m_DefaultRotation);
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_VEHICLE_PHYSICS_ALT, comp));
+	}
+
+	if (compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_PHYSICS_SYSTEM, -1) != -1) {
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_PHYSICS_SYSTEM, new PhysicsSystemComponent(this)));
+	}
+
+	if (compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_CHANGELING_BUILD, -1) != -1) {
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_CHANGELING_BUILD, new ChangelingBuildComponent(this)));
+	}
+
+	if (const auto choiceBuildComponentID = compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_CHOICE_BUILD, -1); choiceBuildComponentID != -1) {
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_CHOICE_BUILD, new ChoiceBuildComponent(this, choiceBuildComponentID)));
+	}
+
+	if (compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_PACKAGE, -1) != -1) {
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_PACKAGE, new PackageComponent(this)));
+	}
+
+	if (compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_SOUND_REPEATER, -1) != -1) {
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_SOUND_REPEATER, new SoundRepeaterComponent(this)));
+	}
+
+	if (compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_SOUND_AMBIENT_2D, -1) != -1) {
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_SOUND_AMBIENT_2D, new SoundAmbient2DComponent(this)));
+	}
+
+	if (compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_PRECONDITION, -1) != -1) {
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_PRECONDITION, new PreconditionComponent(this)));
+	}
+
+	if (compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_CUSTOM_BUILD_ASSEMBLY, -1) != -1) {
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_CUSTOM_BUILD_ASSEMBLY, new CustomBuildAssemblyComponent(this)));
+	}
+
+	if (compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_SHOWCASE_MODEL_HANDLER, -1) != -1) {
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_SHOWCASE_MODEL_HANDLER, new ShowcaseModelHandlerComponent(this)));
+	}
+
+	if (compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_GENERIC_ACTIVATOR, -1) != -1) {
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_GENERIC_ACTIVATOR, new GenericActivatorComponent(this)));
+	}
+
+	if (compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_HF_LIGHT_DIRECTION_GADGET, -1) != -1) {
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_HF_LIGHT_DIRECTION_GADGET, new HFLightGadgetComponent(this)));
+	}
+
+	if (compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_ROCKET_LANDING, -1) != -1) {
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_ROCKET_LANDING, new RocketLandingComponent(this)));
+	}
+
+	if (compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_FACTION_TRIGGER, -1) != -1) {
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_FACTION_TRIGGER, new FactionTriggerComponent(this)));
+	}
+
+	// Player-local components (alpha adds these to the local player object in HandleLocalPlayer; 0 replica bits).
+	if (GetParentUser()) {
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_PET_CONTROL, new PetControlComponent(this)));
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_CHAT_BUBBLE, new ChatBubbleComponent(this)));
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_FRIENDS_LIST, new FriendsListComponent(this)));
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_GUILD, new GuildComponent(this)));
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_PATHFINDING_CONTROL, new PathfindingControlComponent(this)));
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_PLAYER_PET_TAMING, new PetTamingComponent(this)));
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_PROPERTY_EDITOR, new PropertyEditorComponent(this)));
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_SKINNED_RENDER, new SkinnedRenderComponent(this)));
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_SLASH_COMMAND, new SlashCommandComponent(this)));
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_TEAMS, new TeamsComponent(this)));
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_TEXT_EFFECT, new TextEffectComponent(this)));
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_TRADE, new TradeComponent(this)));
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_USER_CONTROL, new UserControlComponent(this)));
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_IGNORE_LIST, new IgnoreListComponent(this)));
+		m_Components.insert(std::make_pair(COMPONENT_TYPE_PICO, new PicoComponent(this)));
+	}
 
 	// Hacky way to trigger these when the object has had a chance to get constructed
 	AddCallbackTimer(0, [this]() {
@@ -872,7 +1064,11 @@ void Entity::WriteBaseReplicaData(RakNet::BitStream* outBitStream, eReplicaPacke
         }
 
         outBitStream->Write<uint32_t>(0); // field 5: timeSinceCreated
-        outBitStream->Write0();           // field 6: extraData flag (no data)
+        // field 6: first optional object id. LwoClientGhostManager::OnReceiveConstruction (0x0099c7e0) stores it in
+        // the load record (+0x20) that becomes the game object's +0x60; LWOGenericActivatorComponent's use handler
+        // (0x00ca4040) forwards a use to that object. So a quick build activator must name its quick build here.
+        outBitStream->Write(m_ParentEntity != nullptr);
+        if (m_ParentEntity != nullptr) outBitStream->Write(m_ParentEntity->GetObjectID());
         outBitStream->Write0();           // field 7: subkey flag (no data)
         outBitStream->Write0();           // field 8: trigger_id (just a bool)
 
@@ -902,26 +1098,14 @@ void Entity::WriteBaseReplicaData(RakNet::BitStream* outBitStream, eReplicaPacke
             outBitStream->Write(m_Scale);
         }
 
-        // field 12: objectWorldState — 32 bits UNCONDITIONAL (NOT a flag bit!)
+        // field 12: objectWorldState - 32 bits UNCONDITIONAL (NOT a flag bit!)
         outBitStream->Write<uint32_t>(0);
 
-        // NO GM level — alpha doesn't read it here
+        // NO GM level - alpha doesn't read it here
 
-        // Parent/child (part of LWOGameObject::Unserialize pre-component section)
-        outBitStream->Write((m_ParentEntity != nullptr || m_ChildEntities.size() > 0));
-        if (m_ParentEntity || m_ChildEntities.size() > 0) {
-            outBitStream->Write(m_ParentEntity != nullptr);
-            if (m_ParentEntity) {
-                outBitStream->Write(m_ParentEntity->GetObjectID());
-                outBitStream->Write0();
-            }
-            outBitStream->Write(m_ChildEntities.size() > 0);
-            if (m_ChildEntities.size() > 0) {
-                outBitStream->Write((uint16_t)m_ChildEntities.size());
-                for (Entity* child : m_ChildEntities)
-                    outBitStream->Write((uint64_t)child->GetObjectID());
-            }
-        }
+        // Trailing id (LWOGameObject::Unserialize 0x009d4040, construction only): handed to SetPossessedObject (343,
+        // message built by 0x00a44e80), i.e. the object this one possesses - not a parent. Nothing possesses yet.
+        outBitStream->Write0();
     }
 }
 
@@ -929,78 +1113,214 @@ void Entity::WriteComponents(RakNet::BitStream* outBitStream, eReplicaPacketType
     bool bIsInitialUpdate = (packetType == PACKET_TYPE_CONSTRUCTION);
     unsigned int flags = 0;
 
-    // --- Physics (only one will exist per entity) ---
+    // Alpha 0.179.12 ComponentOrder (reference_only/packets/replica-serialization.md):
+    // 24, 61, 1, 18, 47, 46, 30, 20, 3, 40, 7, 35, 4, 17, 5, 9, 60, 31, 10, 11, 12, 28, 13, 14, 48, 16, 19,
+    // 39, 23, 26, 25, 51, 52, 53, 27, 66, 29, 32, 36, 42, 43, 45, 6, 41, 49, 50, 38, 54, 22, 62, 2, 55, 56,
+    // 59, 64, 65, 67, 68, 72, 71. FX (44) is read at the RENDER (2) position.
+    // Components whose alpha slot-5 Unserialize is the empty stub contribute 0 bits and are skipped below.
+
+    // 24 BLUEPRINT
+    BlueprintComponent* blueprintComponent;
+    if (TryGetComponent(COMPONENT_TYPE_BLUEPRINT, blueprintComponent) && blueprintComponent != nullptr) {
+        blueprintComponent->Serialize(outBitStream, bIsInitialUpdate, flags);
+    }
+
+    // 1 CONTROLLABLE_PHYSICS
     ControllablePhysicsComponent* controllablePhysicsComponent;
-    if (TryGetComponent(COMPONENT_TYPE_CONTROLLABLE_PHYSICS, controllablePhysicsComponent)) {
+    if (TryGetComponent(COMPONENT_TYPE_CONTROLLABLE_PHYSICS, controllablePhysicsComponent) && controllablePhysicsComponent != nullptr) {
         controllablePhysicsComponent->Serialize(outBitStream, bIsInitialUpdate, flags);
     }
 
-    SimplePhysicsComponent* simplePhysicsComponent;
-    if (TryGetComponent(COMPONENT_TYPE_SIMPLE_PHYSICS, simplePhysicsComponent)) {
-        simplePhysicsComponent->Serialize(outBitStream, bIsInitialUpdate, flags);
+    // 18 PROJECTILE_PHYSICS
+    ProjectilePhysicsComponent* projectilePhysicsComponent;
+    if (TryGetComponent(COMPONENT_TYPE_PROJECTILE_PHYSICS, projectilePhysicsComponent) && projectilePhysicsComponent != nullptr) {
+        projectilePhysicsComponent->Serialize(outBitStream, bIsInitialUpdate, flags);
     }
 
-    RigidbodyPhantomPhysicsComponent* rigidbodyPhantomPhysics;
-    if (TryGetComponent(COMPONENT_TYPE_RIGID_BODY_PHANTOM_PHYSICS, rigidbodyPhantomPhysics)) {
-        rigidbodyPhantomPhysics->Serialize(outBitStream, bIsInitialUpdate, flags);
+    // 47 PHYSICS_SYSTEM
+    PhysicsSystemComponent* physicsSystemComponent;
+    if (TryGetComponent(COMPONENT_TYPE_PHYSICS_SYSTEM, physicsSystemComponent) && physicsSystemComponent != nullptr) {
+        physicsSystemComponent->Serialize(outBitStream, bIsInitialUpdate, flags);
     }
 
+    // 46 VEHICLE_PHYSICS (plain vehicle physics variant)
+    VehiclePhysicsAltComponent* vehiclePhysicsAltComponent;
+    if (TryGetComponent(COMPONENT_TYPE_VEHICLE_PHYSICS_ALT, vehiclePhysicsAltComponent) && vehiclePhysicsAltComponent != nullptr) {
+        vehiclePhysicsAltComponent->Serialize(outBitStream, bIsInitialUpdate, flags);
+    }
+
+    // 30 VEHICLE_PHYSICS (havok vehicle physics)
     VehiclePhysicsComponent* vehiclePhysicsComponent;
-    if (TryGetComponent(COMPONENT_TYPE_VEHICLE_PHYSICS, vehiclePhysicsComponent)) {
+    if (TryGetComponent(COMPONENT_TYPE_VEHICLE_PHYSICS, vehiclePhysicsComponent) && vehiclePhysicsComponent != nullptr) {
         vehiclePhysicsComponent->Serialize(outBitStream, bIsInitialUpdate, flags);
     }
 
+    // 20 RIGID_BODY_PHANTOM_PHYSICS
+    RigidbodyPhantomPhysicsComponent* rigidbodyPhantomPhysics;
+    if (TryGetComponent(COMPONENT_TYPE_RIGID_BODY_PHANTOM_PHYSICS, rigidbodyPhantomPhysics) && rigidbodyPhantomPhysics != nullptr) {
+        rigidbodyPhantomPhysics->Serialize(outBitStream, bIsInitialUpdate, flags);
+    }
+
+    // 3 SIMPLE_PHYSICS
+    SimplePhysicsComponent* simplePhysicsComponent;
+    if (TryGetComponent(COMPONENT_TYPE_SIMPLE_PHYSICS, simplePhysicsComponent) && simplePhysicsComponent != nullptr) {
+        simplePhysicsComponent->Serialize(outBitStream, bIsInitialUpdate, flags);
+    }
+
+    // 40 PHANTOM_PHYSICS
     PhantomPhysicsComponent* phantomPhysicsComponent;
-    if (TryGetComponent(COMPONENT_TYPE_PHANTOM_PHYSICS, phantomPhysicsComponent)) {
+    if (TryGetComponent(COMPONENT_TYPE_PHANTOM_PHYSICS, phantomPhysicsComponent) && phantomPhysicsComponent != nullptr) {
         phantomPhysicsComponent->Serialize(outBitStream, bIsInitialUpdate, flags);
     }
 
-    // --- Destroyable (no Buff wrapper — alpha has no BuffComponent) ---
-    DestroyableComponent* destroyableComponent;
-    if (TryGetComponent(COMPONENT_TYPE_DESTROYABLE, destroyableComponent)) {
-        destroyableComponent->Serialize(outBitStream, bIsInitialUpdate, flags);
+    // 7 DESTROYABLE (no Buff wrapper - the alpha has no BuffComponent; stored under the server-side key)
+    // Only here when the client builds it in the ordered loop (DESTROYABLE registry row); a smashable object
+    // without a row gets its destroyable appended after the loop instead, read at the end (see below).
+    DestroyableComponent* destroyableComponent = nullptr;
+    TryGetComponent(COMPONENT_TYPE_DESTROYABLE, destroyableComponent);
+    if (m_ClientHasDestroyableInLoop) {
+        if (destroyableComponent != nullptr) destroyableComponent->Serialize(outBitStream, bIsInitialUpdate, flags);
+        else outBitStream->Write0(); // hasStats
     }
 
-    // --- Character ---
+    // 35 MINIFIG: 0 replica bits in the alpha (appearance is serialized by CHARACTER)
+
+    // 4 CHARACTER
     CharacterComponent* characterComponent;
-    if (TryGetComponent(COMPONENT_TYPE_CHARACTER, characterComponent)) {
+    if (TryGetComponent(COMPONENT_TYPE_CHARACTER, characterComponent) && characterComponent != nullptr) {
         characterComponent->Serialize(outBitStream, bIsInitialUpdate, flags);
     }
 
-    // --- Inventory ---
+    // 17 INVENTORY
     InventoryComponent* inventoryComponent;
-    if (TryGetComponent(COMPONENT_TYPE_INVENTORY, inventoryComponent)) {
+    if (TryGetComponent(COMPONENT_TYPE_INVENTORY, inventoryComponent) && inventoryComponent != nullptr) {
         inventoryComponent->Serialize(outBitStream, bIsInitialUpdate, flags);
     }
 
-    // --- Rebuild (with Destroyable if not yet serialized) ---
+    // 5 SCRIPT (ScriptNetworkVarUpdate table)
+    // Only when the client built a script component for this object (see Entity::Initialize).
+    if (m_ClientHasScriptComponent) {
+        ScriptComponent* scriptComponent;
+        if (TryGetComponent(COMPONENT_TYPE_SCRIPT, scriptComponent) && scriptComponent != nullptr) {
+            scriptComponent->Serialize(outBitStream, bIsInitialUpdate, flags);
+        } else {
+            outBitStream->Write0(); // hasNetVars
+        }
+    }
+
+    // 9 SKILL, 60 BASE_COMBAT_AI, 31 MOVEMENT_AI, 10 SPAWNER, 11 ITEM, 12 MODULAR_BUILD, 28 MODULE: 0 replica bits
+
+    // 48 REBUILD (quick build: activity base + quickbuild state)
     RebuildComponent* rebuildComponent;
-    if (TryGetComponent(COMPONENT_TYPE_REBUILD, rebuildComponent)) {
+    if (TryGetComponent(COMPONENT_TYPE_REBUILD, rebuildComponent) && rebuildComponent != nullptr) {
         rebuildComponent->Serialize(outBitStream, bIsInitialUpdate, flags);
     }
 
-    // --- MovingPlatform ---
+    // 16 VENDOR: 0 replica bits
+
+    // 19 SHOOTING_GALLERY (activity base + camera/firing state)
+    ShootingGalleryComponent* shootingGalleryComponent;
+    if (TryGetComponent(COMPONENT_TYPE_SHOOTING_GALLERY, shootingGalleryComponent) && shootingGalleryComponent != nullptr) {
+        shootingGalleryComponent->Serialize(outBitStream, bIsInitialUpdate, flags);
+    }
+
+    // 39 SCRIPTED_ACTIVITY (activity users)
+    ScriptedActivityComponent* scriptedActivityComponent;
+    if (TryGetComponent(COMPONENT_TYPE_SCRIPTED_ACTIVITY, scriptedActivityComponent) && scriptedActivityComponent != nullptr) {
+        scriptedActivityComponent->Serialize(outBitStream, bIsInitialUpdate, flags);
+    }
+
+    // 23 COLLECTIBLE (construction-only u16)
+    CollectibleComponent* collectibleComponent;
+    if (TryGetComponent(COMPONENT_TYPE_COLLECTIBLE, collectibleComponent) && collectibleComponent != nullptr) {
+        collectibleComponent->Serialize(outBitStream, bIsInitialUpdate, flags);
+    }
+
+    // 26 PET (state block)
+    PetComponent* petComponent;
+    if (TryGetComponent(COMPONENT_TYPE_PET, petComponent) && petComponent != nullptr) {
+        petComponent->Serialize(outBitStream, bIsInitialUpdate, flags);
+    }
+
+    // 25 MOVING_PLATFORM
     MovingPlatformComponent* movingPlatformComponent;
-    if (TryGetComponent(COMPONENT_TYPE_MOVING_PLATFORM, movingPlatformComponent)) {
+    if (TryGetComponent(COMPONENT_TYPE_MOVING_PLATFORM, movingPlatformComponent) && movingPlatformComponent != nullptr) {
         movingPlatformComponent->Serialize(outBitStream, bIsInitialUpdate, flags);
     }
 
-    //// --- ShootingGallery ---
-    //ShootingGalleryComponent* shootingGalleryComponent;
-    //if (TryGetComponent(COMPONENT_TYPE_SHOOTING_GALLERY, shootingGalleryComponent)) {
-    //    shootingGalleryComponent->Serialize(outBitStream, bIsInitialUpdate, flags);
-    //}
+    // 51 CHANGELING, 53 PACKAGE, 27 PLATFORM_BOUNDARY, 66 HF_LIGHT, 29 ARCADE, 32 EXHIBIT, 36 PROPERTY: 0 replica bits
 
-    // --- Render/FX (MUST be last serialized component) ---
-    RenderComponent* renderComponent;
-    if (TryGetComponent(COMPONENT_TYPE_RENDER, renderComponent)) {
-        renderComponent->Serialize(outBitStream, bIsInitialUpdate, flags);
+    // 52 CHOICE_BUILD
+    ChoiceBuildComponent* choiceBuildComponent;
+    if (TryGetComponent(COMPONENT_TYPE_CHOICE_BUILD, choiceBuildComponent) && choiceBuildComponent != nullptr) {
+        choiceBuildComponent->Serialize(outBitStream, bIsInitialUpdate, flags);
     }
 
-    // DO NOT serialize: Possessable, ModuleAssembly, SoundTrigger, Buff,
-    // Collectible, Pet, Item, Script, Skill, BaseCombatAI, Switch, Vendor,
-    // Bouncer, ScriptedActivity, RacingControl, Exhibit, Model, ZoneControl,
-    // Possessor — none of these have Unserialize in the alpha.
+    // 42 MODEL (B3 behaviors: hasState flag + state)
+    ModelComponent* modelComponent;
+    if (TryGetComponent(COMPONENT_TYPE_MODEL, modelComponent) && modelComponent != nullptr) {
+        modelComponent->Serialize(outBitStream, bIsInitialUpdate, flags);
+    }
+
+    // 43 PROPERTY_ENTRANCE, 45 PROPERTY_MANAGEMENT: 0 replica bits
+
+    // 6 BOUNCER (flag + collisionEnabled bit)
+    BouncerComponent* bouncerComponent;
+    if (TryGetComponent(COMPONENT_TYPE_BOUNCER, bouncerComponent) && bouncerComponent != nullptr) {
+        bouncerComponent->Serialize(outBitStream, bIsInitialUpdate, flags);
+    }
+
+    // 41 SPRING_PAD, 49 SWITCH: 0 replica bits in the alpha
+
+    // 50 MINIGAME_CONTROL (activity users)
+    MinigameComponent* minigameComponent;
+    if (TryGetComponent(COMPONENT_TYPE_MINIGAME_CONTROL, minigameComponent) && minigameComponent != nullptr) {
+        minigameComponent->Serialize(outBitStream, bIsInitialUpdate, flags);
+    }
+
+    // 38 MODEL_BUILDER: 0 replica bits
+
+    // 54 SOUND_REPEATER (construction-only audio lists)
+    SoundRepeaterComponent* soundRepeaterComponent;
+    if (TryGetComponent(COMPONENT_TYPE_SOUND_REPEATER, soundRepeaterComponent) && soundRepeaterComponent != nullptr) {
+        soundRepeaterComponent->Serialize(outBitStream, bIsInitialUpdate, flags);
+    }
+
+    // 22 CHEST (construction-only owner + loot source)
+    ChestComponent* chestComponent;
+    if (TryGetComponent(COMPONENT_TYPE_CHEST, chestComponent) && chestComponent != nullptr) {
+        chestComponent->Serialize(outBitStream, bIsInitialUpdate, flags);
+    }
+
+    // 62 SHOWCASE: 0 replica bits
+    // 2 RENDER: the render loader (ObjectLoader FUN_00820a00) adds LWOFXComponent (44) right before the render
+    // component, so the FX construction effect list is read here; render itself has 0 bits. No render -> no FX.
+    // Only when the client's render loader builds FX (no renderDisabled, not a BlockingVolume, see Initialize).
+    RenderComponent* renderComponent;
+    if (m_ClientHasFX && TryGetComponent(COMPONENT_TYPE_RENDER, renderComponent) && renderComponent != nullptr) {
+        FXComponent fxComponent(this);
+        fxComponent.Serialize(outBitStream, bIsInitialUpdate, flags);
+    }
+
+    // 55/56/59/64/65/67/68/72: 0 replica bits in the alpha
+
+    // 71 RACING_CONTROL (activity users)
+    RacingControlComponent* racingControlComponent;
+    if (TryGetComponent(COMPONENT_TYPE_RACING_CONTROL, racingControlComponent) && racingControlComponent != nullptr) {
+        racingControlComponent->Serialize(outBitStream, bIsInitialUpdate, flags);
+    }
+
+    // Components DoObjectComponentLoad appends after the ordered loop, in its order: destroyable (FUN_00821d90),
+    // ghost / mission offer / proximity monitor / overhead icon (no replica bits), then trigger (FUN_00822f90).
+    if (!m_ClientHasDestroyableInLoop && m_ClientSmashable) {
+        if (destroyableComponent != nullptr) destroyableComponent->Serialize(outBitStream, bIsInitialUpdate, flags);
+        else outBitStream->Write0(); // hasStats
+    }
+
+    if (m_ClientHasTrigger) {
+        outBitStream->Write0(); // LWOTriggerComponent (0x00d780b0): has-trigger-data flag
+    }
+
 }
 
 //void Entity::WriteComponents(RakNet::BitStream* outBitStream, eReplicaPacketType packetType) {
@@ -1313,7 +1633,7 @@ void Entity::OnCollisionLeavePhantom(const LWOOBJID otherEntity) {
 	auto* other = EntityManager::Instance()->GetEntity(otherEntity);
 	if (!other) return;
 
-	TriggerEvent("OnLeave", other);
+	TriggerEvent("OnExit", other);
 
 	SwitchComponent* switchComp = GetComponent<SwitchComponent>();
 	if (switchComp) {
@@ -1716,7 +2036,20 @@ void Entity::HandleTriggerCommand(std::string id, std::string target, std::strin
 	for (Entity* targetEntity : targetEntities) {
 		if (!targetEntity) continue;
 
-		if (id == "SetPhysicsVolumeEffect") {
+		if (id == "activateMusicCue" || id == "deactivateMusicCue" || id == "flashMusicCue" ||
+			id == "play2DAmbientSound" || id == "stop2DAmbientSound") {
+			// Only the player who set off the trigger hears it. With an objGroup target the message goes to the
+			// group's sound objects, otherwise to the player. Cue names are case sensitive, so use the raw args.
+			if (!optionalTarget || !optionalTarget->IsPlayer() || args.empty()) continue;
+			if (target == "objGroup" && targetEntity == optionalTarget) continue;
+			const auto& sysAddr = optionalTarget->GetSystemAddress();
+
+			if (id == "activateMusicCue") GameMessages::SendActivateNDAudioMusicCue(targetEntity, sysAddr, args);
+			else if (id == "deactivateMusicCue") GameMessages::SendDeactivateNDAudioMusicCue(targetEntity, sysAddr, args);
+			else if (id == "flashMusicCue") GameMessages::SendFlashNDAudioMusicCue(targetEntity, sysAddr, args);
+			else if (id == "play2DAmbientSound") GameMessages::SendPlay2DAmbientSound(optionalTarget, args);
+			else GameMessages::SendStop2DAmbientSound(optionalTarget, false, args);
+		} else if (id == "SetPhysicsVolumeEffect") {
 			PhantomPhysicsComponent* phanPhys = GetComponent<PhantomPhysicsComponent>();
 			if (!phanPhys) return;
 

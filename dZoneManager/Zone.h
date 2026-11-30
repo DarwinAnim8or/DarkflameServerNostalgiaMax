@@ -46,6 +46,7 @@ struct SceneTransitionInfo {
 
 struct SceneTransition {
 	std::string name;
+	float width = 0.0f;
 	std::vector<SceneTransitionInfo> points;
 };
 
@@ -78,7 +79,7 @@ enum class PathType : uint32_t {
 	Property = 2,
 	Camera = 3,
 	Spawner = 4,
-	Showcase = 5,
+	Showcase = 5, // alpha client name "buildarea" (FUN_0092c9f0); 3-float waypoints, polygon named after an exhibit_instance_name
 	Race = 6,
 	Rail = 7
 };
@@ -187,6 +188,7 @@ public:
 	const void PrintAllGameObjects();
 	LUTriggers::Trigger* GetTrigger(uint32_t sceneID, uint32_t triggerID);
 	const Path* GetPath(std::string name) const;
+	const std::vector<Path>& GetPaths() const { return m_Paths; }
 
 	uint32_t GetWorldID() const { return m_WorldID; }
 	[[nodiscard]] std::string GetZoneName() const { return m_ZoneName; }

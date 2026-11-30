@@ -4,12 +4,18 @@
 #include "Game.h"
 #include "dLogger.h"
 #include "ProximityMonitorComponent.h"
+#include "MovingPlatformComponent.h"
 
 void AgBusDoor::OnStartup(Entity* self) {
 	m_Counter = 0;
 	m_OuterCounter = 0;
 	self->SetProximityRadius(75, "busDoor");
 	self->SetProximityRadius(85, "busDoorOuter");
+
+	// Alpha: the client moves platforms on its own as soon as it has their path, so park the door at its start
+	// waypoint (attached_path_start) until a player comes close.
+	if (auto* platform = self->GetComponent<MovingPlatformComponent>()) platform->StopPathing();
+	self->SetVar<bool>(u"busDoorOpen", false);
 }
 
 void AgBusDoor::OnProximityUpdate(Entity* self, Entity* entering, std::string name, std::string status) {
@@ -52,6 +58,13 @@ void AgBusDoor::OnProximityUpdate(Entity* self, Entity* entering, std::string na
 }
 
 void AgBusDoor::MoveDoor(Entity* self, bool bOpen) {
+	// Every proximity enter/leave lands here, often several times in a row with the same answer. On the alpha
+	// client each move restarts the platform from its start waypoint, so repeating one would snap the door back.
+	if (self->HasVar(u"busDoorOpen") && self->GetVar<bool>(u"busDoorOpen") == bOpen) return;
+	self->SetVar<bool>(u"busDoorOpen", bOpen);
+
+	Game::logger->Log("AgBusDoor", "%s bus door %llu\n", bOpen ? "Opening" : "Closing", self->GetObjectID());
+
 	if (bOpen) {
 		GameMessages::SendPlatformResync(self, UNASSIGNED_SYSTEM_ADDRESS, true, 1, 0);
 	}

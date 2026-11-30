@@ -3,6 +3,9 @@ cmake-build-debug/
 RelWithDebInfo/
 docker/configs
 
+# Reference-only RE documentation of the alpha client (not part of the build)
+reference_only/
+
 # Third party libraries
 thirdparty/mysql/
 thirdparty/mysql_linux/

@@ -6,6 +6,7 @@
 #include "Entity.h"
 #include "ScriptComponent.h"
 #include "InvalidScript.h"
+#include "GeneralUtils.h"
 
 ScriptComponent::ScriptComponent(Entity* parent, std::string scriptName, bool serialized, bool client) : Component(parent) {
 	m_Serialized = serialized;
@@ -19,25 +20,25 @@ ScriptComponent::~ScriptComponent() {
 }
 
 void ScriptComponent::Serialize(RakNet::BitStream* outBitStream, bool bIsInitialUpdate, unsigned int& flags) {
-    if (bIsInitialUpdate) {
-        const auto& networkSettings = m_Parent->GetNetworkSettings();
-        auto hasNetworkSettings = !networkSettings.empty();
-        outBitStream->Write(hasNetworkSettings);
+    // Alpha 0.179.12 LWOScriptComponent::Unserialize (0x00d49f00): hasNetVars flag bit [always];
+    // if set: u16 length, then the ScriptNetworkVarUpdate table as len x UTF-16 chars.
+    const auto& networkSettings = m_Parent->GetNetworkSettings();
+    const bool hasNetworkSettings = !networkSettings.empty();
+    outBitStream->Write(hasNetworkSettings);
 
-        if (hasNetworkSettings) {
+    if (hasNetworkSettings) {
+        // Flatten the network LDF vars into a single newline-joined string (same format SendNetworkVar uses).
+        std::string netVars;
+        for (size_t i = 0; i < networkSettings.size(); i++) {
+            netVars += networkSettings[i]->GetString(true);
+            if (i + 1 < networkSettings.size()) netVars += "\n";
+        }
 
-            // First write the most inner LDF data
-            RakNet::BitStream ldfData;
-            ldfData.Write<uint8_t>(0);
-            ldfData.Write<uint32_t>(networkSettings.size());
-
-            for (auto* networkSetting : networkSettings) {
-                networkSetting->WriteToPacket(&ldfData);
-            }
-
-            // Finally write everything to the stream
-            outBitStream->Write<uint32_t>(ldfData.GetNumberOfBytesUsed());
-            outBitStream->Write(ldfData);
+        const auto wNetVars = GeneralUtils::ASCIIToUTF16(netVars);
+        outBitStream->Write(static_cast<uint16_t>(wNetVars.size()));
+        if (!wNetVars.empty()) {
+            outBitStream->WriteBits(reinterpret_cast<const unsigned char*>(wNetVars.data()),
+                                    static_cast<uint16_t>(wNetVars.size()) * 2 * 8);
         }
     }
 }

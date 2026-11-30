@@ -20,6 +20,13 @@ public:
     void Serialize(RakNet::BitStream* outBitStream, bool bIsInitialUpdate, unsigned int& flags);
 
     /**
+     * The replicated behavior state of the model (alpha LWOB3BehaviorsComponent, id 42)
+     * @return the behavior state
+     */
+    uint32_t GetBehaviorState() const { return m_BehaviorState; }
+    void SetBehaviorState(uint32_t state) { m_BehaviorState = state; m_IsDirty = true; }
+
+    /**
      * Returns the position of the model
      * @return the position of the model
      */
@@ -59,4 +66,14 @@ private:
      * The ID of the user that made the model
      */
     LWOOBJID m_userModelID;
+
+    /**
+     * The replicated behavior state (alpha B3Behaviors)
+     */
+    uint32_t m_BehaviorState = 0;
+
+    /**
+     * Whether the behavior state changed and needs to be serialized
+     */
+    bool m_IsDirty = false;
 };

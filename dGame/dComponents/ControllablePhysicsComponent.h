@@ -25,6 +25,15 @@ public:
     
     void Update(float deltaTime);
     void Serialize(RakNet::BitStream* outBitStream, bool bIsInitialUpdate, unsigned int& flags);
+
+    /**
+     * Bit range [start, end) of the transform block (dirty bit included) written by the last Serialize call.
+     * EntityManager cuts it out of the player's own serialization updates: the alpha client applies a
+     * server transform to its local player, which snaps the player back to a stale server position.
+     */
+    BitSize_t m_LastTransformStart = 0;
+    BitSize_t m_LastTransformEnd = 0;
+
     void LoadFromXML(tinyxml2::XMLDocument* doc);
     void ResetFlags();
     void UpdateXml(tinyxml2::XMLDocument* doc) override;

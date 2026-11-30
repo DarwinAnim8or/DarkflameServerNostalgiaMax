@@ -100,22 +100,15 @@ void PetComponent::Serialize(RakNet::BitStream* outBitStream, bool bIsInitialUpd
         outBitStream->Write(m_Owner);
     }
 
+    // Alpha LWOPetComponent::Unserialize (0x00cf8620): hasName, u8 len, UTF-16 name. No moderation
+    // status and no owner name (1.10.64 additions).
     outBitStream->Write(tamed);
     if (tamed)
     {
-        outBitStream->Write(m_ModerationStatus);
-
         const auto nameData = GeneralUtils::ASCIIToUTF16(m_Name);
-        const auto ownerNameData = GeneralUtils::ASCIIToUTF16(m_OwnerName);
 
         outBitStream->Write(static_cast<uint8_t>(nameData.size()));
         for (const auto c : nameData)
-        {
-            outBitStream->Write(c);
-        }
-
-        outBitStream->Write(static_cast<uint8_t>(ownerNameData.size()));
-        for (const auto c : ownerNameData)
         {
             outBitStream->Write(c);
         }

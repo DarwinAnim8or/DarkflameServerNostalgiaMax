@@ -14,6 +14,7 @@
 #include "dLogger.h"
 #include "Game.h"
 #include "MissionPrerequisites.h"
+#include <unordered_set>
 
 OfferedMission::OfferedMission(const uint32_t missionId, const bool offersMission, const bool acceptsMission)
 {
@@ -40,40 +41,34 @@ bool OfferedMission::GetAcceptMission() const
 
 //------------------------ MissionOfferComponent below ------------------------
 
-MissionOfferComponent::MissionOfferComponent(Entity* parent, const LOT parentLot) : Component(parent) {
-    auto* compRegistryTable = CDClientManager::Instance()->GetTable<CDComponentsRegistryTable>("ComponentsRegistry");
-
-    auto value = compRegistryTable->GetByIDAndType(parentLot, COMPONENT_TYPE_MISSION_OFFER, -1);
-
-    if (value != -1) {
-	    const uint32_t componentId = value;
-
+bool MissionOfferComponent::HasMissionsFor(const LOT lot) {
+    static std::unordered_set<LOT> lots;
+    static bool built = false;
+    if (!built) {
         auto* table = CDClientManager::Instance()->GetTable<CDMissionsTable>("Missions");
-
-        auto missions = table->Query([=](const CDMissions& entry)
-        {
-            return entry.offer_objectID == static_cast<unsigned>(parentLot);
-        });
-
-        for (auto& mission : missions)
-        {
-            auto* offeredMission = new OfferedMission(mission.id, true, parentLot == mission.target_objectID); //guessed
-            this->offeredMissions.push_back(offeredMission);
+        for (const auto& mission : table->Query([](const CDMissions&) { return true; })) {
+            lots.insert(static_cast<LOT>(mission.offer_objectID));
+            lots.insert(static_cast<LOT>(mission.target_objectID));
         }
+        built = true;
+    }
+    return lots.find(lot) != lots.end();
+}
 
-        //// Now lookup the missions in the MissionNPCComponent table
-        //auto* missionNpcComponentTable = CDClientManager::Instance()->GetTable<CDMissionNPCComponentTable>("MissionNPCComponent");
-    	
-        //auto missions = missionNpcComponentTable->Query([=](const CDMissionNPCComponent& entry)
-        //{
-	       // return entry.id == static_cast<unsigned>(componentId);
-        //});
+MissionOfferComponent::MissionOfferComponent(Entity* parent, const LOT parentLot) : Component(parent) {
+    // Alpha: no MissionNPCComponent / registry row; an NPC offers the missions whose offer_objectID is its
+    // LOT and accepts (hands in) the ones whose target_objectID is its LOT.
+    auto* table = CDClientManager::Instance()->GetTable<CDMissionsTable>("Missions");
 
-        //for (auto& mission : missions)
-        //{
-	       // auto* offeredMission = new OfferedMission(mission.missionID, mission.offersMission, mission.acceptsMission);
-        //    this->offeredMissions.push_back(offeredMission);
-        //}
+    auto missions = table->Query([=](const CDMissions& entry)
+    {
+        return entry.offer_objectID == static_cast<unsigned>(parentLot) || entry.target_objectID == static_cast<unsigned>(parentLot);
+    });
+
+    for (auto& mission : missions)
+    {
+        auto* offeredMission = new OfferedMission(mission.id, mission.offer_objectID == static_cast<unsigned>(parentLot), mission.target_objectID == static_cast<unsigned>(parentLot));
+        this->offeredMissions.push_back(offeredMission);
     }
 }
 
@@ -97,6 +92,8 @@ void MissionOfferComponent::OnUse(Entity* originator)
 
 void MissionOfferComponent::OfferMissions(Entity* entity, const uint32_t specifiedMissionId)
 {
+    if (entity == nullptr) return;
+
     // First, get the entity's MissionComponent. If there is not one, then we cannot offer missions to this entity.
     auto* missionComponent = static_cast<MissionComponent*>(entity->GetComponent(COMPONENT_TYPE_MISSION));
 	
@@ -112,6 +109,23 @@ void MissionOfferComponent::OfferMissions(Entity* entity, const uint32_t specifi
     if (specifiedMissionId > 0 && !Mission::IsValidMission(specifiedMissionId, info))
     {
         return;
+    }
+
+    // Turn-ins first, and alone: the alpha client handles one offer at a time and showed whichever arrived first, so a
+    // mission ready to complete here (e.g. Wisp Lee's 311 at Epsilon) was hidden behind the NPC's own next mission.
+    if (specifiedMissionId <= 0)
+    {
+        for (auto* offeredMission : this->offeredMissions)
+        {
+            auto* mission = missionComponent->GetMission(offeredMission->GetMissionId());
+
+            if (offeredMission->GetAcceptMission() && mission != nullptr && mission->IsReadyToComplete())
+            {
+                GameMessages::SendOfferMission(entity->GetObjectID(), entity->GetSystemAddress(), mission->GetMissionId(), m_Parent->GetObjectID());
+
+                return;
+            }
+        }
     }
 
     for (auto* offeredMission : this->offeredMissions)

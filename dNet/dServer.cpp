@@ -1,5 +1,8 @@
 #define _VARIADIC_MAX 10
 #include "dServer.h"
+#include <cstring>
+#include <unordered_set>
+#include "AlphaGameMessages.h"
 #include "dNetCommon.h"
 #include "dLogger.h"
 
@@ -151,7 +154,70 @@ void dServer::DeallocateMasterPacket(Packet * packet) {
 	mMasterPeer->DeallocatePacket(packet);
 }
 
+/**
+ * Game messages are built everywhere in the 1.10.64 carrier layout:
+ *   [8-byte header CLIENT/MSG_CLIENT_GAME_MSG][LWOOBJID objectID][u16 gameMsgID][payload]
+ * The 0.179.12 alpha client (LwoNetClient::Process_World_GameMsg, 0x009a8700) reads instead:
+ *   [8-byte header][u32 payload byte length][LWOOBJID objectID][u32 gameMsgID][payload]
+ * so convert here, at the one place packets leave for clients. Returns false if the packet is not a
+ * game message in the 1.10.64 layout; sets dropped when it is one that must not be sent.
+ */
+static bool ConvertToAlphaGameMessage(RakNet::BitStream* in, RakNet::BitStream& out, bool& dropped, uint16_t& droppedID) {
+	constexpr uint32_t headerSize = 8;  // 0x53, u16 connection type, u32 message id, u8 padding
+	constexpr uint32_t legacyPrefix = headerSize + 8 + 2;
+
+	const auto* data = in->GetData();
+	const uint32_t size = in->GetNumberOfBytesUsed();
+	if (size < legacyPrefix || data[0] != ID_USER_PACKET_ENUM) return false;
+
+	uint16_t connectionType;
+	uint32_t messageID;
+	memcpy(&connectionType, data + 1, sizeof(connectionType));
+	memcpy(&messageID, data + 3, sizeof(messageID));
+	if (connectionType != CLIENT || messageID != MSG_CLIENT_GAME_MSG) return false;
+
+	uint16_t gameMsgID;
+	memcpy(&gameMsgID, data + headerSize + 8, sizeof(gameMsgID));
+
+	// The alpha client has almost no checks when parsing a payload, so a 1.10.64-layout payload crashes
+	// it. Only send payload messages whose writer has been converted (see AlphaGameMessages.h).
+	if (AlphaGameMessages::HasPayload(gameMsgID) && !AlphaGameMessages::IsVerified(gameMsgID)) {
+		droppedID = gameMsgID;
+		dropped = true;
+		return false;
+	}
+
+	out.Write(reinterpret_cast<const char*>(data), headerSize);
+	out.Write(static_cast<uint32_t>(size - legacyPrefix));                       // payload byte length
+	out.Write(reinterpret_cast<const char*>(data + headerSize), 8);               // objectID
+	out.Write(static_cast<uint32_t>(gameMsgID));                                  // u32 gameMsgID
+	out.Write(reinterpret_cast<const char*>(data + legacyPrefix), size - legacyPrefix); // payload
+	return true;
+}
+
 void dServer::Send(RakNet::BitStream * bitStream, const SystemAddress & sysAddr, bool broadcast) {
+	RakNet::BitStream alphaGameMessage;
+	bool dropped = false;
+	uint16_t droppedID = 0;
+	if (ConvertToAlphaGameMessage(bitStream, alphaGameMessage, dropped, droppedID)) {
+		// Debug trace of every game message sent to the alpha client (id, target object, payload bytes).
+		if (mLogger) {
+			const auto* d = alphaGameMessage.GetData();
+			uint32_t len; uint64_t obj; uint32_t id;
+			memcpy(&len, d + 8, 4); memcpy(&obj, d + 12, 8); memcpy(&id, d + 20, 4);
+			mLogger->Log("dServer", "Sent GM %u to %llu (%u bytes)%s\n", id, obj, len, broadcast ? " [broadcast]" : "");
+		}
+		mPeer->Send(&alphaGameMessage, SYSTEM_PRIORITY, RELIABLE_ORDERED, 0, sysAddr, broadcast);
+		return;
+	}
+	if (dropped) {
+		static std::unordered_set<uint16_t> reported;
+		if (reported.insert(droppedID).second && mLogger) {
+			mLogger->Log("dServer", "Dropping game message %u: payload not converted to the alpha layout yet (logged once)\n", droppedID);
+		}
+		return;
+	}
+
 	mPeer->Send(bitStream, SYSTEM_PRIORITY, RELIABLE_ORDERED, 0, sysAddr, broadcast);
 }
 

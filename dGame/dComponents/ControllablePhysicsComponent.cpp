@@ -75,6 +75,7 @@ void ControllablePhysicsComponent::Serialize(RakNet::BitStream* outBitStream, bo
     }
 
     // SECTION 3: Position — THIS one should be sent on initial update
+    m_LastTransformStart = outBitStream->GetNumberOfBitsUsed();
     outBitStream->Write(m_DirtyPosition || bIsInitialUpdate);
     if (m_DirtyPosition || bIsInitialUpdate) {
         outBitStream->Write(m_Position.x);
@@ -99,6 +100,7 @@ void ControllablePhysicsComponent::Serialize(RakNet::BitStream* outBitStream, bo
         }
         outBitStream->Write0(); // platform
     }
+    m_LastTransformEnd = outBitStream->GetNumberOfBitsUsed();
 }
 
 void ControllablePhysicsComponent::LoadFromXML(tinyxml2::XMLDocument* doc) {

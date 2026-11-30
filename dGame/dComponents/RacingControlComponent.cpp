@@ -453,50 +453,8 @@ void RacingControlComponent::Serialize(RakNet::BitStream *outBitStream,
 
     // END Scripted Activity
 
-    outBitStream->Write1(); // Dirty?
-    outBitStream->Write(static_cast<uint16_t>(m_RacingPlayers.size()));
-
-    outBitStream->Write(!m_RacingPlayers.empty());
-    if (!m_RacingPlayers.empty()) {
-        for (const auto &player : m_RacingPlayers) {
-            outBitStream->Write1(); // Has more date
-
-            outBitStream->Write(player.playerID);
-            outBitStream->Write(player.vehicleID);
-            outBitStream->Write(player.playerIndex);
-            outBitStream->Write(player.playerLoaded);
-        }
-
-        outBitStream->Write0(); // No more data
-    }
-
-    outBitStream->Write(!m_RacingPlayers.empty());
-    if (!m_RacingPlayers.empty()) {
-        for (const auto &player : m_RacingPlayers) {
-            outBitStream->Write1(); // Has more date
-
-            outBitStream->Write(player.playerID);
-            outBitStream->Write<uint32_t>(0);
-        }
-
-        outBitStream->Write0(); // No more data
-    }
-
-    outBitStream->Write1(); // Dirty?
-
-    outBitStream->Write(m_RemainingLaps);
-
-    outBitStream->Write(static_cast<uint16_t>(m_PathName.size()));
-    for (const auto character : m_PathName) {
-        outBitStream->Write(character);
-    }
-
-    outBitStream->Write1(); // ???
-    outBitStream->Write1(); // ???
-
-    outBitStream->Write(m_LeadingPlayer);
-    outBitStream->Write(m_RaceBestLap);
-    outBitStream->Write(m_RaceBestTime);
+    // Alpha LWORacingControlComponent has no own Unserialize: it inherits the activity reader
+    // (0x00c41b90), so nothing follows the activity block. The 1.10.64 racing blocks are not sent.
 }
 
 RacingPlayerInfo *RacingControlComponent::GetPlayerData(LWOOBJID playerID) {

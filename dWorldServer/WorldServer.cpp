@@ -3,12 +3,14 @@
 #include <ctime>
 #include <chrono>
 #include <thread>
+#include <algorithm>
 
 #include "MD5.h"
 
 //DLU Includes:
 #include "dCommonVars.h"
 #include "dServer.h"
+#include "Item.h"
 #include "dLogger.h"
 #include "Database.h"
 #include "dConfig.h"
@@ -29,6 +31,127 @@
 #include "AuthPackets.h"
 #include "PacketUtils.h"
 #include "WorldPackets.h"
+#include "tinyxml2.h"
+#include "GeneralUtils.h"
+#include "LDFFormat.h"
+
+// The 0.179.12 alpha has no <obj> charxml: the client restores the local character from flat LDF keys
+// (reference_only/charxml). Build those keys from the server's save so missions, inventory and stats survive.
+static std::vector<LDFBaseData*> BuildAlphaSaveData(const std::string& xmlData) {
+	std::vector<LDFBaseData*> data;
+	tinyxml2::XMLDocument doc;
+	if (doc.Parse(xmlData.c_str(), xmlData.size()) != tinyxml2::XML_SUCCESS) return data;
+	auto* obj = doc.FirstChildElement("obj");
+	if (obj == nullptr) return data;
+
+	const auto key = [](const std::string& k) { return GeneralUtils::ASCIIToUTF16(k); };
+
+	// Key strings are the exact UTF-16 literals in lego_mmog.exe .rdata (0xf4f0c0..0xf4f3f8, 0xf50858); Ghidra's
+	// PTR_u_ labels drop the punctuation. Missions (LWOMissionComponent::LoadConfigData 0x00cd5410): no "V"
+	// (version, 0x01351c90) key, so the legacy forms: "mission.done[%d]" = id for done missions,
+	// "mission.[%d]" = id and "mission.[%d].%d" = task values for active ones.
+	if (auto* mis = obj->FirstChildElement("mis")) {
+		int index = 0;
+		if (auto* done = mis->FirstChildElement("done")) {
+			for (auto* m = done->FirstChildElement("m"); m != nullptr; m = m->NextSiblingElement("m")) {
+				data.push_back(new LDFData<int32_t>(key("mission.done[" + std::to_string(index++) + "]"), m->IntAttribute("id")));
+			}
+		}
+		index = 0;
+		if (auto* cur = mis->FirstChildElement("cur")) {
+			for (auto* m = cur->FirstChildElement("m"); m != nullptr; m = m->NextSiblingElement("m")) {
+				const auto prefix = "mission.[" + std::to_string(index) + "]";
+				data.push_back(new LDFData<int32_t>(key(prefix), m->IntAttribute("id")));
+				int task = 0;
+				for (auto* sv = m->FirstChildElement("sv"); sv != nullptr; sv = sv->NextSiblingElement("sv")) {
+					data.push_back(new LDFData<float>(key(prefix + "." + std::to_string(task++)), sv->FloatAttribute("v")));
+				}
+				index++;
+			}
+		}
+	}
+
+	// Inventory (LWOInventoryComponent::LoadConfigData 0x00cbdd30): inventory[%d].ID/type/lot/num/slot/subkey/bonded/equip.
+	if (auto* inv = obj->FirstChildElement("inv")) {
+		// Bag sizes: "inventoryBagSize[%d]" for bag types 0..11 (the client keeps 12 bags).
+		if (auto* bags = inv->FirstChildElement("bag")) {
+			for (auto* bag = bags->FirstChildElement("b"); bag != nullptr; bag = bag->NextSiblingElement("b")) {
+				const int type = bag->IntAttribute("t", -1);
+				if (type < 0 || type > 11) continue;
+				data.push_back(new LDFData<uint32_t>(key("inventoryBagSize[" + std::to_string(type) + "]"), bag->UnsignedAttribute("m")));
+			}
+		}
+		data.push_back(new LDFData<bool>(key("inventory.notnew"), true));
+		if (auto* items = inv->FirstChildElement("items")) {
+			int index = 0;
+			for (auto* bag = items->FirstChildElement("in"); bag != nullptr; bag = bag->NextSiblingElement("in")) {
+				const int type = bag->IntAttribute("t");
+				if (type < 0 || type > 11) continue; // the client stops reading at a bag type it doesn't have
+				for (auto* i = bag->FirstChildElement("i"); i != nullptr; i = i->NextSiblingElement("i")) {
+					const auto prefix = "inventory[" + std::to_string(index++) + "].";
+					data.push_back(new LDFData<LWOOBJID>(key(prefix + "ID"), i->Int64Attribute("id")));
+					data.push_back(new LDFData<int32_t>(key(prefix + "type"), type));
+					data.push_back(new LDFData<int32_t>(key(prefix + "lot"), i->IntAttribute("l")));
+					data.push_back(new LDFData<int32_t>(key(prefix + "num"), i->IntAttribute("c", 1)));
+					data.push_back(new LDFData<int32_t>(key(prefix + "slot"), i->IntAttribute("s")));
+					data.push_back(new LDFData<LWOOBJID>(key(prefix + "subkey"), i->Int64Attribute("sk")));
+					data.push_back(new LDFData<bool>(key(prefix + "bonded"), i->BoolAttribute("b")));
+					data.push_back(new LDFData<bool>(key(prefix + "equip"), i->BoolAttribute("eq")));
+				}
+			}
+		}
+	}
+
+	// Character (LWOCharacterComponent::LoadConfigData 0x00c699a0) and minifig (0x00cca9a0, all 12 ints read
+	// unconditionally). Key strings checked against the UTF-16 literals in lego_mmog.exe.
+	if (auto* character = obj->FirstChildElement("char")) {
+		const int gmLevel = character->IntAttribute("gm");
+		data.push_back(new LDFData<uint64_t>(key("currency"), character->Unsigned64Attribute("cc")));
+		data.push_back(new LDFData<bool>(key("gm"), gmLevel > 0));
+		data.push_back(new LDFData<int32_t>(key("gmlevel"), gmLevel));
+		data.push_back(new LDFData<uint32_t>(key("time"), character->UnsignedAttribute("time")));
+
+		// "player_last_custom_build_parts" (wstring, LoadConfigData -> +0x12c): the last launched rocket, read back with
+		// GetLastCustomBuild by the landing sequence. Saved as "lcbp"; older saves used 1.10's '+' separator.
+		if (const char* lcbp = character->Attribute("lcbp")) {
+			const std::string parts = Item::AlphaAssemblyParts(lcbp);
+			data.push_back(new LDFData<std::u16string>(key("player_last_custom_build_parts"), GeneralUtils::ASCIIToUTF16(parts)));
+		}
+
+		int index = 0; // "unlockedEmote[%d]" (int), from <ue><e id/></ue>
+		if (auto* emotes = character->FirstChildElement("ue")) {
+			for (auto* e = emotes->FirstChildElement("e"); e != nullptr; e = e->NextSiblingElement("e")) {
+				data.push_back(new LDFData<int32_t>(key("unlockedEmote[" + std::to_string(index++) + "]"), e->IntAttribute("id")));
+			}
+		}
+		index = 0; // "Visited[%d]" (int64 zone id), from <vl><l id/></vl>
+		if (auto* visited = character->FirstChildElement("vl")) {
+			for (auto* l = visited->FirstChildElement("l"); l != nullptr; l = l->NextSiblingElement("l")) {
+				data.push_back(new LDFData<uint64_t>(key("Visited[" + std::to_string(index++) + "]"), l->Unsigned64Attribute("id")));
+			}
+		}
+	}
+	if (auto* mf = obj->FirstChildElement("mf")) {
+		// Same field mapping as CharacterComponent::Serialize (body = shirt color, legs = pants color, ChestDecal = shirt style).
+		const std::pair<const char*, const char*> fields[] = {
+			{ "haircolor", "hc" }, { "hairstyle", "hs" }, { "head", "hd" }, { "body", "t" }, { "legs", "l" },
+			{ "HeadColor", "hdc" }, { "ChestDecal", "cd" }, { "LeftHand", "lh" }, { "RightHand", "rh" },
+			{ "EyebrowStyle", "es" }, { "EyesStyle", "ess" }, { "MouthStyle", "ms" } };
+		for (const auto& field : fields) data.push_back(new LDFData<int32_t>(key(field.first), mf->IntAttribute(field.second)));
+	}
+
+	// Stats (LWODestroyableComponent::LoadConfigData 0x00c836e0).
+	if (auto* dest = obj->FirstChildElement("dest")) {
+		data.push_back(new LDFData<int32_t>(key("health.max"), dest->IntAttribute("hm")));
+		data.push_back(new LDFData<int32_t>(key("health.cur"), dest->IntAttribute("hc")));
+		data.push_back(new LDFData<int32_t>(key("imagination.max"), dest->IntAttribute("im")));
+		data.push_back(new LDFData<int32_t>(key("imagination.cur"), dest->IntAttribute("ic")));
+		data.push_back(new LDFData<int32_t>(key("armor.max"), dest->IntAttribute("am")));
+		data.push_back(new LDFData<int32_t>(key("armor.cur"), dest->IntAttribute("ac")));
+	}
+
+	return data;
+}
 #include "UserManager.h"
 #include "dMessageIdentifiers.h"
 #include "CDClientManager.h"
@@ -55,6 +178,8 @@
 #include "MasterPackets.h"
 #include "Player.h"
 #include "PropertyManagementComponent.h"
+#include "InventoryComponent.h"
+#include <sstream>
 
 #include "ZCompression.h"
 
@@ -593,8 +718,8 @@ void HandlePacketChat(Packet* packet) {
 
 				//Write our stream outwards:
 				CBITSTREAM;
-				for (int i = 0; i < inStream.GetNumberOfBytesUsed(); i++) {
-					bitStream.Write(packet->data[i + 16]); //16 bytes == header + playerID to skip
+				if (packet->length > 16) {
+					bitStream.Write(reinterpret_cast<const char*>(packet->data + 16), packet->length - 16); //16 bytes == header + playerID to skip
 				}
 
 				SEND_PACKET; //send routed packet to player
@@ -697,6 +822,100 @@ void HandlePacketChat(Packet* packet) {
 			}
 		}
 	}
+}
+
+/**
+ * Alpha brick-by-brick save (MSG_WORLD_CLIENT_BLUEPRINT_SAVE_REQUEST = 27), built by B3Saver::requestBlueprintSave
+ * (0x0095c1c0). Payload offsets (after the 8-byte header):
+ *   0x04 u64 requestID (B3Saver +0x288, echoed back), 0x14 u32 isNew, 0x41 u16 name bytes, 0x43 u16 description bytes,
+ *   0x45 u32 lxfml bytes, 0x65 name (UTF-16), description (UTF-16), lxfml.
+ * The reply is MSG_CLIENT_BLUEPRINT_SAVE_RESPONSE (20), parsed by FUN_0095c9d0:
+ *   u64 requestID, u64 blueprintID, u64 (unused), u32 mode (0 = new blueprint text, 1 = silent, else "Save succeeded"),
+ *   u32 result (0 ok; 1-7 = BBB_COULD_NOT_BEGIN_TRANSACTION .. BBB_SAVE_INVENTORY_FULL).
+ * On success the client renames its local .lxfml to the blueprint id and, when saving to exit, leaves BBB.
+ */
+static void HandleAlphaBlueprintSaveRequest(Packet* packet) {
+	constexpr uint32_t payload = 8;
+	constexpr uint32_t stringsStart = payload + 0x65;
+
+	const auto sendResponse = [packet](LWOOBJID requestId, LWOOBJID blueprintId, uint32_t mode, uint32_t result) {
+		CBITSTREAM;
+		PacketUtils::WriteHeader(bitStream, CLIENT, MSG_CLIENT_BLUEPRINT_SAVE_RESPONSE);
+		bitStream.Write<LWOOBJID>(requestId);
+		bitStream.Write<LWOOBJID>(blueprintId);
+		bitStream.Write<LWOOBJID>(0);
+		bitStream.Write<uint32_t>(mode);
+		bitStream.Write<uint32_t>(result);
+		Game::server->Send(&bitStream, packet->systemAddress, false);
+	};
+
+	if (packet->length < stringsStart) {
+		Game::logger->Log("BlueprintSave", "Save request too short (%u bytes)\n", packet->length);
+		return;
+	}
+
+	const LWOOBJID requestId = PacketUtils::ReadPacketU64(payload + 0x04, packet);
+	const uint32_t isNew = PacketUtils::ReadPacketU32(payload + 0x14, packet);
+	const uint16_t nameBytes = PacketUtils::ReadPacketU16(payload + 0x41, packet);
+	const uint16_t descriptionBytes = PacketUtils::ReadPacketU16(payload + 0x43, packet);
+	const uint32_t lxfmlBytes = PacketUtils::ReadPacketU32(payload + 0x45, packet);
+	const uint32_t mode = isNew != 0 ? 0 : 2;
+
+	const uint64_t lxfmlStart = uint64_t(stringsStart) + nameBytes + descriptionBytes;
+	if (lxfmlStart + lxfmlBytes > packet->length) {
+		Game::logger->Log("BlueprintSave", "Save request sizes don't fit: name %u desc %u lxfml %u, packet %u\n", nameBytes, descriptionBytes, lxfmlBytes, packet->length);
+		sendResponse(requestId, LWOOBJID_EMPTY, mode, 5); // BBB_BAD_INPUT
+		return;
+	}
+
+	auto* user = UserManager::Instance()->GetUser(packet->systemAddress);
+	auto* player = user != nullptr ? EntityManager::Instance()->GetEntity(user->GetLoggedInChar()) : nullptr;
+	auto* inventory = player != nullptr ? player->GetComponent<InventoryComponent>() : nullptr;
+	if (inventory == nullptr || player->GetCharacter() == nullptr) {
+		sendResponse(requestId, LWOOBJID_EMPTY, mode, 1);
+		return;
+	}
+
+	std::u16string name;
+	for (uint32_t i = 0; i + 1 < nameBytes; i += 2) {
+		name.push_back(PacketUtils::ReadPacketU16(stringsStart + i, packet));
+	}
+
+	const auto blueprintIdSmall = ObjectIDManager::GenerateRandomObjectID();
+	LWOOBJID blueprintId = blueprintIdSmall;
+	blueprintId = GeneralUtils::SetBit(blueprintId, OBJECT_BIT_CHARACTER);
+	blueprintId = GeneralUtils::SetBit(blueprintId, OBJECT_BIT_PERSISTENT);
+
+	try {
+		std::istringstream lxfml(std::string(reinterpret_cast<const char*>(packet->data + lxfmlStart), lxfmlBytes));
+		auto* insert = Database::CreatePreppedStmt("INSERT INTO `ugc`(`id`, `account_id`, `character_id`, `is_optimized`, `lxfml`, `bake_ao`, `filename`) VALUES (?,?,?,?,?,?,?)");
+		insert->setUInt(1, blueprintIdSmall);
+		insert->setInt(2, user->GetAccountID());
+		insert->setInt(3, player->GetCharacter()->GetID());
+		insert->setInt(4, 0);
+		insert->setBlob(5, &lxfml);
+		insert->setBoolean(6, false);
+		insert->setString(7, GeneralUtils::UTF16ToWTF8(name));
+		insert->execute();
+		delete insert;
+	}
+	catch (sql::SQLException& e) {
+		Game::logger->Log("BlueprintSave", "Failed to store blueprint: %s\n", e.what());
+		sendResponse(requestId, LWOOBJID_EMPTY, mode, 2); // BBB_COULD_NOT_SAVE_BP
+		return;
+	}
+
+	Game::logger->Log("BlueprintSave", "Saved blueprint %llu (\"%s\", %u bytes lxfml, starts %02x %02x %02x %02x) for %llu, request %llu, isNew %u\n",
+		blueprintId, GeneralUtils::UTF16ToWTF8(name).c_str(), lxfmlBytes,
+		lxfmlBytes > 0 ? packet->data[lxfmlStart] : 0, lxfmlBytes > 1 ? packet->data[lxfmlStart + 1] : 0,
+		lxfmlBytes > 2 ? packet->data[lxfmlStart + 2] : 0, lxfmlBytes > 3 ? packet->data[lxfmlStart + 3] : 0,
+		player->GetObjectID(), requestId, isNew);
+
+	sendResponse(requestId, blueprintId, mode, 0);
+
+	// LOT 6662 "FreeBuild Model": the free-build model item (also the target LOT of the alpha showcase missions).
+	// Its subkey is the blueprint id (LWOBlueprintComponent u_subkey).
+	inventory->AddItem(6662, 1, eInventoryType::MODELS, {}, LWOOBJID_EMPTY, true, false, blueprintId);
 }
 
 void HandlePacket(Packet* packet) {
@@ -964,19 +1183,21 @@ void HandlePacket(Packet* packet) {
                             
             uint64_t header;
 
-			//Alpha includes total message length?? huh.
-			uint32_t messageLength; //The amount of bytes teh entire packet is after the objectID
+			// Alpha WORLD[5] carrier: [header][u32 payload byte length][objectID][u32 gameMsgID][payload]
+			// (same layout as the client-bound CLIENT[11] carrier, see dServer::Send).
+			uint32_t messageLength; // byte length of the payload after the gameMsgID
 
             LWOOBJID objectID;
-            uint16_t messageID;
-                            
+            uint32_t messageID;
+
             bitStream.Read(header);
             bitStream.Read(messageLength);
             bitStream.Read(objectID);
             bitStream.Read(messageID);
-                            
+
             RakNet::BitStream dataStream;
-            bitStream.Read(dataStream, bitStream.GetNumberOfUnreadBits());
+            const auto payloadBits = std::min<BitSize_t>(static_cast<BitSize_t>(messageLength) * 8, bitStream.GetNumberOfUnreadBits());
+            bitStream.Read(dataStream, payloadBits);
                                     
             GameMessageHandler::HandleMessage(&dataStream, packet->systemAddress, objectID, GAME_MSG(messageID));
             PacketUtils::SavePacket("messageID.bin", (char*)bitStream.GetData(), bitStream.GetNumberOfBytesUsed());
@@ -1019,7 +1240,18 @@ void HandlePacket(Packet* packet) {
                 Character* c = user->GetLastUsedChar();
                 if (c != nullptr) { 
                     std::u16string username = GeneralUtils::ASCIIToUTF16(c->GetName());
-					WorldPackets::SendCreateCharacter(packet->systemAddress, c->GetObjectID(), c->GetXMLData(), username, c->GetGMLevel());
+					auto saveData = BuildAlphaSaveData(c->GetXMLData());
+
+					// Must match where the player entity is placed: the arrival point when coming from another zone,
+					// otherwise the saved position (or the zone spawn point if there is none).
+					NiPoint3 startPos = dZoneManager::Instance()->GetZone()->GetSpawnPos();
+					NiQuaternion startRot;
+					if (!c->GetArrivalPoint(startPos, startRot) && c->GetOriginalPos() != NiPoint3::ZERO) {
+						startPos = c->GetOriginalPos();
+					}
+
+					WorldPackets::SendCreateCharacter(packet->systemAddress, c->GetObjectID(), c->GetXMLData(), username, c->GetGMLevel(), saveData, startPos);
+					for (auto* entry : saveData) delete entry;
 						
                     WorldPackets::SendServerState(packet->systemAddress);
 
@@ -1159,8 +1391,8 @@ void HandlePacket(Packet* packet) {
 					GameMessages::SendServerDoneLoadingAllObjects(player, packet->systemAddress);
 
 
-					//Test telport here ig:
-                                        GameMessages::SendTeleport(player->GetObjectID(), NiPoint3(-626.584f, 613.3515f, -28.6374f), NiQuaternion(), packet->systemAddress);
+					// (A test teleport to the Venture Explorer spawn used to sit here; it reset every login to the ship spawn.
+					// The start position now comes from the CreateCharacter position.x/y/z keys.)
 
 					//Send the player it's mail count:
 					//update: this might not be needed so im going to try disabling this here.
@@ -1206,6 +1438,16 @@ void HandlePacket(Packet* packet) {
 			break;
 		}
 
+		case MSG_WORLD_CLIENT_BLUEPRINT_SAVE_REQUEST: {
+			HandleAlphaBlueprintSaveRequest(packet);
+			break;
+		}
+
+		case MSG_WORLD_CLIENT_BLUEPRINT_LOAD_AUTOSAVE_REQ: {
+			// Sent when brick-by-brick opens. No autosaves are kept, and the client builds fine without a reply.
+			break;
+		}
+
 		case MSG_WORLD_CLIENT_MAIL: {
 			RakNet::BitStream bitStream(packet->data, packet->length, false);
 			LWOOBJID space;
@@ -1222,19 +1464,19 @@ void HandlePacket(Packet* packet) {
 			inStream.Read(header);
 			inStream.Read(size);
 
-			if (size > 20000) {
-				Game::logger->Log("WorldServer", "Tried to route a packet with a read size > 20000, so likely a false packet.\n");
+			if (size > 20000 || packet->length < 18) {
+				Game::logger->Log("WorldServer", "Tried to route a packet with an invalid size (%u / %u), ignoring.\n", size, packet->length);
 				return;
 			}
 
 			CBITSTREAM;
 
-			PacketUtils::WriteHeader(bitStream, CHAT, packet->data[14]);
+			PacketUtils::WriteHeader(bitStream, CHAT, PacketUtils::ReadPacketU32(14, packet));
 
 			//We need to insert the player's objectID so the chat server can find who originated this request:
 			LWOOBJID objectID = 0;
 			auto user = UserManager::Instance()->GetUser(packet->systemAddress);
-			if (user) {
+			if (user && user->GetLastUsedChar()) {
 				objectID = user->GetLastUsedChar()->GetObjectID();
 			}
 
@@ -1242,8 +1484,9 @@ void HandlePacket(Packet* packet) {
 
 			//Now write the rest of the data:
 			auto data = inStream.GetData();
-			for (uint32_t i = 0; i < size; ++i) {
-				bitStream.Write(data[i+23]);
+			if (packet->length > 23) {
+				const uint32_t copyLen = std::min<uint32_t>(size, packet->length - 23);
+				bitStream.Write(reinterpret_cast<const char*>(data + 23), copyLen);
 			}
 
 			Game::chatServer->Send(&bitStream, SYSTEM_PRIORITY, RELIABLE_ORDERED, 0, Game::chatSysAddr, false);

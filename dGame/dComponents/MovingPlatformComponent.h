@@ -158,6 +158,13 @@ public:
     void StopPathing();
 
     /**
+     * Alpha: puts the client-simulated platform at waypoint `index` and sends it towards `desiredIndex`
+     * (stopping there if `stopAtDesired`), then re-serializes. This is what 1.10's PlatformResync calls map onto:
+     * the alpha PlatformResync (694) has no desired waypoint, only the serialized path state does.
+     */
+    void SetAlphaPathState(uint32_t index, int32_t desiredIndex, bool stopAtDesired);
+
+    /**
      * Determines if the entity should be serialized on the next update
      * @param value whether to serialize the entity or not
      */

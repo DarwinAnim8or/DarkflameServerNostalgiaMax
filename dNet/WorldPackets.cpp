@@ -90,6 +90,9 @@ void WorldPackets::SendCharacterList ( const SystemAddress& sysAddr, User* user 
 void WorldPackets::SendCharacterCreationResponse ( const SystemAddress& sysAddr, eCreationResponse response ) {
 	RakNet::BitStream bitStream;
 	PacketUtils::WriteHeader(bitStream, CLIENT, MSG_CLIENT_CHARACTER_CREATE_RESPONSE);
+	// Alpha (Process_World_CharacterCreateResponse 0x009a8450) reads one byte: 0 success, 1 "Unable To
+	// Create Character", 2 FE_CC_NAME_IS_UNAVAILABLE, 3 FE_CC_NAME_ALREADY_IN_USE. It has no value 4.
+	if (response == CREATION_RESPONSE_CUSTOM_NAME_IN_USE) response = CREATION_RESPONSE_PREDEFINED_NAME_IN_USE;
 	bitStream.Write(response);
 	SEND_PACKET
 }
@@ -128,25 +131,25 @@ void WorldPackets::SendServerState ( const SystemAddress& sysAddr ) {
 	//SEND_PACKET
 }
 
-void WorldPackets::SendCreateCharacter(const SystemAddress& sysAddr, const LWOOBJID& objectID, const std::string& xmlData, const std::u16string& username, int32_t gm) {
+void WorldPackets::SendCreateCharacter(const SystemAddress& sysAddr, const LWOOBJID& objectID, const std::string& xmlData, const std::u16string& username, int32_t gm, const std::vector<LDFBaseData*>& saveData, const NiPoint3& position) {
     RakNet::BitStream bitStream;
     PacketUtils::WriteHeader(bitStream, CLIENT, MSG_CLIENT_CREATE_CHARACTER);
     
     RakNet::BitStream data;
-    data.Write<uint32_t>(10); //LDF key count
+    // The alpha client restores the character from flat LDF keys (missions, inventory, stats); saveData carries them.
+    data.Write<uint32_t>(9 + static_cast<uint32_t>(saveData.size())); //LDF key count
 
     LDFData<LWOOBJID>* objid = new LDFData<LWOOBJID>(u"objid", objectID);
     LDFData<LOT>* lot = new LDFData<LOT>(u"template", 1);
-    LDFData<std::string> * xmlConfigData = new LDFData<std::string>(u"xmlData", xmlData);
     LDFData<std::u16string>* name = new LDFData<std::u16string>(u"name", username);
     LDFData<int32_t>* gmlevel = new LDFData<int32_t>(u"gmlevel", gm);
     //LDFData<int32_t>* chatmode = new LDFData<int32_t>(u"chatmode", gm);
     LDFData<bool>* editor_enabled = new LDFData<bool>(u"editor_enabled", true);
     LDFData<int32_t>* editor_level = new LDFData<int32_t>(u"editor_level", 9);
 
-    LDFData<float>* posX = new LDFData<float>(u"position.x", -629.0f);
-    LDFData<float>* posY = new LDFData<float>(u"position.y", 613.4f);
-    LDFData<float>* posZ = new LDFData<float>(u"position.z", -30.0f);
+    LDFData<float>* posX = new LDFData<float>(u"position.x", position.x);
+    LDFData<float>* posY = new LDFData<float>(u"position.y", position.y);
+    LDFData<float>* posZ = new LDFData<float>(u"position.z", position.z);
     
     objid->WriteToPacket(&data);
     lot->WriteToPacket(&data);
@@ -159,11 +162,12 @@ void WorldPackets::SendCreateCharacter(const SystemAddress& sysAddr, const LWOOB
     posY->WriteToPacket(&data);
     posZ->WriteToPacket(&data);
 
-    xmlConfigData->WriteToPacket(&data);
+    // No "xmlData" key: the alpha client never reads one (the string isn't in the binary); its state comes from saveData.
+
+    for (auto* entry : saveData) entry->WriteToPacket(&data);
     
     delete objid;
     delete lot;
-    delete xmlConfigData;
     delete gmlevel;
     //delete chatmode;
     delete name;
@@ -207,9 +211,7 @@ void WorldPackets::SendChatModerationResponse(const SystemAddress& sysAddr, bool
 	bitStream.Write(static_cast<uint8_t>(requestID));
 	bitStream.Write(static_cast<char>(0));
 
-	for (uint32_t i = 0; i < 33; ++i) {
-		bitStream.Write(static_cast<uint16_t>(receiver[i]));
-	}
+	PacketUtils::WriteWString(bitStream, receiver, 33);
 
 	for (std::unordered_map<char, char>::iterator it = unacceptedItems.begin(); it != unacceptedItems.end(); ++it) {
 		bitStream.Write(it->first);

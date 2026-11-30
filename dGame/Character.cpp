@@ -6,6 +6,7 @@
 #include "BitStream.h"
 #include "Game.h"
 #include <chrono>
+#include <cmath>
 #include "Entity.h"
 #include "EntityManager.h"
 #include "GameMessages.h"
@@ -239,6 +240,25 @@ void Character::DoQuickXMLDataParse() {
 			character->SetAttribute("lzx", pos.x);
 			character->SetAttribute("lzy", pos.y);
 			character->SetAttribute("lzz", pos.z);
+		}
+
+		// A corrupt saved position (non-finite or absurdly far away) puts the player in the void:
+		// fall back to the zone spawn point instead.
+		{
+			float lx = 0.0f, ly = 0.0f, lz = 0.0f;
+			character->QueryAttribute("lzx", &lx);
+			character->QueryAttribute("lzy", &ly);
+			character->QueryAttribute("lzz", &lz);
+			const auto isSane = [](float v) { return std::isfinite(v) && std::fabs(v) < 100000.0f; };
+			// The char select server (zone 0) has no zone loaded; only fix it up where we can spawn.
+			auto* zone = dZoneManager::Instance()->GetZone();
+			if (zone && (!isSane(lx) || !isSane(ly) || !isSane(lz))) {
+				Game::logger->Log("Character", "Saved position (%f, %f, %f) is invalid, using the zone spawn point\n", lx, ly, lz);
+				auto pos = zone->GetSpawnPos();
+				character->SetAttribute("lzx", pos.x);
+				character->SetAttribute("lzy", pos.y);
+				character->SetAttribute("lzz", pos.z);
+			}
 		}
 
 		auto emotes = character->FirstChildElement("ue");
@@ -588,6 +608,32 @@ void Character::SetCoins(int64_t newCoins, eLootSourceType lootSource) {
 bool Character::HasBeenToWorld(LWOMAPID mapID) const
 {
 	return m_WorldRespawnCheckpoints.find(mapID) != m_WorldRespawnCheckpoints.end();
+}
+
+bool Character::GetArrivalPoint(NiPoint3& pos, NiQuaternion& rot)
+{
+	const auto mapID = Game::server->GetZoneID();
+
+	// Exception for Moon Base as you tend to spawn on the roof.
+	if (m_ZoneID == mapID && mapID != 1603) return false;
+
+	LoadXmlRespawnCheckpoints();
+
+	auto* zone = dZoneManager::Instance()->GetZone();
+	auto* targetScene = EntityManager::Instance()->GetSpawnPointEntity(m_TargetScene);
+
+	if (HasBeenToWorld(mapID) && m_TargetScene.empty()) {
+		pos = GetRespawnPoint(mapID);
+		rot = zone->GetSpawnRot();
+	} else if (targetScene != nullptr) {
+		pos = targetScene->GetPosition();
+		rot = targetScene->GetRotation();
+	} else {
+		pos = zone->GetSpawnPos();
+		rot = zone->GetSpawnRot();
+	}
+
+	return true;
 }
 
 void Character::SendMuteNotice() const

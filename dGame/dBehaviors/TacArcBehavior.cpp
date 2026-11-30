@@ -49,21 +49,18 @@ void TacArcBehavior::Handle(BehaviorContext* context, RakNet::BitStream* bitStre
 			count = m_maxTargets;
 		}
 
-		std::vector<LWOOBJID> targets;
-
-		for (auto i = 0u; i < count; ++i)
+		// Alpha (TacArcBehavior::DoUnserializeBS 0x00a2c1b0): each target id is followed directly by that
+		// target's action data, instead of all ids first. Zero ids are skipped without counting.
+		for (auto i = 0u; i < count; )
 		{
-			LWOOBJID id;
+			LWOOBJID id = LWOOBJID_EMPTY;
 
-			bitStream->Read(id);
+			if (!bitStream->Read(id)) break;
+			if (id == LWOOBJID_EMPTY) continue;
+			++i;
 
-			targets.push_back(id);
-		}
+			branch.target = id;
 
-		for (auto target : targets)
-		{
-			branch.target = target;
-			
 			this->m_action->Handle(context, bitStream, branch);
 		}
 	}

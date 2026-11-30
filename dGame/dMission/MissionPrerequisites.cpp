@@ -176,11 +176,13 @@ bool MissionPrerequisites::CheckPrerequisites(uint32_t missionId, const std::uno
     if (missionEntries.empty())
         return false;
 
-	//Because this is alpha, we only need to check 1 mission
-	//if (missionEntries[0].requirement_mission)
+	// Alpha Missions table: a single prerequisite in requirement_mission (no prereqMissionID expression).
+	// It must be completed before this mission can be offered or accepted.
+	const auto requirement = missionEntries[0].requirement_mission;
+	if (requirement <= 0) return true;
 
-	//actually i don't give a fuck; if the UI lets you accept the mission, do it. What is security even?
-	return true;
+	const auto required = missions.find(static_cast<uint32_t>(requirement));
+	return required != missions.end() && required->second != nullptr && required->second->IsComplete();
 
     /*auto* expression = new PrerequisiteExpression(missionEntries[0].prereqMissionID);
     expressions.insert_or_assign(missionId, expression);

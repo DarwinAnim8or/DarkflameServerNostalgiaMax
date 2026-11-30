@@ -55,7 +55,7 @@ public:
 	void RemoveEntity(dpEntity* entity);
 
 private:
-	dpGrid* m_Grid;
+	dpGrid* m_Grid = nullptr;
 	bool phys_spatial_partitioning = 1;
 	int phys_sp_tilesize = 205;
 	int phys_sp_tilecount = 12;
@@ -64,17 +64,17 @@ private:
 	std::vector<dpEntity*> m_DynamicEntites;
 
 	//Navmesh stuffs:
-	unsigned char* m_triareas;
-	rcHeightfield* m_solid;
-	rcCompactHeightfield* m_chf;
-	rcContourSet* m_cset;
-	rcPolyMesh* m_pmesh;
+	unsigned char* m_triareas = nullptr;
+	rcHeightfield* m_solid = nullptr;
+	rcCompactHeightfield* m_chf = nullptr;
+	rcContourSet* m_cset = nullptr;
+	rcPolyMesh* m_pmesh = nullptr;
 	rcConfig m_cfg;
-	rcPolyMeshDetail* m_dmesh;
+	rcPolyMeshDetail* m_dmesh = nullptr;
 
-	class InputGeom* m_geom;
-	class dtNavMesh* m_navMesh;
-	class dtNavMeshQuery* m_navQuery;
+	class InputGeom* m_geom = nullptr;
+	class dtNavMesh* m_navMesh = nullptr;
+	class dtNavMeshQuery* m_navQuery = nullptr;
 	unsigned char m_navMeshDrawFlags;
-	rcContext* m_ctx;
+	rcContext* m_ctx = nullptr;
 };

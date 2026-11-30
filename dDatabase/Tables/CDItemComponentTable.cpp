@@ -49,7 +49,9 @@ CDItemComponentTable::CDItemComponentTable() {
 		entry.delResIndex = tableData.getIntField(28, int{});
 		entry.currencyLOT = tableData.getIntField(29, int{});
 		entry.altCurrencyCost = tableData.getIntField(30, int{});
-		//this->m_entries.push_back(entry);
+		// Store the row: without this every lookup returned Default (equipLocation "", itemType 0), so all equipped
+		// items shared one slot and replaced each other (the player's shirt, NPC gear).
+		this->entries.insert_or_assign(entry.id, entry);
 		tableData.nextRow();
 	}
 

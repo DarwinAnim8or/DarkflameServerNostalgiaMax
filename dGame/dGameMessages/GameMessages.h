@@ -51,6 +51,11 @@ namespace GameMessages {
 
 	void SendPlayNDAudioEmitter(Entity* entity, const SystemAddress& sysAddr, std::string audioGUID);
 
+	// Music cues are looked up by name in the client's NDAudio music file. A boredom time of -1 means none.
+	void SendActivateNDAudioMusicCue(Entity* entity, const SystemAddress& sysAddr, const std::string& cueName, float boredomTime = -1.0f);
+	void SendDeactivateNDAudioMusicCue(Entity* entity, const SystemAddress& sysAddr, const std::string& cueName, bool force = false);
+	void SendFlashNDAudioMusicCue(Entity* entity, const SystemAddress& sysAddr, const std::string& cueName);
+
 	void SendStartPathing(Entity* entity);
 	void SendPlatformResync(Entity* entity, const SystemAddress& sysAddr, bool bStopAtDesiredWaypoint = false,
                          int iIndex = 0, int iDesiredWaypointIndex = 1, int nextIndex = 1,
@@ -100,6 +105,9 @@ namespace GameMessages {
 	void SendDropClientLoot(Entity* entity, const LWOOBJID& sourceID, LOT item, int currency, NiPoint3 spawnPos = NiPoint3::ZERO, int count = 1);
 
 	void SendSetPlayerControlScheme(Entity* entity, eControlSceme controlScheme);
+	void SendPlayerToPreviousControlScheme(Entity* entity);
+	void SendResetPlayerControlScheme(Entity* entity);
+	void SendUncastSkill(Entity* entity, TSkillID skillID);
 	void SendPlayerReachedRespawnCheckpoint(Entity* entity, const NiPoint3& position, const NiQuaternion& rotation);
 
 	void SendAddSkill(Entity* entity, TSkillID skillID, int slotID);
@@ -110,6 +118,7 @@ namespace GameMessages {
 
 	void SendVendorOpenWindow(Entity* entity, const SystemAddress& sysAddr);
 	void SendVendorStatusUpdate(Entity* entity, const SystemAddress& sysAddr);
+	void SendInventorySynch(Entity* entity, const SystemAddress& sysAddr, uint32_t inventoryType, Inventory* inventory);
 	void SendVendorTransactionResult(Entity* entity, const SystemAddress& sysAddr);
 
 	void SendRemoveItemFromInventory(Entity* entity, const SystemAddress& sysAddr, LWOOBJID iObjID, LOT templateID, int inventoryType, uint32_t stackCount, uint32_t stackRemaining);
@@ -167,7 +176,21 @@ namespace GameMessages {
 
 	void SendLockNodeRotation(Entity* entity, std::string nodeName);
 
+	void SendSetBuildMode(LWOOBJID objectId, const SystemAddress& sysAddr, bool start, LWOOBJID playerId, const NiPoint3& startPos);
 	void SendSetBuildModeConfirmed(LWOOBJID objectId, const SystemAddress& sysAddr, bool start, bool warnVisitors, bool modePaused, int32_t modeValue, LWOOBJID playerId, NiPoint3 startPos = NiPoint3::ZERO);
+	void SendPropertyEditorBegin(LWOOBJID playerId, LWOOBJID propertyId, const SystemAddress& sysAddr);
+	void SendPropertyEditorEnd(LWOOBJID playerId, const SystemAddress& sysAddr);
+
+	/**
+	 * Alpha showcase build areas: if position lies inside a "buildarea" zone path (type 5), returns the exhibit
+	 * pedestal whose exhibit_instance_name matches the path name, else nullptr.
+	 */
+	Entity* FindBuildAreaExhibit(const NiPoint3& position);
+
+	/**
+	 * Opens brick-by-brick on the player's client (alpha ToggleBBB, 791).
+	 */
+	void SendToggleBBB(LWOOBJID playerId, const SystemAddress& sysAddr, uint32_t mode, bool enable);
 
 	void SendGetModelsOnProperty(LWOOBJID objectId, std::map<LWOOBJID, LWOOBJID> models, const SystemAddress& sysAddr);
 
@@ -185,6 +208,7 @@ namespace GameMessages {
 
 	void HandleQueryPropertyData(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);
 
+	void HandleRequestUseItemOnTarget(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);
 	void HandleSetBuildMode(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);
 	
 	void HandleStartBuildingWithItem(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);
@@ -436,7 +460,7 @@ namespace GameMessages {
     void HandlePlayEmote(RakNet::BitStream* inStream, Entity* entity);
 	void HandleModularBuildConvertModel(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);
     void HandleSetFlag(RakNet::BitStream* inStream, Entity* entity);
-    void HandleRespondToMission(RakNet::BitStream* inStream, Entity* entity);
+    void HandleRespondToMission(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);
     void HandleMissionDialogOK(RakNet::BitStream* inStream, Entity* entity);
     void HandleRequestLinkedMission(RakNet::BitStream* inStream, Entity* entity);
     void HandleHasBeenCollected(RakNet::BitStream* inStream, Entity* entity);
@@ -497,7 +521,7 @@ namespace GameMessages {
 				void Serialize(RakNet::BitStream* stream) {
 					stream->Write((unsigned short)MsgID);
 
-					stream->Write(bDone);
+					// alpha (1011/1012, 0x00bb0720): no bDone bit
 					uint32_t sBitStreamLength = sBitStream.length();
 					stream->Write(sBitStreamLength);
 					for (unsigned int k = 0; k < sBitStreamLength; k++) {
@@ -509,7 +533,7 @@ namespace GameMessages {
 				}
 			
 				bool Deserialize(RakNet::BitStream* stream) {
-					stream->Read(bDone);
+					// alpha (1011/1012, 0x00bb05f0): no bDone bit
 					uint32_t sBitStreamLength{};
 					stream->Read(sBitStreamLength);
 					for (unsigned int k = 0; k < sBitStreamLength; k++) {
@@ -557,7 +581,7 @@ namespace GameMessages {
 				void Serialize(RakNet::BitStream* stream) {
 					stream->Write((unsigned short)MsgID);
 
-					stream->Write(bDone);
+					// alpha (1011/1012, 0x00bb0720): no bDone bit
 					uint32_t sBitStreamLength = sBitStream.length();
 					stream->Write(sBitStreamLength);
 					for (unsigned int k = 0; k < sBitStreamLength; k++) {
@@ -569,7 +593,7 @@ namespace GameMessages {
 				}
 			
 				bool Deserialize(RakNet::BitStream* stream) {
-					stream->Read(bDone);
+					// alpha (1011/1012, 0x00bb05f0): no bDone bit
 					uint32_t sBitStreamLength{};
 					stream->Read(sBitStreamLength);
 					for (unsigned int k = 0; k < sBitStreamLength; k++) {
@@ -786,78 +810,61 @@ namespace GameMessages {
 			void Serialize(RakNet::BitStream* stream) {
 				stream->Write((unsigned short)MsgID);
 
+				// Alpha StartSkill/EchoStartSkill (100/99, Serialize 0x00a97e20): every field is always
+				// present (no 1.10.64 default flags), in this order.
 				stream->Write(bUsedMouse);
-
-				stream->Write(fCasterLatency != 0.0f);
-				if (fCasterLatency != 0.0f) stream->Write(fCasterLatency);
-
-				stream->Write(iCastType != 0);
-				if (iCastType != 0) stream->Write(iCastType);
-
-				stream->Write(lastClickedPosit != NiPoint3::ZERO);
-				if (lastClickedPosit != NiPoint3::ZERO) stream->Write(lastClickedPosit);
-
+				stream->Write(fCasterLatency);
+				stream->Write(iCastType);
+				stream->Write(lastClickedPosit.x);
+				stream->Write(lastClickedPosit.y);
+				stream->Write(lastClickedPosit.z);
 				stream->Write(optionalOriginatorID);
-
-				stream->Write(optionalTargetID != LWOOBJID_EMPTY);
-				if (optionalTargetID != LWOOBJID_EMPTY) stream->Write(optionalTargetID);
-
-				stream->Write(originatorRot != NiQuaternion::IDENTITY);
-				if (originatorRot != NiQuaternion::IDENTITY) stream->Write(originatorRot);
-
+				stream->Write(optionalTargetID);
+				stream->Write(originatorRot.w);
+				stream->Write(originatorRot.x);
+				stream->Write(originatorRot.y);
+				stream->Write(originatorRot.z);
 				uint32_t sBitStreamLength = sBitStream.length();
 				stream->Write(sBitStreamLength);
 				for (unsigned int k = 0; k < sBitStreamLength; k++) {
 					stream->Write(sBitStream[k]);
 				}
-
 				stream->Write(skillID);
-
-				stream->Write(uiSkillHandle != 0);
-				if (uiSkillHandle != 0) stream->Write(uiSkillHandle);
+				stream->Write(succeeded);
+				stream->Write(timeToRecast);
+				stream->Write(uiSkillHandle);
 			}
 			
 			bool Deserialize(RakNet::BitStream* stream) {
 				stream->Read(bUsedMouse);
-
-				bool fCasterLatencyIsDefault{};
-				stream->Read(fCasterLatencyIsDefault);
-				if (fCasterLatencyIsDefault != 0) stream->Read(fCasterLatency);
-
-				bool iCastTypeIsDefault{};
-				stream->Read(iCastTypeIsDefault);
-				if (iCastTypeIsDefault != 0) stream->Read(iCastType);
-
-				bool lastClickedPositIsDefault{};
-				stream->Read(lastClickedPositIsDefault);
-				if (lastClickedPositIsDefault != 0) stream->Read(lastClickedPosit);
-
+				stream->Read(fCasterLatency);
+				stream->Read(iCastType);
+				stream->Read(lastClickedPosit.x);
+				stream->Read(lastClickedPosit.y);
+				stream->Read(lastClickedPosit.z);
 				stream->Read(optionalOriginatorID);
-
-				bool optionalTargetIDIsDefault{};
-				stream->Read(optionalTargetIDIsDefault);
-				if (optionalTargetIDIsDefault != 0) stream->Read(optionalTargetID);
-
-				bool originatorRotIsDefault{};
-				stream->Read(originatorRotIsDefault);
-				if (originatorRotIsDefault != 0) stream->Read(originatorRot);
-
+				stream->Read(optionalTargetID);
+				stream->Read(originatorRot.w);
+				stream->Read(originatorRot.x);
+				stream->Read(originatorRot.y);
+				stream->Read(originatorRot.z);
 				uint32_t sBitStreamLength{};
 				stream->Read(sBitStreamLength);
 				for (unsigned int k = 0; k < sBitStreamLength; k++) {
 					unsigned char character;
-					stream->Read(character);
+					if (!stream->Read(character)) return false;
 					sBitStream.push_back(character);
 				}
-
 				stream->Read(skillID);
-
-				bool uiSkillHandleIsDefault{};
-				stream->Read(uiSkillHandleIsDefault);
-				if (uiSkillHandleIsDefault != 0) stream->Read(uiSkillHandle);
+				stream->Read(succeeded);
+				stream->Read(timeToRecast);
+				stream->Read(uiSkillHandle);
 
 				return true;
 			}
+
+			bool succeeded = true;
+			float timeToRecast = 0.0f;
 
 			bool bUsedMouse;
 			float fCasterLatency;
@@ -920,85 +927,61 @@ namespace GameMessages {
 			void Serialize(RakNet::BitStream* stream) {
 				stream->Write((unsigned short)MsgID);
 
+				// Alpha StartSkill/EchoStartSkill (100/99, Serialize 0x00a97e20): every field is always
+				// present (no 1.10.64 default flags), in this order.
 				stream->Write(bUsedMouse);
-
-				stream->Write(consumableItemID != LWOOBJID_EMPTY);
-				if (consumableItemID != LWOOBJID_EMPTY) stream->Write(consumableItemID);
-
-				stream->Write(fCasterLatency != 0.0f);
-				if (fCasterLatency != 0.0f) stream->Write(fCasterLatency);
-
-				stream->Write(iCastType != 0);
-				if (iCastType != 0) stream->Write(iCastType);
-
-				stream->Write(lastClickedPosit != NiPoint3::ZERO);
-				if (lastClickedPosit != NiPoint3::ZERO) stream->Write(lastClickedPosit);
-
+				stream->Write(fCasterLatency);
+				stream->Write(iCastType);
+				stream->Write(lastClickedPosit.x);
+				stream->Write(lastClickedPosit.y);
+				stream->Write(lastClickedPosit.z);
 				stream->Write(optionalOriginatorID);
-
-				stream->Write(optionalTargetID != LWOOBJID_EMPTY);
-				if (optionalTargetID != LWOOBJID_EMPTY) stream->Write(optionalTargetID);
-
-				stream->Write(originatorRot != NiQuaternion::IDENTITY);
-				if (originatorRot != NiQuaternion::IDENTITY) stream->Write(originatorRot);
-
+				stream->Write(optionalTargetID);
+				stream->Write(originatorRot.w);
+				stream->Write(originatorRot.x);
+				stream->Write(originatorRot.y);
+				stream->Write(originatorRot.z);
 				uint32_t sBitStreamLength = sBitStream.length();
 				stream->Write(sBitStreamLength);
 				for (unsigned int k = 0; k < sBitStreamLength; k++) {
 					stream->Write(sBitStream[k]);
 				}
-
 				stream->Write(skillID);
-
-				stream->Write(uiSkillHandle != 0);
-				if (uiSkillHandle != 0) stream->Write(uiSkillHandle);
+				stream->Write(succeeded);
+				stream->Write(timeToRecast);
+				stream->Write(uiSkillHandle);
 			}
 			
 			bool Deserialize(RakNet::BitStream* stream) {
 				stream->Read(bUsedMouse);
-
-				bool consumableItemIDIsDefault{};
-				stream->Read(consumableItemIDIsDefault);
-				if (consumableItemIDIsDefault != 0) stream->Read(consumableItemID);
-
-				bool fCasterLatencyIsDefault{};
-				stream->Read(fCasterLatencyIsDefault);
-				if (fCasterLatencyIsDefault != 0) stream->Read(fCasterLatency);
-
-				bool iCastTypeIsDefault{};
-				stream->Read(iCastTypeIsDefault);
-				if (iCastTypeIsDefault != 0) stream->Read(iCastType);
-
-				bool lastClickedPositIsDefault{};
-				stream->Read(lastClickedPositIsDefault);
-				if (lastClickedPositIsDefault != 0) stream->Read(lastClickedPosit);
-
+				stream->Read(fCasterLatency);
+				stream->Read(iCastType);
+				stream->Read(lastClickedPosit.x);
+				stream->Read(lastClickedPosit.y);
+				stream->Read(lastClickedPosit.z);
 				stream->Read(optionalOriginatorID);
-
-				bool optionalTargetIDIsDefault{};
-				stream->Read(optionalTargetIDIsDefault);
-				if (optionalTargetIDIsDefault != 0) stream->Read(optionalTargetID);
-
-				bool originatorRotIsDefault{};
-				stream->Read(originatorRotIsDefault);
-				if (originatorRotIsDefault != 0) stream->Read(originatorRot);
-
+				stream->Read(optionalTargetID);
+				stream->Read(originatorRot.w);
+				stream->Read(originatorRot.x);
+				stream->Read(originatorRot.y);
+				stream->Read(originatorRot.z);
 				uint32_t sBitStreamLength{};
 				stream->Read(sBitStreamLength);
 				for (unsigned int k = 0; k < sBitStreamLength; k++) {
 					unsigned char character;
-					stream->Read(character);
+					if (!stream->Read(character)) return false;
 					sBitStream.push_back(character);
 				}
-
 				stream->Read(skillID);
-
-				bool uiSkillHandleIsDefault{};
-				stream->Read(uiSkillHandleIsDefault);
-				if (uiSkillHandleIsDefault != 0) stream->Read(uiSkillHandle);
+				stream->Read(succeeded);
+				stream->Read(timeToRecast);
+				stream->Read(uiSkillHandle);
 
 				return true;
 			}
+
+			bool succeeded = true;
+			float timeToRecast = 0.0f;
 
 			bool bUsedMouse = false;
 			LWOOBJID consumableItemID{};

@@ -204,6 +204,15 @@ public:
 	bool HasBeenToWorld(LWOMAPID mapID) const;
 
     /**
+     * Gets where this character should appear when it enters the current zone from another one:
+     * its respawn checkpoint there, the targeted landing scene, or the zone spawn point.
+     * @param pos set to the arrival position, untouched when returning false
+     * @param rot set to the arrival rotation, untouched when returning false
+     * @return false if the character was saved in this zone and should keep its saved position
+     */
+	bool GetArrivalPoint(NiPoint3& pos, NiQuaternion& rot);
+
+    /**
      * Gets the zone ID the character is currently in
      * @return the zone ID the character is currently in
      */

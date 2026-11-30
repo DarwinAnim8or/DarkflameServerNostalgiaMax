@@ -290,6 +290,12 @@ void PhantomPhysicsComponent::CreatePhysics() {
 		m_dpEntity = new dpEntity(m_Parent->GetObjectID(), boxSize);
 		break;
 	}
+	case 3: { //Sphere, e.g. the Sound Repeater volumes
+		if (width <= 0.0f) break;
+		m_dpEntity = new dpEntity(m_Parent->GetObjectID(), width * m_Scale);
+		height = 0.0f; //Spheres are centred on the object
+		break;
+	}
 	}
 
 	if (!m_dpEntity) return;

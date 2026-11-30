@@ -18,6 +18,7 @@ void MovementSwitchBehavior::Handle(BehaviorContext* context, RakNet::BitStream*
 	uint32_t movementType;
 
 	bitStream->Read(movementType);
+	Game::logger->Log("MovementSwitchBehavior", "Behavior %u: movement type %u\n", this->m_behaviorId, movementType);
 
 	switch (movementType)
 	{
@@ -27,20 +28,20 @@ void MovementSwitchBehavior::Handle(BehaviorContext* context, RakNet::BitStream*
 	case 2:
 		this->m_jumpAction->Handle(context, bitStream, branch);
 		break;
-	case 3:
-		this->m_fallingAction->Handle(context, bitStream, branch);
+	case 3: // alpha 0x00a3a1e0: 3 = air
+		this->m_airAction->Handle(context, bitStream, branch);
 		break;
 	case 4:
 		this->m_doubleJumpAction->Handle(context, bitStream, branch);
 		break;
-	case 5:
-		this->m_airAction->Handle(context, bitStream, branch);
+	case 5: // alpha 0x00a3a1e0: 5 = falling
+		this->m_fallingAction->Handle(context, bitStream, branch);
 		break;
 	case 6:
 		this->m_jetpackAction->Handle(context, bitStream, branch);
 		break;
 	default:
-		Game::logger->Log("MovementSwitchBehavior", "Invalid movement behavior type (%i)!\n", movementType);
+		this->m_groundAction->Handle(context, bitStream, branch); // the alpha treats anything else as ground
 		break;
 	}
 }

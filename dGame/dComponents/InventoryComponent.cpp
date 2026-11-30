@@ -6,6 +6,7 @@
 #include "Item.h"
 #include "Game.h"
 #include "dLogger.h"
+#include "CallStackLogger.h"
 #include "CDClientManager.h"
 #include "../dWorldServer/ObjectIDManager.h"
 #include "MissionComponent.h"
@@ -621,7 +622,8 @@ void InventoryComponent::LoadXml(tinyxml2::XMLDocument* document)
 			{
 				std::string modInfo = extraInfo->Attribute("ma");
 				
-				LDFBaseData* moduleAssembly = new LDFData<std::u16string>(u"assemblyPartLOTs", GeneralUtils::ASCIIToUTF16(modInfo.substr(2, modInfo.size() - 1)));
+				// Rockets saved before the alpha fix use '+'; convert them so the client sees every part.
+				LDFBaseData* moduleAssembly = new LDFData<std::u16string>(u"assemblyPartLOTs", GeneralUtils::ASCIIToUTF16(Item::AlphaAssemblyParts(modInfo.substr(2, modInfo.size() - 1))));
 				
 				config.push_back(moduleAssembly);
 			}
@@ -767,49 +769,33 @@ void InventoryComponent::UpdateXml(tinyxml2::XMLDocument* document)
 
 void InventoryComponent::Serialize(RakNet::BitStream* outBitStream,
                                    const bool bIsInitialUpdate, unsigned& flags) {
-    // Section 1: All items (objectID + LOT + subkey per item)
-    if (bIsInitialUpdate || m_Dirty) {
-        outBitStream->Write(true);
-
-        // Count ALL items across all inventories
-        uint32_t totalItems = 0;
-        for (const auto& inv : m_Inventories) {
-            totalItems += inv.second->GetItems().size();
+    // Alpha LWOInventoryComponent::Unserialize (0x00cbf6b0), two flag-gated lists:
+    // 1. equipped items: u32 count, per item u64 object id, u32 LOT, u64 subkey. The client runs
+    //    EquipmentUpdate (0x00cbb730) on each one (the u32 is checked against LOT_NULL). Only equipped items
+    //    go here: an NPC's gear (e.g. Sky Lane's hair and helmet) lives in m_Equipped, not in a bag. The player's
+    //    bag contents reach the client through AddItemToInventoryClientSync instead.
+    // 2. placed models: u32 count, per model u64 object id, pos (3 floats), rot (4 floats). None are sent.
+    // The client equips exactly this list (sending every bag item put the rocket parts on the player's back).
+    const bool dirty = bIsInitialUpdate || m_Dirty;
+    outBitStream->Write(dirty);
+    if (dirty) {
+        struct Entry { LWOOBJID id; LOT lot; LWOOBJID subKey; };
+        std::vector<Entry> entries;
+        for (const auto& pair : m_Equipped) {
+            auto* item = FindItemById(pair.second.id);
+            entries.push_back({ pair.second.id, pair.second.lot, item != nullptr ? item->GetSubKey() : LWOOBJID_EMPTY });
         }
-        outBitStream->Write<uint32_t>(totalItems);
 
-        for (const auto& inv : m_Inventories) {
-            for (const auto& itemPair : inv.second->GetItems()) {
-                auto* item = itemPair.second;
-                outBitStream->Write<uint64_t>(item->GetId());     // objectID (64 bits)
-                outBitStream->Write<uint32_t>(item->GetLot());    // LOT (32 bits)
-                outBitStream->Write<uint64_t>(item->GetSubKey()); // subkey (64 bits)
-            }
+        outBitStream->Write<uint32_t>(entries.size());
+        for (const auto& entry : entries) {
+            outBitStream->Write<uint64_t>(entry.id);
+            outBitStream->Write<uint32_t>(entry.lot);
+            outBitStream->Write<uint64_t>(entry.subKey);
         }
         m_Dirty = false;
-    } else {
-        outBitStream->Write(false);
     }
 
-    // Section 2: Equipped items (objectID + position(3 floats) + rotation(4 floats))
-    if (bIsInitialUpdate || m_Dirty) {
-        outBitStream->Write(true);
-        outBitStream->Write<uint32_t>(m_Equipped.size());
-
-        for (const auto& pair : m_Equipped) {
-            const auto& item = pair.second;
-            outBitStream->Write<uint64_t>(item.id); // objectID (64 bits)
-            outBitStream->Write<float>(0.0f);       // pos.x (32 bits)
-            outBitStream->Write<float>(0.0f);       // pos.y (32 bits)
-            outBitStream->Write<float>(0.0f);       // pos.z (32 bits)
-            outBitStream->Write<float>(0.0f);       // rot.x (32 bits)
-            outBitStream->Write<float>(0.0f);       // rot.y (32 bits)
-            outBitStream->Write<float>(0.0f);       // rot.z (32 bits)
-            outBitStream->Write<float>(1.0f);       // rot.w (32 bits)
-        }
-    } else {
-        outBitStream->Write(false);
-    }
+    outBitStream->Write0(); // no placed models
 }
 
 void InventoryComponent::ResetFlags()
@@ -1057,6 +1043,11 @@ void InventoryComponent::UnEquipItem(Item* item)
 	if (!item->IsEquipped())
 	{
 		return;
+	}
+
+	if (m_Parent->IsPlayer()) {
+		Game::logger->Log("InventoryComponent", "Unequipping %i (%llu) from %llu, called from:\n", item->GetLot(), item->GetId(), m_Parent->GetObjectID());
+		CallStackLogger::Log("InventoryComponent"); // diagnostic: what unequips the player's clothes at login
 	}
 
 	const auto lot = item->GetLot();

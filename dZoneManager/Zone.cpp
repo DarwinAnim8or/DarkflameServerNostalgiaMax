@@ -202,6 +202,18 @@ void Zone::LoadLevelsIntoMemory() {
 			}
 		}
 	}
+
+	// Zone files older than Beta store no spawn point; like the client, use the one in the global scene.
+	if (m_ZoneFileFormatVersion < Zone::ZoneFileFormatVersion::Beta) {
+		const auto globalScene = m_Scenes.find(LWOSCENEID(0));
+
+		if (globalScene != m_Scenes.end() && globalScene->second.level->m_HasStartPoint) {
+			m_Spawnpoint = globalScene->second.level->m_StartPos;
+			m_SpawnpointRotation = globalScene->second.level->m_StartRot;
+		}
+
+		Game::logger->Log("Zone", "Spawn point: %f, %f, %f\n", m_Spawnpoint.x, m_Spawnpoint.y, m_Spawnpoint.z);
+	}
 }
 
 void Zone::AddRevision(LWOSCENEID sceneID, uint32_t revision) {
@@ -339,10 +351,13 @@ const Path* Zone::GetPath(std::string name) const
 
 void Zone::LoadSceneTransition(std::ifstream & file) {
 	SceneTransition sceneTrans;
-	if (m_ZoneFileFormatVersion < Zone::ZoneFileFormatVersion::LateAlpha) {
+	// Before Auramar every transition starts with a name and a float width. The alpha (0x24) maps have both:
+	// skipping the width shifted every later read and broke zones with transitions (NS, AG, GF).
+	if (m_ZoneFileFormatVersion < Zone::ZoneFileFormatVersion::Auramar) {
 		uint8_t length;
 		BinaryIO::BinaryRead(file, length);
 		sceneTrans.name = BinaryIO::ReadString(file, length);
+		BinaryIO::BinaryRead(file, sceneTrans.width);
 	}
 
 	//BR�THER MAY I HAVE SOME L��PS?
@@ -414,7 +429,7 @@ void Zone::LoadPath(std::ifstream & file) {
 		}
 		uint32_t count2;
 		BinaryIO::BinaryRead(file, count2);
-		for (uint8_t i = 0; i < count2; ++i) {
+		for (uint32_t i = 0; i < count2; ++i) { // u32 length: a uint8_t counter never terminates past 255
 			uint16_t character;
 			BinaryIO::BinaryRead(file, character);
 			path.property.displayDesc.push_back(character);

@@ -9,6 +9,12 @@ public:
 	uint32_t m_maxDamage;
 
 	Behavior* m_onSuccess;
+
+	Behavior* m_onFailArmor = nullptr;
+
+	Behavior* m_onFailImmune = nullptr;
+
+	Behavior* m_onFailBlocked = nullptr;
 	
 	explicit BasicAttackBehavior(const uint32_t behaviorId) : Behavior(behaviorId)
 	{

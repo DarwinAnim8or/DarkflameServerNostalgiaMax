@@ -1,5 +1,6 @@
 ﻿#include "CharacterComponent.h"
 #include <BitStream.h>
+#include <cmath>
 #include "tinyxml2.h"
 #include "Game.h"
 #include "dLogger.h"
@@ -8,6 +9,8 @@
 #include "dZoneManager.h"
 #include "CDClientManager.h"
 #include "InventoryComponent.h"
+#include "Item.h"
+#include <algorithm>
 #include "ControllablePhysicsComponent.h"
 #include "EntityManager.h"
 #include "PossessorComponent.h"
@@ -103,11 +106,16 @@ void CharacterComponent::Serialize(RakNet::BitStream* outBitStream, bool bIsInit
         outBitStream->Write(m_Character->GetLastLogin()); // Last login
         outBitStream->Write<uint64_t>(0);                 //"prop mod last display time"
 
-        std::wstring lastCustombuild;
-        outBitStream->Write(!lastCustombuild.empty()); //returns true when empty
-        if (!lastCustombuild.empty()) {
-            outBitStream->Write(static_cast<uint16_t>(lastCustombuild.size()));
-            outBitStream->WriteBits(reinterpret_cast<const unsigned char*>(lastCustombuild.c_str()), static_cast<uint16_t>(lastCustombuild.size()) * 2 * 8);
+        // Alpha LWOCharacterComponent::Unserialize (0x00c6acb0): a bit stored at +0x230 (the landing flag), then if set a
+        // u16 length and that many wchars stored at +0x12c, the last custom build the client reads back with
+        // GetLastCustomBuild. LWORocketLandingComponent::CreateTempRocket (0x00d44e50) builds the landing rocket
+        // (LOT 6416) from that string. Always writing 0 meant the landing never played after a rocket trip.
+        const bool landing = m_IsLanding && !m_LastRocketConfig.empty();
+        outBitStream->Write(landing);
+        if (landing) {
+            const auto count = static_cast<uint16_t>(std::min<size_t>(m_LastRocketConfig.size(), 0xFFFF));
+            outBitStream->Write(count);
+            for (uint16_t i = 0; i < count; i++) outBitStream->Write(static_cast<uint16_t>(m_LastRocketConfig[i]));
         }
 
         LWOOBJID possessedObjectMaybe = LWOOBJID_EMPTY; //Init to empty.
@@ -260,7 +268,7 @@ void CharacterComponent::LoadFromXML() {
 
 	const tinyxml2::XMLAttribute *rocketConfig = character->FindAttribute("lcbp");
 	if (rocketConfig) {
-		m_LastRocketConfig = GeneralUtils::ASCIIToUTF16(std::string(rocketConfig->Value()));
+		m_LastRocketConfig = GeneralUtils::ASCIIToUTF16(Item::AlphaAssemblyParts(std::string(rocketConfig->Value())));
 	}
 	else
 	{
@@ -487,6 +495,8 @@ void CharacterComponent::TrackRaceCompleted(bool won) {
 
 void CharacterComponent::TrackPositionUpdate(const NiPoint3& newPosition) {
     const auto distance = NiPoint3::Distance(newPosition, m_Parent->GetPosition());
+    // Skip teleports and garbage: a huge float cast to uint64 overflows the statistic.
+    if (!std::isfinite(distance) || distance < 0.0f || distance > 1000.0f) return;
 
     if (m_IsRacing) {
         UpdatePlayerStatistic(DistanceDriven, (uint64_t) distance);
@@ -694,7 +704,13 @@ std::string CharacterComponent::StatisticsToString() const {
 }
 
 uint64_t CharacterComponent::GetStatisticFromSplit(std::vector<std::string> split, uint32_t index) {
-    return split.size() > index ? std::stoul(split.at(index)) : 0;
+    if (split.size() <= index) return 0;
+    // stoul is 32-bit on Windows; a corrupt (huge) value must not throw and take the world server down.
+    try {
+        return std::stoull(split.at(index));
+    } catch (const std::exception&) {
+        return 0;
+    }
 }
 
 ZoneStatistics& CharacterComponent::GetZoneStatisticsForMap(LWOMAPID mapID) {

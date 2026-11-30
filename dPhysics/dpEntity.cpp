@@ -56,7 +56,7 @@ dpEntity::dpEntity(const LWOOBJID& objectID, float radius, bool isStatic) {
 	m_CollisionGroup = COLLISION_GROUP_ALL;
 
 	m_CollisionShape = new dpShapeSphere(this, radius);
-	if (radius > 200.0f) m_IsGargantuan = true;
+	if (radius > 100.0f) m_IsGargantuan = true; // wider than a grid tile, same threshold as boxes
 }
 
 dpEntity::~dpEntity() {

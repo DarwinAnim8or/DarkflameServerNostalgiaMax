@@ -51,6 +51,12 @@ public:
     void ConstructEntity(Entity * entity, const SystemAddress& sysAddr = UNASSIGNED_SYSTEM_ADDRESS, bool skipChecks = false);
     void DestructEntity(Entity * entity, const SystemAddress& sysAddr = UNASSIGNED_SYSTEM_ADDRESS);
 	void SerializeEntity(Entity* entity);
+
+	/**
+	 * Holds back serialization updates of an entity for a while (they are sent once the hold ends).
+	 * Test for Bob's imagination cinematic: does the player update sent at the hand-in move the player?
+	 */
+	void HoldSerialization(LWOOBJID id, float seconds);
     
     void ConstructAllEntities(const SystemAddress& sysAddr);
     void DestructAllEntities(const SystemAddress& sysAddr);
@@ -85,6 +91,7 @@ private:
 	std::vector<LWOOBJID> m_EntitiesToKill;
 	std::vector<LWOOBJID> m_EntitiesToDelete;
 	std::vector<LWOOBJID> m_EntitiesToSerialize;
+	std::map<LWOOBJID, float> m_SerializationHolds;
 	std::vector<Entity*> m_EntitiesToGhost;
 	std::vector<LWOOBJID> m_PlayersToUpdateGhosting;
 	Entity* m_ZoneControlEntity;

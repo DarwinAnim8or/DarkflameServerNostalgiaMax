@@ -3,6 +3,7 @@
 #include "dpGrid.h"
 #include "DetourCommon.h"
 
+#include <fstream>
 #include <string>
 
 #include "Game.h"
@@ -27,6 +28,11 @@ void dpWorld::Initialize(unsigned int zoneID) {
 		if (LoadNavmeshByZoneID(zoneID)) Game::logger->Log("dpWorld", "Loaded navmesh!\n");
 		else Game::logger->Log("dpWorld", "Error(s) occurred during navmesh load.\n");
 	}
+	else Game::logger->Log("dpWorld", "No navmesh file for zone %i\n", zoneID);
+}
+
+static std::string GetNavmeshPath(unsigned int zoneID) {
+	return "./res/navmeshes/" + std::to_string(zoneID) + ".bin";
 }
 
 dpWorld::~dpWorld() {
@@ -124,8 +130,7 @@ void dpWorld::RecastCleanup() {
 }
 
 bool dpWorld::LoadNavmeshByZoneID(unsigned int zoneID) {
-	std::string path = "./res/maps/navmeshes/" + std::to_string(zoneID) + ".bin";
-	m_navMesh = LoadNavmesh(path.c_str());
+	m_navMesh = LoadNavmesh(GetNavmeshPath(zoneID).c_str());
 
 	if (m_navMesh) { m_navQuery = dtAllocNavMeshQuery(); m_navQuery->init(m_navMesh, 2048); }
 	else return false;
@@ -205,22 +210,7 @@ dtNavMesh* dpWorld::LoadNavmesh(const char* path) {
 }
 
 bool dpWorld::ShouldLoadNavmesh(unsigned int zoneID) {
-	return true; //We use default paths now. Might re-tool this function later.
-
-	//TODO: Add to this list as the navmesh folder grows.
-	switch (zoneID) {
-	case 1100:
-	case 1150:
-	case 1151:
-	case 1200:
-	case 1201:
-	case 1300:
-	case 1400:
-	case 1603:
-		return true;
-	}
-
-	return false;
+	return std::ifstream(GetNavmeshPath(zoneID), std::ios::binary).good();
 }
 
 bool dpWorld::ShouldUseSP(unsigned int zoneID) {

@@ -63,6 +63,12 @@ public:
 	const void PrintAllObjects();
 
 	std::map<uint32_t, Header> m_ChunkHeaders;
+
+	// Start position stored after the lighting block of pre-chunk .lvl files (client reader 0x0082da90).
+	// The zone uses the global scene's one.
+	bool m_HasStartPoint = false;
+	NiPoint3 m_StartPos;
+	NiQuaternion m_StartRot = NiQuaternion::IDENTITY;
 private:
 	Zone* m_ParentZone;
 

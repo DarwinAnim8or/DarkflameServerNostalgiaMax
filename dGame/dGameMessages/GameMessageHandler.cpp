@@ -15,10 +15,13 @@
 #include "RakPeer.h"
 #include "DestroyableComponent.h"
 #include "InventoryComponent.h"
+#include "Item.h"
 #include "Character.h"
 #include "ControllablePhysicsComponent.h"
 #include "dZoneManager.h"
 #include "Player.h"
+#include "CharacterComponent.h"
+#include <algorithm>
 #include "CppScripts.h"
 
 #include "CDClientDatabase.h"
@@ -40,6 +43,40 @@ void GameMessageHandler::HandleMessage(RakNet::BitStream* inStream, const System
 
     if (!entity)
     {
+		// Alpha: a built rocket is an inventory item the client renders itself, and its LWOModuleAssemblyComponent asks
+		// for its parts with ModuleAssemblyQueryData (999, no payload) addressed to the item's id. Without the answer
+		// (ModuleAssemblyDBDataForClient 998 with "1:LOT+1:LOT+...", parsed by 0x00cf0e40) the rocket stays invisible.
+		if (messageID == GAME_MSG_MODULE_ASSEMBLY_QUERY_DATA) {
+			auto* player = Player::GetPlayer(sysAddr);
+			auto* inventory = player != nullptr ? player->GetComponent<InventoryComponent>() : nullptr;
+			auto* item = inventory != nullptr ? inventory->FindItemById(objectID) : nullptr;
+
+			const auto partsOf = [](Item* candidate) -> std::string {
+				if (candidate == nullptr) return "";
+				for (auto* config : candidate->GetConfig()) {
+					if (config != nullptr && config->GetKey() == u"assemblyPartLOTs") return Item::AlphaAssemblyParts(config->GetValueAsString());
+				}
+				return "";
+			};
+
+			std::string parts = partsOf(item);
+
+			// The launch and landing rockets are client-local objects (ids with bit 58 set, e.g. 288230376151717719)
+			// that the server never created. They ask the same way, so answer with the rocket being flown: the
+			// last launched one, else the player's last build.
+			if (parts.empty() && player != nullptr && (objectID & (1ULL << 58)) != 0) {
+				auto* characterComponent = player->GetComponent<CharacterComponent>();
+				if (characterComponent != nullptr && inventory != nullptr) parts = partsOf(inventory->FindItemById(characterComponent->GetLastRocketItemID()));
+				if (parts.empty() && characterComponent != nullptr) parts = GeneralUtils::UTF16ToWTF8(characterComponent->GetLastRocketConfig());
+			}
+
+			if (!parts.empty()) {
+				GameMessages::SendModuleAssemblyDBDataForClient(objectID, objectID, GeneralUtils::ASCIIToUTF16(parts), sysAddr);
+				Game::logger->Log("GameMessageHandler", "Answered ModuleAssemblyQueryData for %llu: %s\n", objectID, parts.c_str());
+				return;
+			}
+		}
+
 		Game::logger->Log("GameMessageHandler", "Failed to find associated entity (%llu), aborting GM (%X)!\n", objectID, messageID);
 
     	return;
@@ -68,19 +105,38 @@ void GameMessageHandler::HandleMessage(RakNet::BitStream* inStream, const System
 			break;
 		}
 
-		case GAME_MSG_EQUIP_ITEM:
+		case GAME_MSG_EQUIP_INVENTORY: // alpha client sends 203 (205 EquipItem is local-only)
 			GameMessages::HandleEquipItem(inStream, entity);
 			break;
 
-		case GAME_MSG_UN_EQUIP_ITEM:
+		case GAME_MSG_UN_EQUIP_INVENTORY: // alpha client sends 204 (206 UnEquipItem is local-only)
 			GameMessages::HandleUnequipItem(inStream, entity);
+			break;
+
+		case GAME_MSG_REQUEST_USE_ITEM_ON_TARGET: // alpha 545: e.g. the rocket used on a launchpad
+			GameMessages::HandleRequestUseItemOnTarget(inStream, entity, sysAddr);
 			break;
         
         case GAME_MSG_RESPOND_TO_MISSION: {
-            GameMessages::HandleRespondToMission(inStream, entity);
+            GameMessages::HandleRespondToMission(inStream, entity, sysAddr);
             break;
         }
         
+        case GAME_MSG_REQUEST_INVENTORY_SYNCH: {
+            // Alpha (264, Deserialize 0x00ac9d20): u32 inventory type. The client asks for types 0..11 after
+            // loading (and whenever the UI opens a bag that is not "ready"). The client marks a bag ready only in
+            // OnInventorySynch (0x00cc0010, msg 265); until then GetInventoryItems (0x00cc2700) shows no slots.
+            uint32_t inventoryType = 0;
+            inStream->Read(inventoryType);
+
+            auto* inventoryComponent = entity->GetComponent<InventoryComponent>();
+            auto* inventory = inventoryComponent != nullptr ? inventoryComponent->GetInventory(static_cast<eInventoryType>(inventoryType)) : nullptr;
+
+            // Always answer, even for an empty or unknown bag, so the client stops waiting on it.
+            GameMessages::SendInventorySynch(entity, sysAddr, inventoryType, inventory);
+            break;
+        }
+
         case GAME_MSG_REQUEST_USE: {
             GameMessages::HandleRequestUse(inStream, entity, sysAddr);
             break;
@@ -113,6 +169,9 @@ void GameMessageHandler::HandleMessage(RakNet::BitStream* inStream, const System
 					const auto item = pair.second;
 
 					inv->AddItemSkills(item.lot);
+					if (item.lot == 1727 || item.lot == 7292) {
+						inv->ApplyBuff(item.lot);
+					}
 				}
 			}
 
@@ -283,6 +342,14 @@ void GameMessageHandler::HandleMessage(RakNet::BitStream* inStream, const System
 			
 			CDSkillBehaviorTable* skillTable = CDClientManager::Instance()->GetTable<CDSkillBehaviorTable>("SkillBehavior");
 			unsigned int behaviorId = skillTable->GetSkillByID(startSkill.skillID).behaviorID;
+			Game::logger->Log("GameMessageHandler", "StartSkill: skill %u -> behavior %u, handle %u, target %llu, blob %u bytes\n",
+				startSkill.skillID, behaviorId, startSkill.uiSkillHandle, startSkill.optionalTargetID, (uint32_t)startSkill.sBitStream.size());
+			{
+				std::string hex;
+				char buf[4];
+				for (unsigned char ch : startSkill.sBitStream) { snprintf(buf, sizeof(buf), "%02x ", ch); hex += buf; }
+				Game::logger->Log("GameMessageHandler", "StartSkill blob: %s\n", hex.c_str());
+			}
 
 			bool success = false;
         	
@@ -322,6 +389,8 @@ void GameMessageHandler::HandleMessage(RakNet::BitStream* inStream, const System
 				echoStartSkill.sBitStream = startSkill.sBitStream;
 				echoStartSkill.skillID = startSkill.skillID;
 				echoStartSkill.uiSkillHandle = startSkill.uiSkillHandle;
+				echoStartSkill.succeeded = startSkill.succeeded;
+				echoStartSkill.timeToRecast = startSkill.timeToRecast;
 				echoStartSkill.Serialize(&bitStreamLocal);
 
 				Game::server->Send(&bitStreamLocal, entity->GetSystemAddress(), true);
@@ -346,8 +415,9 @@ void GameMessageHandler::HandleMessage(RakNet::BitStream* inStream, const System
 				buffer << setw(2) << hex << setfill('0') << (int) s << " ";
 			}
 
-			//cout << buffer.str() << endl;
-			
+			Game::logger->Log("GameMessageHandler", "SyncSkill: skill handle %u, behavior handle %u, blob %u bytes: %s\n",
+				sync.uiSkillHandle, sync.uiBehaviorHandle, (uint32_t)sync.sBitStream.size(), buffer.str().c_str());
+
 			if(usr != nullptr) {
 				RakNet::BitStream * bs = new RakNet::BitStream((unsigned char *)sync.sBitStream.c_str(), sync.sBitStream.size(), false);
 

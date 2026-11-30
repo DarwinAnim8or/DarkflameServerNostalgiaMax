@@ -1,6 +1,7 @@
 ﻿#include "Item.h"
 
 #include <sstream>
+#include <algorithm>
 
 #include "../dWorldServer/ObjectIDManager.h"
 #include "GeneralUtils.h"
@@ -349,27 +350,47 @@ bool Item::UseNonEquip()
 	return success;
 }
 
+std::string Item::AlphaAssemblyParts(const std::string& parts)
+{
+	std::string normalized = parts;
+	std::replace(normalized.begin(), normalized.end(), '+', ';');
+	std::replace(normalized.begin(), normalized.end(), ',', ';');
+
+	// Rebuild as "part;part;part;", dropping empty parts (an earlier launch code appended ';' to an already
+	// ';'-terminated list, leaving "...;;" in saves).
+	std::string result;
+	std::stringstream ss(normalized);
+	std::string token;
+	while (std::getline(ss, token, ';')) {
+		if (token.empty()) continue;
+		result += token;
+		result += ';';
+	}
+	return result;
+}
+
 void Item::Disassemble(const eInventoryType inventoryType)
 {
 	for (auto* data : config)
 	{
 		if (data->GetKey() == u"assemblyPartLOTs")
 		{
-			auto modStr = data->GetValueAsString();
-			
+			// Accept both the 1.10 '+' and the alpha ';' separators ("1:a;1:b;1:c;").
+			auto modStr = AlphaAssemblyParts(data->GetValueAsString());
+
 			std::vector<LOT> modArray;
 
 			std::stringstream ssData(modStr);
-			
+
 			std::string token;
 
-			const auto deliminator = '+';
-
-			while (std::getline(ssData, token, deliminator))
+			while (std::getline(ssData, token, ';'))
 			{
-				const auto modLot = std::stoi(token.substr(2, token.size() - 1));
-				
-				modArray.push_back(modLot);
+				if (token.size() < 3) continue;
+
+				try {
+					modArray.push_back(std::stoi(token.substr(2)));
+				} catch (...) {}
 			}
 
 			for (const auto mod : modArray)

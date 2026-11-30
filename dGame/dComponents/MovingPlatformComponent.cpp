@@ -64,6 +64,19 @@ MovingPlatformComponent::MovingPlatformComponent(Entity* parent, const std::stri
     if (m_Path == nullptr) {
         Game::logger->Log("MovingPlatformComponent", "Path not found: %s\n", pathName.c_str());
     }
+
+    // Alpha: the client moves the platform along the path itself, starting from the waypoint the server serializes.
+    // Level objects give it as attached_path_start (e.g. the AG bus door, Battle_Bus_Door, starts at waypoint 1).
+    auto* mover = static_cast<MoverSubComponent*>(m_MoverSubComponent);
+    mover->mDesiredWaypointIndex = -1;
+    mover->mShouldStopAtDesiredWaypoint = false;
+    if (m_Parent->HasVar(u"attached_path_start")) {
+        const auto start = m_Parent->GetVarAs<int32_t>(u"attached_path_start");
+        if (start >= 0 && (m_Path == nullptr || static_cast<size_t>(start) < m_Path->pathWaypoints.size())) {
+            mover->mCurrentWaypointIndex = static_cast<uint32_t>(start);
+            mover->mNextWaypointIndex = static_cast<uint32_t>(start);
+        }
+    }
 }
 
 MovingPlatformComponent::~MovingPlatformComponent() {
@@ -71,51 +84,49 @@ MovingPlatformComponent::~MovingPlatformComponent() {
 }
 
 void MovingPlatformComponent::Serialize(RakNet::BitStream* outBitStream, bool bIsInitialUpdate, unsigned int& flags) {
-    // Here we don't serialize the moving platform to let the client simulate the movement
-    
-    if (!m_Serialize)
-    {
-        outBitStream->Write<bool>(false);
-        outBitStream->Write<bool>(false);
-
-        return;
-    }
-
-    outBitStream->Write<bool>(true);
-
-    auto hasPath = !m_PathingStopped && !m_PathName.empty();
+    // Alpha LWOPlatformComponent::Unserialize (0x00d080f0):
+    //   bit hasPathName -> u8 length, wchar[length]            (+0x9c; the ONLY way the client gets the path:
+    //                                                           LoadConfigData 0x00d07640 never reads attached_path,
+    //                                                           and SetupPath 0x00d09590 needs this name)
+    //   bit hasState    -> u32 waypoint (+0xc4), bit reversed (+0xce), bit stopped (+0xcc, Run/SetupPath do
+    //                      nothing while set), f32 percentBetweenPoints (+0xc8), f32 idleTime (+0xd0), bit (+0xd6),
+    //                      bit hasDesired -> u32 desiredWaypoint (+0xd8), bit stopAtDesired (+0xdc)
+    //                        (checked every Run by 0x00d0ae10: arriving there fires ArrivedAtDesiredWaypoint and,
+    //                         if stopAtDesired, sets stopped),
+    //                      bit hasIdleRotation -> quaternion
+    // The client then moves the platform along the path on its own (PredictValues 0x00d0bd20, waypoint speed and
+    // wait from the path). Not sending the path name (the old m_Serialize == false default) left every platform,
+    // like the AG bus door, frozen.
+    const auto hasPath = m_Path != nullptr && !m_PathName.empty();
     outBitStream->Write(hasPath);
-
     if (hasPath) {
-        // Is on rail
-        outBitStream->Write1();
-    
-        outBitStream->Write(static_cast<uint16_t>(m_PathName.size()));
-        for (const auto& c : m_PathName) {
-            outBitStream->Write(static_cast<uint16_t>(c));
+        const auto length = static_cast<uint8_t>(std::min<size_t>(m_PathName.size(), 255));
+        outBitStream->Write(length);
+        for (size_t i = 0; i < length; i++) {
+            outBitStream->Write(static_cast<uint16_t>(m_PathName[i]));
         }
-
-        // Starting point
-        outBitStream->Write<uint32_t>(0);
-
-        // Reverse
-        outBitStream->Write<bool>(false);
     }
 
-    const auto hasPlatform = m_MoverSubComponent != nullptr;
-    outBitStream->Write<bool>(hasPlatform);
-
-    if (hasPlatform) {
-        auto* mover = static_cast<MoverSubComponent*>(m_MoverSubComponent);
-        outBitStream->Write<uint32_t>(static_cast<uint32_t>(m_MoverSubComponentType));
-
-        if (m_MoverSubComponentType == eMoverSubComponentType::simpleMover) {
-            // TODO
-        } else {
-            mover->Serialize(outBitStream, bIsInitialUpdate, flags);
+    auto* mover = static_cast<MoverSubComponent*>(m_MoverSubComponent);
+    const auto hasState = hasPath && mover != nullptr;
+    outBitStream->Write(hasState);
+    if (hasState) {
+        outBitStream->Write<uint32_t>(mover->mCurrentWaypointIndex);
+        outBitStream->Write(mover->mInReverse);
+        outBitStream->Write(m_PathingStopped);                       // stopped
+        outBitStream->Write<float_t>(mover->mPercentBetweenPoints);
+        outBitStream->Write<float_t>(mover->mIdleTimeElapsed);
+        outBitStream->Write0();                                      // +0xd6
+        const bool hasDesired = mover->mDesiredWaypointIndex >= 0;
+        outBitStream->Write(hasDesired);
+        if (hasDesired) {
+            outBitStream->Write<uint32_t>(static_cast<uint32_t>(mover->mDesiredWaypointIndex));
+            outBitStream->Write(mover->mShouldStopAtDesiredWaypoint);
         }
+        outBitStream->Write0();                                      // hasIdleRotation
     }
 }
+
 
 void MovingPlatformComponent::OnRebuildInitilized() {
     StopPathing();
@@ -140,65 +151,40 @@ void MovingPlatformComponent::SetMovementState(MovementPlatformState value)
 void MovingPlatformComponent::GotoWaypoint(uint32_t index, bool stopAtWaypoint) 
 {
     auto* subComponent = static_cast<MoverSubComponent*>(m_MoverSubComponent);
-    
-    subComponent->mDesiredWaypointIndex = index;
-    subComponent->mNextWaypointIndex = index;
+
+    // Alpha: the client drives the platform; tell it where to go (serialized desired waypoint, see Serialize).
+    subComponent->mDesiredWaypointIndex = static_cast<int32_t>(index);
     subComponent->mShouldStopAtDesiredWaypoint = stopAtWaypoint;
+
+    StartPathing();
+}
+
+void MovingPlatformComponent::SetAlphaPathState(uint32_t index, int32_t desiredIndex, bool stopAtDesired)
+{
+    auto* subComponent = static_cast<MoverSubComponent*>(m_MoverSubComponent);
+
+    if (m_Path != nullptr && index >= m_Path->pathWaypoints.size()) index = 0;
+
+    subComponent->mCurrentWaypointIndex = index;
+    subComponent->mNextWaypointIndex = index;
+    subComponent->mPercentBetweenPoints = 0.0f;
+    subComponent->mIdleTimeElapsed = 0.0f;
+    subComponent->mDesiredWaypointIndex = desiredIndex;
+    subComponent->mShouldStopAtDesiredWaypoint = stopAtDesired;
+    // Head the right way along the path towards the desired waypoint.
+    if (desiredIndex >= 0) subComponent->mInReverse = static_cast<uint32_t>(desiredIndex) < index;
 
     StartPathing();
 }
 
 void MovingPlatformComponent::StartPathing() 
 {
-	//GameMessages::SendStartPathing(m_Parent);
+    // Alpha: no server-side simulation. The client advances the platform from the serialized state on its own
+    // (LWOPlatformComponent::Run 0x00d08b10); a server that re-sent its own estimate would make it snap.
     m_PathingStopped = false;
-    
+
     auto* subComponent = static_cast<MoverSubComponent*>(m_MoverSubComponent);
-    
-    subComponent->mShouldStopAtDesiredWaypoint = true;
-    subComponent->mState = MovementPlatformState::Stationary;
-
-    NiPoint3 targetPosition;
-
-    if (m_Path != nullptr) {
-        const auto& currentWaypoint = m_Path->pathWaypoints[subComponent->mCurrentWaypointIndex];
-        const auto& nextWaypoint = m_Path->pathWaypoints[subComponent->mNextWaypointIndex];
-
-        subComponent->mPosition = currentWaypoint.position;
-        subComponent->mSpeed = currentWaypoint.movingPlatform.speed;
-        subComponent->mWaitTime = currentWaypoint.movingPlatform.wait;
-
-        targetPosition = nextWaypoint.position;
-    }
-    else {
-        subComponent->mPosition = m_Parent->GetPosition();
-        subComponent->mSpeed = 1.0f;
-        subComponent->mWaitTime = 2.0f;
-
-        targetPosition = m_Parent->GetPosition() + NiPoint3(0.0f, 10.0f, 0.0f);
-    }
-
-    m_Parent->AddCallbackTimer(subComponent->mWaitTime, [this]
-    {
-        SetMovementState(MovementPlatformState::Moving);
-    });
-
-    const auto travelTime = Vector3::Distance(targetPosition, subComponent->mPosition) / subComponent->mSpeed + 1.5f;
-
-    const auto travelNext = subComponent->mWaitTime + travelTime;
-
-    m_Parent->AddCallbackTimer(travelTime, [subComponent, this] {
-        for (CppScripts::Script* script : CppScripts::GetEntityScripts(m_Parent)) {
-            script->OnWaypointReached(m_Parent, subComponent->mNextWaypointIndex);
-        }
-    });
-
-    m_Parent->AddCallbackTimer(travelNext, [this]
-    {
-        ContinuePathing();
-    });
-
-    //GameMessages::SendPlatformResync(m_Parent, UNASSIGNED_SYSTEM_ADDRESS);
+    subComponent->mState = MovementPlatformState::Moving;
 
     EntityManager::Instance()->SerializeEntity(m_Parent);
 }

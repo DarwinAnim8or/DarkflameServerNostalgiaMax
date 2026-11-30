@@ -26,6 +26,7 @@
 #include "Player.h"
 #include "Zone.h"
 #include "PossessorComponent.h"
+#include <cmath>
 #include "PossessableComponent.h"
 #include "VehiclePhysicsComponent.h"
 #include "dConfig.h"
@@ -56,9 +57,13 @@ void ClientPackets::HandleChatMessage(const SystemAddress& sysAddr, Packet* pack
 	inStream.Read(unknown);
 	inStream.Read(messageLength);
 
+	if (messageLength == 0 || messageLength > 513) {
+		return;
+	}
+
 	for (uint32_t i = 0; i < (messageLength - 1); ++i) {
 		uint16_t character;
-		inStream.Read(character);
+		if (!inStream.Read(character)) break;
 		message.push_back(character);
 	}
 
@@ -114,10 +119,18 @@ void ClientPackets::HandleClientPositionUpdate(const SystemAddress& sysAddr, Pac
 	inStream.Read(rotation.z);
 	inStream.Read(rotation.w);
 
+	// Alpha move packet (LWOBasePhysComponent::SendMovePacket 0x00c47e30 -> 0x00c454d0): pos, rot x/y/z/w,
+	// ONE onGround bit (no 1.10.64 onRail bit), then velocity, angular velocity and platform blocks.
 	bool onGround = false;
-	bool onRail = false;
+	const bool onRail = false;
 	inStream.Read(onGround);
-	inStream.Read(onRail);
+
+	// Never accept a position that can't be real: it would be saved and break the character.
+	const auto isSane = [](float v) { return std::isfinite(v) && std::fabs(v) < 100000.0f; };
+	if (!isSane(position.x) || !isSane(position.y) || !isSane(position.z)) {
+		Game::logger->Log("ClientPackets", "Ignoring position update with invalid position (%f, %f, %f)\n", position.x, position.y, position.z);
+		return;
+	}
 
 	bool velocityFlag = false;
 	inStream.Read(velocityFlag);

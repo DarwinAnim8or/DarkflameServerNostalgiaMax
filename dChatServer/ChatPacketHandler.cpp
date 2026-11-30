@@ -1,6 +1,7 @@
 #include "ChatPacketHandler.h"
 #include "PlayerContainer.h"
 #include "Database.h"
+#include <algorithm>
 #include <vector>
 #include "PacketUtils.h"
 #include "dMessageIdentifiers.h"
@@ -8,6 +9,47 @@
 #include "dServer.h"
 #include "GeneralUtils.h"
 #include "dLogger.h"
+
+namespace {
+void WriteAlphaPrivateChatMessage(
+	RakNet::BitStream& bitStream,
+	LWOOBJID routeTargetID,
+	LWOOBJID headerTargetID,
+	uint8_t chatChannel,
+	const std::string& senderName,
+	LWOOBJID senderID,
+	const std::string& recipientName,
+	uint8_t responseCode,
+	const std::string& message)
+{
+	PacketUtils::WriteHeader(bitStream, CHAT_INTERNAL, MSG_CHAT_INTERNAL_ROUTE_TO_PLAYER);
+	bitStream.Write(routeTargetID);
+
+	// 0.179.12 alpha ChatMessage layout (Process_Chat_PrivateChatMessage @ 0x009a1400):
+	//   0x00..0x06 (7B)  PacketHeader (CHAT, MSG_CHAT_PRIVATE_CHAT_MESSAGE)
+	//   0x07..0x0e (8B)  unused / target padding
+	//   0x0f       (1B)  chatChannel
+	//   0x10..0x13 (4B)  messageLength (wchars including NUL)
+	//   0x14..0x55 (66B) senderName (WCHAR[33])
+	//   0x56..0x5d (8B)  unknownRegion86[8]
+	//   0x5e..0x65 (8B)  senderID (LWOOBJID)
+	//   0x66..0x67 (2B)  sourceID (u16)
+	//   0x68..0xa9 (66B) recipientName (WCHAR[33])
+	//   0xaa       (1B)  responseCode (0=sent/ok, 1=not-online, 2=could-not-send, 3=received)
+	//   0xab..     (var) message (WCHAR[512])
+	PacketUtils::WriteHeader(bitStream, CHAT, MSG_CHAT_PRIVATE_CHAT_MESSAGE);
+	bitStream.Write(headerTargetID);
+	bitStream.Write<uint8_t>(chatChannel);
+	bitStream.Write<uint32_t>(static_cast<uint32_t>(std::min<size_t>(message.size(), 511) + 1));
+	PacketUtils::WritePacketWString(senderName, 33, &bitStream);
+	bitStream.Write<uint64_t>(0); // unknownRegion86[8] @ 0x56
+	bitStream.Write(senderID);    // senderID @ 0x5e
+	bitStream.Write<uint16_t>(0); // sourceID @ 0x66
+	PacketUtils::WritePacketWString(recipientName, 33, &bitStream);
+	bitStream.Write<uint8_t>(responseCode); // responseCode @ 0xaa
+	PacketUtils::WritePacketWString(message, 512, &bitStream);
+}
+}
 
 extern PlayerContainer playerContainer;
 
@@ -213,7 +255,8 @@ void ChatPacketHandler::HandleChatMessage(Packet* packet)
 	uint8_t channel = 0;
 	inStream.Read(channel);
 	
-	std::string message = PacketUtils::ReadString(0x66, packet, true);
+	// Alpha SendChatGeneral places message at inner+0x68 -> forwarded[0x6d]
+	std::string message = PacketUtils::ReadString(0x6D, packet, true);
 
 	Game::logger->Log("ChatPacketHandler", "Got a message from (%s) [%d]: %s\n", senderName.c_str(), channel, message.c_str());
 
@@ -229,26 +272,21 @@ void ChatPacketHandler::HandleChatMessage(Packet* packet)
 	{
 		auto* otherMember = playerContainer.GetPlayerData(memberId);
 
-		if (otherMember == nullptr) return;
+		if (otherMember == nullptr) continue;
 
 		const auto otherName = std::string(otherMember->playerName.C_String());
 
 		CBITSTREAM;
-		PacketUtils::WriteHeader(bitStream, CHAT_INTERNAL, MSG_CHAT_INTERNAL_ROUTE_TO_PLAYER);
-		bitStream.Write(otherMember->playerID);
-
-		PacketUtils::WriteHeader(bitStream, CHAT, MSG_CHAT_PRIVATE_CHAT_MESSAGE);
-		bitStream.Write(otherMember->playerID);
-		bitStream.Write<uint8_t>(8);
-		bitStream.Write<unsigned int>(69);
-		PacketUtils::WritePacketWString(senderName, 33, &bitStream);
-		bitStream.Write(sender->playerID);
-		bitStream.Write<uint16_t>(0);
-		bitStream.Write<uint8_t>(0); //not mythran nametag
-		PacketUtils::WritePacketWString(otherName, 33, &bitStream);
-		bitStream.Write<uint8_t>(0); //not mythran for receiver
-		bitStream.Write<uint8_t>(0); //teams?
-		PacketUtils::WritePacketWString(message, 512, &bitStream);
+		WriteAlphaPrivateChatMessage(
+			bitStream,
+			otherMember->playerID,
+			otherMember->playerID,
+			8,
+			senderName,
+			sender->playerID,
+			otherName,
+			0,
+			message);
 
 		SystemAddress sysAddr = otherMember->sysAddr;
 		SEND_PACKET;
@@ -257,37 +295,52 @@ void ChatPacketHandler::HandleChatMessage(Packet* packet)
 
 void ChatPacketHandler::HandlePrivateChatMessage(Packet* packet) {
 	LWOOBJID senderID = PacketUtils::ReadPacketS64(0x08, packet);
-	std::string receiverName = PacketUtils::ReadString(0x66, packet, true);
-	std::string message = PacketUtils::ReadString(0xAA, packet, true);
+	// Alpha SendChatPrivate places receiver_name at inner+0x68 -> forwarded[0x6d]
+	// and message at inner+0xab -> forwarded[0xb0].
+	std::string receiverName = PacketUtils::ReadString(0x6D, packet, true);
+	std::string message = PacketUtils::ReadString(0xB0, packet, true);
 
 	//Get the bois:
 	auto goonA = playerContainer.GetPlayerData(senderID);
-	auto goonB = playerContainer.GetPlayerData(receiverName);
-	if (!goonA || !goonB) return;
+	if (!goonA) return;
 
 	if (playerContainer.GetIsMuted(goonA)) return;
 
 	std::string goonAName = goonA->playerName.C_String();
+	auto goonB = playerContainer.GetPlayerData(receiverName);
+	if (!goonB) {
+		CBITSTREAM;
+		WriteAlphaPrivateChatMessage(
+			bitStream,
+			goonA->playerID,
+			goonA->playerID,
+			7,
+			goonAName,
+			goonA->playerID,
+			receiverName,
+			1, // not online
+			message);
+
+		SystemAddress sysAddr = goonA->sysAddr;
+		SEND_PACKET;
+		return;
+	}
+
 	std::string goonBName = goonB->playerName.C_String();
 
 	//To the sender:
 	{
 		CBITSTREAM;
-		PacketUtils::WriteHeader(bitStream, CHAT_INTERNAL, MSG_CHAT_INTERNAL_ROUTE_TO_PLAYER);
-		bitStream.Write(goonA->playerID);
-
-		PacketUtils::WriteHeader(bitStream, CHAT, MSG_CHAT_PRIVATE_CHAT_MESSAGE);
-		bitStream.Write(goonA->playerID);
-		bitStream.Write<uint8_t>(7);
-		bitStream.Write<unsigned int>(69);
-		PacketUtils::WritePacketWString(goonAName, 33, &bitStream);
-		bitStream.Write(goonA->playerID);
-		bitStream.Write<uint16_t>(0);
-		bitStream.Write<uint8_t>(0); //not mythran nametag
-		PacketUtils::WritePacketWString(goonBName, 33, &bitStream);
-		bitStream.Write<uint8_t>(0); //not mythran for receiver
-		bitStream.Write<uint8_t>(0); //success
-		PacketUtils::WritePacketWString(message, 512, &bitStream);
+		WriteAlphaPrivateChatMessage(
+			bitStream,
+			goonA->playerID,
+			goonA->playerID,
+			7,
+			goonAName,
+			goonA->playerID,
+			goonBName,
+			0, // success
+			message);
 
 		SystemAddress sysAddr = goonA->sysAddr;
 		SEND_PACKET;
@@ -296,21 +349,16 @@ void ChatPacketHandler::HandlePrivateChatMessage(Packet* packet) {
 	//To the receiver:
 	{
 		CBITSTREAM;
-		PacketUtils::WriteHeader(bitStream, CHAT_INTERNAL, MSG_CHAT_INTERNAL_ROUTE_TO_PLAYER);
-		bitStream.Write(goonB->playerID);
-
-		PacketUtils::WriteHeader(bitStream, CHAT, MSG_CHAT_PRIVATE_CHAT_MESSAGE);
-		bitStream.Write(goonA->playerID);
-		bitStream.Write<uint8_t>(7);
-		bitStream.Write<unsigned int>(69);
-		PacketUtils::WritePacketWString(goonAName, 33, &bitStream);
-		bitStream.Write(goonA->playerID);
-		bitStream.Write<uint16_t>(0);
-		bitStream.Write<uint8_t>(0); //not mythran nametag
-		PacketUtils::WritePacketWString(goonBName, 33, &bitStream);
-		bitStream.Write<uint8_t>(0); //not mythran for receiver
-		bitStream.Write<uint8_t>(3); //new whisper
-		PacketUtils::WritePacketWString(message, 512, &bitStream);
+		WriteAlphaPrivateChatMessage(
+			bitStream,
+			goonB->playerID,
+			goonA->playerID,
+			7,
+			goonAName,
+			goonA->playerID,
+			goonBName,
+			3, // new whisper
+			message);
 
 		SystemAddress sysAddr = goonB->sysAddr;
 		SEND_PACKET;
@@ -598,7 +646,7 @@ void ChatPacketHandler::SendTeamInviteConfirm(PlayerData* receiver, bool bLeader
 	CMSGHEADER
 
 	bitStream.Write(receiver->playerID);
-	bitStream.Write(GAME_MSG::GAME_MSG_TEAM_INVITE_CONFIRM);
+	bitStream.Write(GAME_MSG::GAME_MSG_TEAM_INVITE_MSG);
 
 	bitStream.Write(bLeaderIsFreeTrial);
 	bitStream.Write(i64LeaderID);
@@ -627,7 +675,7 @@ void ChatPacketHandler::SendTeamStatus(PlayerData* receiver, LWOOBJID i64LeaderI
 	CMSGHEADER
 
 	bitStream.Write(receiver->playerID);
-	bitStream.Write(GAME_MSG::GAME_MSG_TEAM_GET_STATUS_RESPONSE);
+	bitStream.Write(GAME_MSG::GAME_MSG_TEAM_GET_MEMBERS_MSG);
 
 	bitStream.Write(i64LeaderID);
 	bitStream.Write(i64LeaderZoneID);
@@ -654,7 +702,7 @@ void ChatPacketHandler::SendTeamSetLeader(PlayerData* receiver, LWOOBJID i64Play
 	CMSGHEADER
 
 	bitStream.Write(receiver->playerID);
-	bitStream.Write(GAME_MSG::GAME_MSG_TEAM_SET_LEADER);
+	bitStream.Write(GAME_MSG::GAME_MSG_TEAM_SET_LEADER_MSG);
 
 	bitStream.Write(i64PlayerID);
 
@@ -672,7 +720,7 @@ void ChatPacketHandler::SendTeamAddPlayer(PlayerData* receiver, bool bIsFreeTria
 	CMSGHEADER
 
 	bitStream.Write(receiver->playerID);
-	bitStream.Write(GAME_MSG::GAME_MSG_TEAM_ADD_PLAYER);
+	bitStream.Write(GAME_MSG::GAME_MSG_TEAM_ADD_PLAYER_MSG);
 
 	bitStream.Write(bIsFreeTrial);
 	bitStream.Write(bLocal);
@@ -704,7 +752,7 @@ void ChatPacketHandler::SendTeamRemovePlayer(PlayerData* receiver, bool bDisband
 	CMSGHEADER
 
 	bitStream.Write(receiver->playerID);
-	bitStream.Write(GAME_MSG::GAME_MSG_TEAM_REMOVE_PLAYER);
+	bitStream.Write(GAME_MSG::GAME_MSG_TEAM_REMOVE_PLAYER_MSG);
 
 	bitStream.Write(bDisband);
 	bitStream.Write(bIsKicked);
@@ -732,7 +780,7 @@ void ChatPacketHandler::SendTeamSetOffWorldFlag(PlayerData* receiver, LWOOBJID i
 	CMSGHEADER
 
 	bitStream.Write(receiver->playerID);
-	bitStream.Write(GAME_MSG::GAME_MSG_TEAM_SET_OFF_WORLD_FLAG);
+	bitStream.Write(GAME_MSG::GAME_MSG_WS_TEAM_SET_OFF_WORLD_MSG);
 
 	bitStream.Write(i64PlayerID);
 	if (receiver->zoneID.GetCloneID() == zoneID.GetCloneID())

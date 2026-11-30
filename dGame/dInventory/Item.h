@@ -201,6 +201,12 @@ public:
      */
 	void Disassemble(eInventoryType inventoryType = INVALID);
 
+	/**
+	 * Converts an assemblyPartLOTs value to the alpha form "1:a;1:b;1:c;". The alpha module-assembly parser
+	 * (0x00cf0e40) splits only on ',' and ';'; 1.10's '+' separator made the whole list a single part.
+	 */
+	static std::string AlphaAssemblyParts(const std::string& parts);
+
     /**
      * Disassembles this item into bricks
      */

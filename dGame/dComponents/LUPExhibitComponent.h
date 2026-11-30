@@ -10,7 +10,7 @@
 class LUPExhibitComponent : public Component
 {
 public:
-	static const uint32_t ComponentType = COMPONENT_TYPE_EXHIBIT;
+	static const uint32_t ComponentType = COMPONENT_TYPE_LUP_EXHIBIT;
 	
     LUPExhibitComponent(Entity* parent);
     ~LUPExhibitComponent();

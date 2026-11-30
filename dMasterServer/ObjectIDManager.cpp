@@ -38,6 +38,18 @@ void ObjectIDManager::Initialize(dLogger *logger) {
 
         delete result;
         delete stmt;
+
+        // The tracker is only as current as the last save; never hand out an id a character already has
+        // (the servers are often killed without a clean shutdown).
+        sql::PreparedStatement *maxStmt = Database::CreatePreppedStmt("SELECT MAX(id) FROM charinfo");
+        sql::ResultSet *maxResult = maxStmt->executeQuery();
+        if (maxResult->next() && !maxResult->isNull(1) && maxResult->getUInt(1) > this->currentPersistentID) {
+            mLogger->Log("ObjectIDManager", "object_id_tracker (%u) is behind charinfo (%u), catching up\n",
+                this->currentPersistentID, maxResult->getUInt(1));
+            this->currentPersistentID = maxResult->getUInt(1);
+        }
+        delete maxResult;
+        delete maxStmt;
     } catch (sql::SQLException &e) {
         mLogger->Log("ObjectIDManager", "Unable to fetch max persistent object "
                                         "ID in use. Defaulting to 1.\n");
@@ -50,8 +62,8 @@ void ObjectIDManager::Initialize(dLogger *logger) {
 uint32_t ObjectIDManager::GeneratePersistentID(void) {
     uint32_t toReturn = ++this->currentPersistentID;
 
-    // So we peroidically save our ObjID to the database:
-    if (toReturn % 25 == 0) { // TEMP: DISABLED FOR DEBUG / DEVELOPMENT!
+    // Save every id: a crash or killed master would otherwise hand out ids that are already in use.
+    {
         sql::PreparedStatement *stmt = Database::CreatePreppedStmt(
             "UPDATE object_id_tracker SET last_object_id=?");
         stmt->setUInt(1, toReturn);
