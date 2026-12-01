@@ -846,6 +846,16 @@ static void HandleAlphaBlueprintSaveRequest(Packet* packet) {
 		bitStream.Write<LWOOBJID>(0);
 		bitStream.Write<uint32_t>(mode);
 		bitStream.Write<uint32_t>(result);
+		// The client (FUN_0095c9d0) accepts the response only if payload+0 u64 == B3Saver+0x278; log the exact
+		// bytes so the request/response echo can be compared against the raw request below.
+		std::string hex;
+		for (uint32_t i = 12; i < 20 && i < packet->length; i++) { // requestId = payload+0x04 = packet bytes 12..19
+			char buf[4];
+			snprintf(buf, sizeof(buf), "%02x ", packet->data[i]);
+			hex += buf;
+		}
+		Game::logger->Log("BlueprintSave", "Save response: requestId %llu (request bytes @12..19: %s) blueprint %llu mode %u result %u\n",
+			requestId, hex.c_str(), blueprintId, mode, result);
 		Game::server->Send(&bitStream, packet->systemAddress, false);
 	};
 
@@ -855,7 +865,19 @@ static void HandleAlphaBlueprintSaveRequest(Packet* packet) {
 	}
 
 	const LWOOBJID requestId = PacketUtils::ReadPacketU64(payload + 0x04, packet);
+	{
+		std::string hex;
+		for (uint32_t i = payload; i < payload + 0x50 && i < packet->length; i++) {
+			char buf[4];
+			snprintf(buf, sizeof(buf), "%02x ", packet->data[i]);
+			hex += buf;
+		}
+		Game::logger->Log("BlueprintSave", "Save request raw (first 0x50 bytes after header): %s\n", hex.c_str());
+	}
 	const uint32_t isNew = PacketUtils::ReadPacketU32(payload + 0x14, packet);
+	// payload+0x0c (u64) carries the blueprint id being edited, 0 for a fresh model (client builder writes
+	// B3Saver+0x290 here). Re-saving an existing model must UPDATE its ugc row and echo the same id back.
+	const LWOOBJID existingBlueprint = PacketUtils::ReadPacketU64(payload + 0x0c, packet);
 	const uint16_t nameBytes = PacketUtils::ReadPacketU16(payload + 0x41, packet);
 	const uint16_t descriptionBytes = PacketUtils::ReadPacketU16(payload + 0x43, packet);
 	const uint32_t lxfmlBytes = PacketUtils::ReadPacketU32(payload + 0x45, packet);
@@ -881,23 +903,41 @@ static void HandleAlphaBlueprintSaveRequest(Packet* packet) {
 		name.push_back(PacketUtils::ReadPacketU16(stringsStart + i, packet));
 	}
 
-	const auto blueprintIdSmall = ObjectIDManager::GenerateRandomObjectID();
-	LWOOBJID blueprintId = blueprintIdSmall;
-	blueprintId = GeneralUtils::SetBit(blueprintId, OBJECT_BIT_CHARACTER);
-	blueprintId = GeneralUtils::SetBit(blueprintId, OBJECT_BIT_PERSISTENT);
+	LWOOBJID blueprintId = LWOOBJID_EMPTY;
+	bool isUpdate = false;
+	if (existingBlueprint != LWOOBJID_EMPTY && isNew == 0) {
+		blueprintId = existingBlueprint;
+		isUpdate = true;
+	}
+	if (!isUpdate) {
+		const auto blueprintIdSmall = ObjectIDManager::GenerateRandomObjectID();
+		blueprintId = blueprintIdSmall;
+		blueprintId = GeneralUtils::SetBit(blueprintId, OBJECT_BIT_CHARACTER);
+		blueprintId = GeneralUtils::SetBit(blueprintId, OBJECT_BIT_PERSISTENT);
+	}
+	const uint64_t blueprintIdSmall = blueprintId & ~((1ULL << 32) | (1ULL << 60));
 
 	try {
 		std::istringstream lxfml(std::string(reinterpret_cast<const char*>(packet->data + lxfmlStart), lxfmlBytes));
-		auto* insert = Database::CreatePreppedStmt("INSERT INTO `ugc`(`id`, `account_id`, `character_id`, `is_optimized`, `lxfml`, `bake_ao`, `filename`) VALUES (?,?,?,?,?,?,?)");
-		insert->setUInt(1, blueprintIdSmall);
-		insert->setInt(2, user->GetAccountID());
-		insert->setInt(3, player->GetCharacter()->GetID());
-		insert->setInt(4, 0);
-		insert->setBlob(5, &lxfml);
-		insert->setBoolean(6, false);
-		insert->setString(7, GeneralUtils::UTF16ToWTF8(name));
-		insert->execute();
-		delete insert;
+		if (isUpdate) {
+			auto* upd = Database::CreatePreppedStmt("UPDATE `ugc` SET `lxfml` = ?, `filename` = ? WHERE `id` = ?;");
+			upd->setBlob(1, &lxfml);
+			upd->setString(2, GeneralUtils::UTF16ToWTF8(name));
+			upd->setUInt64(3, blueprintIdSmall);
+			upd->execute();
+			delete upd;
+		} else {
+			auto* insert = Database::CreatePreppedStmt("INSERT INTO `ugc`(`id`, `account_id`, `character_id`, `is_optimized`, `lxfml`, `bake_ao`, `filename`) VALUES (?,?,?,?,?,?,?)");
+			insert->setUInt(1, blueprintIdSmall);
+			insert->setInt(2, user->GetAccountID());
+			insert->setInt(3, player->GetCharacter()->GetID());
+			insert->setInt(4, 0);
+			insert->setBlob(5, &lxfml);
+			insert->setBoolean(6, false);
+			insert->setString(7, GeneralUtils::UTF16ToWTF8(name));
+			insert->execute();
+			delete insert;
+		}
 	}
 	catch (sql::SQLException& e) {
 		Game::logger->Log("BlueprintSave", "Failed to store blueprint: %s\n", e.what());
@@ -905,17 +945,22 @@ static void HandleAlphaBlueprintSaveRequest(Packet* packet) {
 		return;
 	}
 
-	Game::logger->Log("BlueprintSave", "Saved blueprint %llu (\"%s\", %u bytes lxfml, starts %02x %02x %02x %02x) for %llu, request %llu, isNew %u\n",
+	Game::logger->Log("BlueprintSave", "Saved blueprint %llu (\"%s\", %u bytes lxfml, starts %02x %02x %02x %02x) for %llu, request %llu, isNew %u, update %i (existing %llu)\n",
 		blueprintId, GeneralUtils::UTF16ToWTF8(name).c_str(), lxfmlBytes,
 		lxfmlBytes > 0 ? packet->data[lxfmlStart] : 0, lxfmlBytes > 1 ? packet->data[lxfmlStart + 1] : 0,
 		lxfmlBytes > 2 ? packet->data[lxfmlStart + 2] : 0, lxfmlBytes > 3 ? packet->data[lxfmlStart + 3] : 0,
-		player->GetObjectID(), requestId, isNew);
+		player->GetObjectID(), requestId, isNew, int(isUpdate), existingBlueprint);
 
 	sendResponse(requestId, blueprintId, mode, 0);
 
 	// LOT 6662 "FreeBuild Model": the free-build model item (also the target LOT of the alpha showcase missions).
-	// Its subkey is the blueprint id (LWOBlueprintComponent u_subkey).
-	inventory->AddItem(6662, 1, eInventoryType::MODELS, {}, LWOOBJID_EMPTY, true, false, blueprintId);
+	// Its subkey is the blueprint id (LWOBlueprintComponent u_subkey). Don't add a duplicate item when
+	// re-saving an existing model — the item with this subkey is already in the MODELS inventory.
+	if (inventory->FindItemBySubKey(blueprintId, eInventoryType::MODELS) == nullptr) {
+		inventory->AddItem(6662, 1, eInventoryType::MODELS, {}, LWOOBJID_EMPTY, true, false, blueprintId);
+	} else {
+		Game::logger->Log("BlueprintSave", "Blueprint %llu already has a MODELS item; not adding a duplicate\n", blueprintId);
+	}
 }
 
 void HandlePacket(Packet* packet) {
@@ -1440,6 +1485,93 @@ void HandlePacket(Packet* packet) {
 
 		case MSG_WORLD_CLIENT_BLUEPRINT_SAVE_REQUEST: {
 			HandleAlphaBlueprintSaveRequest(packet);
+			break;
+		}
+
+		case MSG_WORLD_CLIENT_REQUEST_UGC_MANIFEST_INFO: {
+			// UGCManifest_Client::SendManifestRequest (FUN_00839290): payload = u16 strLen + char string.
+			// Answer with MSG_CLIENT_UGC_MANIFEST_RESPONSE (69), parsed by FUN_009aae80:
+			// u16 strLen + string + exactly 21 bytes (u8 + u32 + 16 bytes). The handler only validates the
+			// sizes and logs, so an all-zero "empty manifest" tail is accepted.
+			uint16_t strLen = packet->length >= 10 ? PacketUtils::ReadPacketU16(8, packet) : 0;
+			if (uint32_t(10) + strLen > packet->length) strLen = packet->length > 10 ? uint16_t(packet->length - 10) : 0;
+
+			CBITSTREAM;
+			PacketUtils::WriteHeader(bitStream, CLIENT, MSG_CLIENT_UGC_MANIFEST_RESPONSE);
+			bitStream.Write<uint16_t>(strLen);
+			if (strLen > 0) bitStream.Write(reinterpret_cast<const char*>(packet->data + 10), strLen);
+			bitStream.Write<uint8_t>(0);
+			bitStream.Write<uint32_t>(0);
+			for (int i = 0; i < 16; i++) bitStream.Write<uint8_t>(0);
+			Game::server->Send(&bitStream, packet->systemAddress, false);
+			Game::logger->Log("BlueprintSave", "Answered UGC manifest info request (echoed %u-byte label)\n", strLen);
+			break;
+		}
+
+		case MSG_WORLD_CLIENT_BLUEPRINT_LOAD_ITEM_REQUEST: {
+			// Blueprint LXFML load (client fetches a model's lxfml, e.g. for the exhibit display model).
+			// Request layout (FUN_009790e0 + FUN_009720a0): payload = u64 id (item or blueprint id).
+			// Reply CLIENT 21 (LOAD_RESPONSE_LXFML): u64 id, u32 lxfml bytes, raw sd0 lxfml from `ugc`;
+			// then CLIENT 22 (LOAD_RESPONSE_ITEMID): u64 id.
+			std::string hex;
+			for (uint32_t i = 8; i < packet->length && i < 8 + 0x60; i++) {
+				char buf[4];
+				snprintf(buf, sizeof(buf), "%02x ", packet->data[i]);
+				hex += buf;
+			}
+			const LWOOBJID reqId = PacketUtils::ReadPacketU64(8, packet);
+			Game::logger->Log("BlueprintLoad", "LOAD_ITEM_REQUEST id %llu (%u bytes): %s\n", reqId, packet->length, hex.c_str());
+
+			if (packet->length < 16) break;
+
+			// Resolve the id: an inventory item id maps to its subkey (the blueprint id); otherwise treat
+			// the id itself as the blueprint subkey.
+			LWOOBJID blueprintSubKey = reqId;
+			auto* user = UserManager::Instance()->GetUser(packet->systemAddress);
+			auto* player = user != nullptr ? EntityManager::Instance()->GetEntity(user->GetLoggedInChar()) : nullptr;
+			auto* inv = player != nullptr ? player->GetComponent<InventoryComponent>() : nullptr;
+			auto* item = inv != nullptr ? inv->FindItemById(reqId) : nullptr;
+			if (item != nullptr && item->GetSubKey() != LWOOBJID_EMPTY) blueprintSubKey = item->GetSubKey();
+
+			const uint64_t ugcId = blueprintSubKey & ~((1ULL << 32) | (1ULL << 60));
+
+			std::string lxfml;
+			bool found = false;
+			try {
+				auto* stmt = Database::CreatePreppedStmt("SELECT `lxfml` FROM `ugc` WHERE `id` = ? LIMIT 1;");
+				stmt->setUInt64(1, ugcId);
+				auto* res = stmt->executeQuery();
+				if (res->next()) {
+					std::istringstream blob(res->getString(1));
+					lxfml.assign(std::istreambuf_iterator<char>(blob), std::istreambuf_iterator<char>());
+					found = lxfml.size() > 0;
+				}
+				delete res;
+				delete stmt;
+			} catch (sql::SQLException& e) {
+				Game::logger->Log("BlueprintLoad", "LOAD_ITEM_REQUEST: DB error: %s\n", e.what());
+			}
+
+			if (!found) {
+				Game::logger->Log("BlueprintLoad", "LOAD_ITEM_REQUEST: no ugc row for %llu (subkey %llu)\n", ugcId, blueprintSubKey);
+				// empty blob so the client gets a well-formed "not found" response
+			}
+
+			{
+				CBITSTREAM;
+				PacketUtils::WriteHeader(bitStream, CLIENT, MSG_CLIENT_BLUEPRINT_LOAD_RESPONSE_LXFML);
+				bitStream.Write<LWOOBJID>(reqId);
+				bitStream.Write<uint32_t>(static_cast<uint32_t>(lxfml.size()));
+				if (!lxfml.empty()) bitStream.Write(lxfml.data(), static_cast<unsigned int>(lxfml.size()));
+				Game::server->Send(&bitStream, packet->systemAddress, false);
+			}
+			{
+				CBITSTREAM;
+				PacketUtils::WriteHeader(bitStream, CLIENT, MSG_CLIENT_BLUEPRINT_LOAD_RESPONSE_ITEMID);
+				bitStream.Write<LWOOBJID>(reqId);
+				Game::server->Send(&bitStream, packet->systemAddress, false);
+			}
+			Game::logger->Log("BlueprintLoad", "LOAD_ITEM_REQUEST: sent LXFML (%zu bytes) + ITEMID for id %llu\n", lxfml.size(), reqId);
 			break;
 		}
 

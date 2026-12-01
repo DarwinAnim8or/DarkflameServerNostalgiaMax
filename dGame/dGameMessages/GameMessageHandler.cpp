@@ -41,6 +41,13 @@ void GameMessageHandler::HandleMessage(RakNet::BitStream* inStream, const System
 
 	User * usr = UserManager::Instance()->GetUser(sysAddr);
 
+	// Alpha DownloadBlueprintMetadataRequest (575): sent with the model item's object id as the target, which is
+	// not a world entity, so it must be routed to the player before the entity lookup aborts it.
+	if (messageID == GAME_MSG_DOWNLOAD_BLUEPRINT_METADATA_REQUEST) {
+		GameMessages::HandleDownloadBlueprintMetadataRequest(inStream, sysAddr, objectID);
+		return;
+	}
+
     if (!entity)
     {
 		// Alpha: a built rocket is an inventory item the client renders itself, and its LWOModuleAssemblyComponent asks
@@ -115,6 +122,18 @@ void GameMessageHandler::HandleMessage(RakNet::BitStream* inStream, const System
 
 		case GAME_MSG_REQUEST_USE_ITEM_ON_TARGET: // alpha 545: e.g. the rocket used on a launchpad
 			GameMessages::HandleRequestUseItemOnTarget(inStream, entity, sysAddr);
+			break;
+
+		case GAME_MSG_MOVE_INVENTORY_BATCH: // alpha 868: e.g. bricks consumed by a BBB save
+			GameMessages::HandleMoveInventoryBatch(inStream, entity, sysAddr);
+			break;
+
+		case GAME_MSG_EXHIBIT_QUERY_CURRENT_MODEL: // alpha 642, payload-less: which model is on this exhibit?
+			GameMessages::HandleExhibitQueryCurrentModel(entity, sysAddr);
+			break;
+
+		case GAME_MSG_OLD_USE_ITEM_ON: // alpha 656: OldUseItemOn{ itemToUse, targetObject, targetPosition } — the pedestal drop
+			GameMessages::HandleOldUseItemOn(inStream, entity, sysAddr);
 			break;
         
         case GAME_MSG_RESPOND_TO_MISSION: {

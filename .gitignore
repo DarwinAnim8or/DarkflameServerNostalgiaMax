@@ -13,6 +13,7 @@ CMakeVariables.txt
 
 # Build folders
 build/
+build-ugcconv/
 linux_build/
 
 # Codeblocks

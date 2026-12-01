@@ -175,7 +175,34 @@ void InventoryComponent::AddItem(
 	auto* missions = static_cast<MissionComponent*>(this->m_Parent->GetComponent(COMPONENT_TYPE_MISSION));
 
 	auto* inventory = GetInventory(inventoryType);
-	
+
+	// Items with a subkey (BBB models: subkey = blueprint id; pets: subkey = pet id) are unique and never stack.
+	if (subKey != LWOOBJID_EMPTY)
+	{
+		for (uint32_t i = 0; i < count; ++i)
+		{
+			const auto slot = inventory->FindEmptySlot();
+
+			if (slot == -1)
+			{
+				Game::logger->Log("InventoryComponent", "Failed to find empty slot for unique item (%i) in inventory (%i)!\n", lot, inventoryType);
+
+				return;
+			}
+
+			new Item(lot, inventory, slot, 1, config, parent, showFlyingLoot, isModMoveAndEquip, subKey, bound);
+
+			isModMoveAndEquip = false;
+		}
+
+		if (missions != nullptr && !IsTransferInventory(inventoryType))
+		{
+			missions->Progress(MissionTaskType::MISSION_TASK_TYPE_ITEM_COLLECTION, lot, LWOOBJID_EMPTY, "", count, IsTransferInventory(inventorySourceType));
+		}
+
+		return;
+	}
+
 	if (!config.empty() || bound)
 	{
 		const auto slot = inventory->FindEmptySlot();
@@ -345,7 +372,8 @@ void InventoryComponent::MoveItemToInventory(Item* item, const eInventoryType in
 	
 	const auto lot = item->GetLot();
 	
-	if (item->GetConfig().empty() && !item->GetBound() || (item->GetBound() && item->GetInfo().isBOP))
+	// Subkeyed items (BBB models, pets) are unique: move this exact item and keep its subkey.
+	if (item->GetSubKey() == LWOOBJID_EMPTY && (item->GetConfig().empty() && !item->GetBound() || (item->GetBound() && item->GetInfo().isBOP)))
 	{
 		auto left = std::min<uint32_t>(count, origin->GetLotCount(lot));
 
@@ -385,7 +413,7 @@ void InventoryComponent::MoveItemToInventory(Item* item, const eInventoryType in
 		
 		const auto delta = std::min<uint32_t>(item->GetCount(), count);
 
-		AddItem(lot, delta, inventory, config, LWOOBJID_EMPTY, showFlyingLot, isModMoveAndEquip, LWOOBJID_EMPTY, origin->GetType(), 0, item->GetBound(), preferredSlot);
+		AddItem(lot, delta, inventory, config, LWOOBJID_EMPTY, showFlyingLot, isModMoveAndEquip, item->GetSubKey(), origin->GetType(), 0, item->GetBound(), preferredSlot);
 
 		item->SetCount(item->GetCount() - delta, false, false);
 	}

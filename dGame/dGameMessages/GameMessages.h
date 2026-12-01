@@ -209,6 +209,14 @@ namespace GameMessages {
 	void HandleQueryPropertyData(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);
 
 	void HandleRequestUseItemOnTarget(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);
+	void HandleExhibitQueryCurrentModel(Entity* exhibit, const SystemAddress& sysAddr);
+	void HandleExhibitPlacement(Entity* player, Entity* exhibit, LWOOBJID itemToUse, const SystemAddress& sysAddr);
+	void HandleOldUseItemOn(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);
+	void SendExhibitModelQueryResponse(LWOOBJID exhibitId, uint64_t blueprintSubKey, const std::u16string& name, const SystemAddress& sysAddr, bool broadcast);
+	void SendExhibitPlacementResponse(LWOOBJID exhibitId, uint32_t result, const SystemAddress& sysAddr);
+	void HandleDownloadBlueprintMetadataRequest(RakNet::BitStream* inStream, const SystemAddress& sysAddr, LWOOBJID targetObjectID);
+	void SendDownloadBlueprintMetadataResponse(LWOOBJID targetObjectID, const SystemAddress& sysAddr, bool success, LWOOBJID blueprintSubKey, uint64_t ugcId, uint32_t accountId, uint32_t characterId, const std::u16string& name);
+	void HandleMoveInventoryBatch(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);
 	void HandleSetBuildMode(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);
 	
 	void HandleStartBuildingWithItem(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);

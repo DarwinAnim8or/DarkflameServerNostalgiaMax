@@ -62,7 +62,10 @@ FetchContent_MakeAvailable(mysql)
 
 set(ZLIB_INCLUDE_DIRS ${zlib_SOURCE_DIR} ${zlib_BINARY_DIR})
 set_target_properties(zlib PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "${ZLIB_INCLUDE_DIRS}") # Why?
-add_library(ZLIB::ZLIB ALIAS zlib) # You're welcome
+set_target_properties(zlibstatic PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "${ZLIB_INCLUDE_DIRS}")
+# Link zlib statically: the shared zlib.dll is never copied next to the servers, so Windows would pick up whatever
+# zlib.dll is on PATH (e.g. a 32-bit one -> 0xc000007b at startup).
+add_library(ZLIB::ZLIB ALIAS zlibstatic)
 
 endif(WIN32)
 if(UNIX)

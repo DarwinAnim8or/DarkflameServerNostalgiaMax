@@ -37,6 +37,25 @@
 #include "ObjectIDManager.h"
 #include "PacketUtils.h"
 #include "dMessageIdentifiers.h"
+#include "../thirdparty/cpp-httplib/httplib.h"
+
+#include <regex>
+#include <filesystem>
+#include <mutex>
+#include <condition_variable>
+#include <set>
+#include <cstring>
+#include <algorithm>
+#include <vector>
+#include <sstream>
+#include <iomanip>
+#include "ZCompression.h"
+
+#ifndef _WIN32
+#include <spawn.h>
+#include <sys/wait.h>
+extern char** environ;
+#endif
 
 namespace Game {
 	dLogger* logger;
@@ -54,6 +73,284 @@ void HandlePacket(Packet* packet);
 std::map<uint32_t, std::string> activeSessions;
 bool shouldShutdown = false;
 SystemAddress chatServerMasterPeerSysAddr;
+
+// sd0 container: "sd0" 0x01 0xFF, then chunks of [u32 compressed size][zlib stream], each inflating to <= 256 KiB.
+namespace Sd0 {
+	constexpr size_t kChunk = 0x40000;
+	static const char kMagic[5] = { 's', 'd', '0', 0x01, static_cast<char>(0xFF) };
+
+	static bool IsSd0(const std::string& in) {
+		return in.size() >= 5 && std::memcmp(in.data(), kMagic, 5) == 0;
+	}
+
+	static bool Decode(const std::string& in, std::string& out) {
+		if (!IsSd0(in)) return false;
+		out.clear();
+		std::vector<uint8_t> buf(kChunk);
+		size_t p = 5;
+		while (p + 4 <= in.size()) {
+			uint32_t len;
+			std::memcpy(&len, in.data() + p, 4);
+			p += 4;
+			if (len > in.size() - p) return false;
+			int32_t err = 0;
+			int32_t n = ZCompression::Decompress(reinterpret_cast<const uint8_t*>(in.data() + p), len, buf.data(), static_cast<int32_t>(buf.size()), err);
+			if (n < 0) return false;
+			out.append(reinterpret_cast<const char*>(buf.data()), n);
+			p += len;
+		}
+		return p == in.size();
+	}
+
+	static std::string Encode(const std::string& in) {
+		std::string out(kMagic, 5);
+		std::vector<uint8_t> buf(ZCompression::GetMaxCompressedLength(kChunk) + 64);
+		for (size_t p = 0; p < in.size(); p += kChunk) {
+			const int32_t len = static_cast<int32_t>(std::min(kChunk, in.size() - p));
+			int32_t n = ZCompression::Compress(reinterpret_cast<const uint8_t*>(in.data() + p), len, buf.data(), static_cast<int32_t>(buf.size()));
+			if (n < 0) return {};
+			const uint32_t n32 = static_cast<uint32_t>(n);
+			out.append(reinterpret_cast<const char*>(&n32), 4);
+			out.append(reinterpret_cast<const char*>(buf.data()), n);
+		}
+		return out;
+	}
+}
+
+// On-demand .nif/.hkx generation for user-made blueprints. The x86 helper tools/UgcConverter drives the client's own
+// cop.dll + LUModelPrep.dll (the same calls the alpha client's debug converter makes), with AO/HSR off by default.
+// Results are cached in ugc_cache_dir as <id>.nif/<id>.hkx plus <id>.key (hash of the source blob, so a re-saved
+// blueprint gets regenerated). Concurrency is capped by ugc_convert_threads (default 1, small hosts).
+namespace UgcConvert {
+	static std::mutex mtx;
+	static std::condition_variable cv;
+	static std::set<uint64_t> inFlight;
+	static int running = 0;
+
+	static std::string Cfg(const char* key, const char* def) {
+		std::string v = Game::config->GetValue(key);
+		return v.empty() ? def : v;
+	}
+
+	static bool ReadAll(const std::filesystem::path& p, std::string& out) {
+		std::ifstream f(p, std::ios::binary);
+		if (!f) return false;
+		std::ostringstream ss;
+		ss << f.rdbuf();
+		out = ss.str();
+		return true;
+	}
+
+	static bool WriteAll(const std::filesystem::path& p, const std::string& data) {
+		std::ofstream f(p, std::ios::binary | std::ios::trunc);
+		f.write(data.data(), data.size());
+		return static_cast<bool>(f);
+	}
+
+	static int RunProcess(const std::vector<std::string>& args) {
+#ifdef _WIN32
+		std::string cmd;
+		for (const auto& a : args) {
+			if (!cmd.empty()) cmd += ' ';
+			cmd += '"' + a + '"';
+		}
+		STARTUPINFOA si{};
+		si.cb = sizeof(si);
+		PROCESS_INFORMATION pi{};
+		if (!CreateProcessA(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+			Game::logger->Log("UgcConvert", "CreateProcess failed (%lu): %s\n", GetLastError(), cmd.c_str());
+			return -1;
+		}
+		WaitForSingleObject(pi.hProcess, 120000);
+		DWORD code = static_cast<DWORD>(-1);
+		if (!GetExitCodeProcess(pi.hProcess, &code) || code == STILL_ACTIVE) {
+			TerminateProcess(pi.hProcess, 1);
+			code = static_cast<DWORD>(-1);
+		}
+		CloseHandle(pi.hThread);
+		CloseHandle(pi.hProcess);
+		return static_cast<int>(code);
+#else
+		std::vector<char*> argv;
+		for (const auto& a : args) argv.push_back(const_cast<char*>(a.c_str()));
+		argv.push_back(nullptr);
+		pid_t pid;
+		if (posix_spawnp(&pid, argv[0], nullptr, nullptr, argv.data(), environ) != 0) return -1;
+		int status = 0;
+		if (waitpid(pid, &status, 0) < 0) return -1;
+		return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+#endif
+	}
+
+	// Ensures <cache>/<id>.nif and .hkx exist and match the given sd0 lxfml blob. Returns false on failure.
+	static bool Ensure(uint64_t id, const std::string& sd0Blob, std::filesystem::path& nifOut, std::filesystem::path& hkxOut) {
+		namespace fs = std::filesystem;
+		const std::string clientDir = Game::config->GetValue("ugc_client_dir");
+		if (clientDir.empty()) return false;
+
+		const fs::path cache = fs::absolute(Cfg("ugc_cache_dir", "ugc_cache"));
+		const std::string base = std::to_string(id);
+		nifOut = cache / (base + ".nif");
+		hkxOut = cache / (base + ".hkx");
+		const fs::path keyPath = cache / (base + ".key");
+
+		std::ostringstream keySs;
+		keySs << std::hex << std::setw(16) << std::setfill('0') << std::hash<std::string>{}(sd0Blob) << ':' << std::dec << sd0Blob.size();
+		const std::string key = keySs.str();
+
+		const int maxThreads = std::max(1, std::atoi(Cfg("ugc_convert_threads", "1").c_str()));
+
+		std::unique_lock<std::mutex> lock(mtx);
+		cv.wait(lock, [&] { return inFlight.count(id) == 0 && running < maxThreads; });
+		{
+			std::string have;
+			std::error_code ec;
+			if (ReadAll(keyPath, have) && have == key && fs::exists(nifOut, ec) && fs::exists(hkxOut, ec)) return true;
+		}
+		inFlight.insert(id);
+		++running;
+		lock.unlock();
+
+		bool ok = false;
+		std::string lxfml;
+		std::error_code ec;
+		fs::create_directories(cache, ec);
+		if (!Sd0::Decode(sd0Blob, lxfml)) {
+			if (Sd0::IsSd0(sd0Blob)) Game::logger->Log("UgcConvert", "ugc %llu: bad sd0 blob\n", id);
+			else lxfml = sd0Blob; // tolerate rows stored as plain lxfml
+		}
+		if (!lxfml.empty()) {
+			const fs::path in = cache / (base + ".lxfml");
+			const fs::path tmpNif = cache / (base + ".nif.tmp");
+			const fs::path tmpHkx = cache / (base + ".hkx.tmp");
+			if (WriteAll(in, lxfml)) {
+				std::vector<std::string> args;
+				const std::string wrapper = Game::config->GetValue("ugc_converter_wrapper");
+				if (!wrapper.empty()) args.push_back(wrapper);
+				args.push_back(fs::absolute(Cfg("ugc_converter_exe", "UgcConverter.exe")).string());
+				args.push_back(clientDir);
+				args.push_back(in.string());
+				args.push_back(tmpNif.string());
+				args.push_back(tmpHkx.string());
+				args.push_back(Cfg("ugc_convert_color_variance", "1"));
+				args.push_back(Cfg("ugc_convert_ao", "0"));
+				args.push_back(Cfg("ugc_convert_hsr", "0"));
+
+				const auto t0 = std::chrono::steady_clock::now();
+				const int code = RunProcess(args);
+				const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+				if (code == 0 && fs::exists(tmpNif, ec) && fs::exists(tmpHkx, ec)) {
+					fs::rename(tmpNif, nifOut, ec);
+					if (!ec) fs::rename(tmpHkx, hkxOut, ec);
+					ok = !ec && WriteAll(keyPath, key);
+					Game::logger->Log("UgcConvert", "ugc %llu: converted in %lld ms (%s)\n", id, static_cast<long long>(ms), ok ? "ok" : "rename failed");
+				} else {
+					Game::logger->Log("UgcConvert", "ugc %llu: UgcConverter exited %d after %lld ms\n", id, code, static_cast<long long>(ms));
+				}
+				fs::remove(tmpNif, ec);
+				fs::remove(tmpHkx, ec);
+			}
+		}
+
+		lock.lock();
+		inFlight.erase(id);
+		--running;
+		lock.unlock();
+		cv.notify_all();
+		return ok;
+	}
+}
+
+// Built-in UGC HTTP file server (lives on the Master, which is a singleton — WorldServer spawns per instance).
+// The alpha client fetches exhibit/blueprint display models over HTTP from the CDN host (port 80) at paths
+// like BrickModels/UserMade/<id%1000>/<id zero-padded to 20>.lxfml (path built by FUN_009bb5b0; downloader
+// FUN_0113f300 uses port 80). We serve the sd0 lxfml blob straight from the `ugc` table; the client then
+// generates the .nif/.hkx locally (lumodelprep). Point the client here with e.g. `-ipforcdn 127.0.0.1`.
+static void StartUgcHttpServer() {
+	if (Game::config->GetValue("ugc_http") == "0") return;
+
+	int port = 80;
+	if (!Game::config->GetValue("ugc_http_port").empty()) port = std::stoi(Game::config->GetValue("ugc_http_port"));
+
+	auto* svr = new httplib::Server();
+
+	svr->Get(".*", [](const httplib::Request& req, httplib::Response& res) {
+		Game::logger->Log("UgcHttp", "REQ %s %s from %s\n", req.method.c_str(), req.path.c_str(), req.remote_addr.c_str());
+		std::string path = req.path;
+		for (auto& c : path) if (c == '\\') c = '/';
+
+		std::smatch m;
+		// <prefix>/UserMade/<seg>/<id>.<ext>[.sd0]  (client asks for /lwoclient/UserBrickModels/BrickModels/UserMade/<seg>/<id>.lxfml.sd0;
+		// id is the blueprint subkey zero-padded to 20 digits; the ugc blob is already sd0-compressed, so it is served as-is)
+		if (!std::regex_search(path, m, std::regex("usermade/[0-9]+/([0-9]{1,20})\\.(lxfml|nif|hkx)(\\.sd0)?$", std::regex::icase))) {
+			res.status = 404;
+			return;
+		}
+
+		std::string ext = m[2].str();
+		for (auto& c : ext) c = tolower(c);
+		const uint64_t ugcId = std::stoull(m[1].str()) & ~((1ULL << 32) | (1ULL << 60));
+
+		Game::logger->Log("UgcHttp", "GET %s (ugc id %llu, ext %s)\n", req.path.c_str(), ugcId, ext.c_str());
+
+		const bool wantSd0 = m[3].matched;
+
+		std::string blob;
+		bool found = false;
+		try {
+			auto* stmt = Database::CreatePreppedStmt("SELECT `lxfml` FROM `ugc` WHERE `id` = ? LIMIT 1;");
+			stmt->setUInt64(1, ugcId);
+			auto* rs = stmt->executeQuery();
+			if (rs->next()) {
+				blob = rs->getString(1);
+				found = true;
+			}
+			delete rs;
+			delete stmt;
+		} catch (sql::SQLException& e) {
+			Game::logger->Log("UgcHttp", "  DB error: %s\n", e.what());
+			res.status = 500;
+			return;
+		}
+		if (!found) {
+			res.status = 404;
+			Game::logger->Log("UgcHttp", "  no ugc row for %llu\n", ugcId);
+			return;
+		}
+
+		if (ext == "lxfml") {
+			// The ugc blob is stored sd0-compressed already.
+			std::string body = blob;
+			if (!wantSd0 && Sd0::IsSd0(blob) && !Sd0::Decode(blob, body)) body = blob;
+			res.set_content(body, "application/octet-stream");
+			Game::logger->Log("UgcHttp", "  served %zu bytes for ugc %llu\n", body.size(), ugcId);
+			return;
+		}
+
+		// .nif / .hkx: generate (or reuse) via UgcConverter.
+		std::filesystem::path nifPath, hkxPath;
+		if (!UgcConvert::Ensure(ugcId, blob, nifPath, hkxPath)) {
+			res.status = 404;
+			Game::logger->Log("UgcHttp", "  no %s for ugc %llu (converter disabled or failed; see ugc_client_dir)\n", ext.c_str(), ugcId);
+			return;
+		}
+		std::string body;
+		if (!UgcConvert::ReadAll(ext == "nif" ? nifPath : hkxPath, body) || body.empty()) {
+			res.status = 500;
+			return;
+		}
+		if (wantSd0) body = Sd0::Encode(body);
+		res.set_content(body, "application/octet-stream");
+		Game::logger->Log("UgcHttp", "  served %zu bytes of %s for ugc %llu\n", body.size(), ext.c_str(), ugcId);
+	});
+
+	std::thread([svr, port]() {
+		Game::logger->Log("UgcHttp", "UGC HTTP file server listening on 0.0.0.0:%d (client: -ipforcdn 127.0.0.1)\n", port);
+		if (!svr->listen("0.0.0.0", port)) {
+			Game::logger->Log("UgcHttp", "Failed to listen on port %d (already in use?) — UGC downloads will 404\n", port);
+		}
+	}).detach();
+}
 
 int main(int argc, char** argv) {
 	Diagnostics::SetProcessName("Master");
@@ -121,6 +418,8 @@ int main(int argc, char** argv) {
 		Game::logger->Log("MasterServer", "Got an error while connecting to the database: %s\n", ex.what());
 		return 0;
 	}
+
+	StartUgcHttpServer();
 
 	//If the first command line argument is -a or --account then make the user
 	//input a username and password, with the password being hidden.

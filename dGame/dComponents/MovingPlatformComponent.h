@@ -165,6 +165,21 @@ public:
     void SetAlphaPathState(uint32_t index, int32_t desiredIndex, bool stopAtDesired);
 
     /**
+     * Alpha: marks `index` as the waypoint the platform is currently resting at (e.g. once the client has
+     * finished walking there), so later serializations don't snap it back to a stale waypoint. Re-serializes.
+     * @param index the waypoint the platform is at
+     */
+    void SetCurrentWaypoint(uint32_t index);
+
+    /**
+     * Alpha: estimated time the client needs to walk from waypoint `from` to waypoint `to` (distance / speed + wait)
+     * @param from the waypoint the platform starts at
+     * @param to the waypoint the platform walks to
+     * @return the estimated travel time in seconds
+     */
+    float GetTravelTime(uint32_t from, uint32_t to) const;
+
+    /**
      * Determines if the entity should be serialized on the next update
      * @param value whether to serialize the entity or not
      */

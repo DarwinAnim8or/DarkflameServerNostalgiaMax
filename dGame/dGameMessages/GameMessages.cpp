@@ -49,6 +49,7 @@
 #include "RebuildComponent.h"
 #include "VendorComponent.h"
 #include "RocketLaunchpadControlComponent.h"
+#include "ExhibitComponent.h"
 #include "ModularBuildComponent.h"
 #include "PropertyEntranceComponent.h"
 #include "MovingPlatformComponent.h"
@@ -5530,6 +5531,376 @@ void GameMessages::HandleRequestUseItemOnTarget(RakNet::BitStream* inStream, Ent
 		rocketPad->Launch(entity, itemToUse);
 		return;
 	}
+
+	// A FreeBuild Model (LOT 6662) dropped on a showcase pedestal: the alpha client falls back to this server
+	// message when the pedestal does not accept the drop locally.
+	auto* exhibit = target->GetComponent<ExhibitComponent>();
+	if (exhibit != nullptr) {
+		HandleExhibitPlacement(entity, target, itemToUse, sysAddr);
+		return;
+	}
+}
+
+// `ugc.filename` is stored WTF8 (UTF-8 compatible); decode back to UTF-16 for the wire.
+static std::u16string Wtf8ToUtf16(const std::string& name) {
+	std::u16string out;
+	for (size_t i = 0; i < name.size();) {
+		const unsigned char c = static_cast<unsigned char>(name[i]);
+		if (c < 0x80) { out.push_back(c); i += 1; }
+		else if ((c & 0xE0) == 0xC0 && i + 1 < name.size()) { out.push_back(((c & 0x1F) << 6) | (name[i + 1] & 0x3F)); i += 2; }
+		else if ((c & 0xF0) == 0xE0 && i + 2 < name.size()) { out.push_back(((c & 0x0F) << 12) | ((name[i + 1] & 0x3F) << 6) | (name[i + 2] & 0x3F)); i += 3; }
+		else { out.push_back(c); i += 1; }
+	}
+	return out;
+}
+
+static void EnsureExhibitModelsTable() {
+	static bool done = false;
+	if (done) return;
+	try {
+		auto* ensure = Database::CreatePreppedStmt(
+			"CREATE TABLE IF NOT EXISTS `exhibit_models` ("
+			"`exhibit_instance` VARCHAR(64) NOT NULL PRIMARY KEY,"
+			"`blueprint_id` BIGINT UNSIGNED NOT NULL,"
+			"`character_id` INT NOT NULL DEFAULT 0,"
+			"`placed_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP)");
+		ensure->execute();
+		delete ensure;
+		done = true;
+	} catch (sql::SQLException& e) {
+		Game::logger->Log("GameMessages", "EnsureExhibitModelsTable failed: %s\n", e.what());
+	}
+}
+
+void GameMessages::HandleExhibitPlacement(Entity* player, Entity* exhibit, LWOOBJID itemToUse, const SystemAddress& sysAddr) {
+	// Shared by RequestUseItemOnTarget (545, target in payload) and OldUseItemOn (656, target = the exhibit
+	// entity the GM is addressed to): validate the item, remember which blueprint the exhibit instance
+	// displays, and tell the clients (placement FX + model list) so the pedestal spawns it.
+	if (player == nullptr || exhibit == nullptr) return;
+
+	auto* inv = player->GetComponent<InventoryComponent>();
+	auto* item = inv != nullptr ? inv->FindItemById(itemToUse) : nullptr;
+	if (item == nullptr || item->GetLot() != 6662 || item->GetSubKey() == LWOOBJID_EMPTY) {
+		Game::logger->Log("GameMessages", "ExhibitPlacement: exhibit %llu rejected item %llu (LOT %i)\n",
+			exhibit->GetObjectID(), itemToUse, item != nullptr ? item->GetLot() : LOT_NULL);
+		SendExhibitPlacementResponse(exhibit->GetObjectID(), 2, sysAddr); // 2 = UGG_EP_Wrong_Model
+		return;
+	}
+
+	const LWOOBJID blueprintSubKey = item->GetSubKey();
+	const uint64_t ugcId = blueprintSubKey & ~((1ULL << 32) | (1ULL << 60));
+	const std::string instanceName = exhibit->GetVarAsString(u"exhibit_instance_name");
+	Game::logger->Log("GameMessages", "ExhibitPlacement: placing blueprint %llu on exhibit %llu (%s)\n",
+		blueprintSubKey, exhibit->GetObjectID(), instanceName.c_str());
+
+	EnsureExhibitModelsTable();
+
+	// Persist "blueprint X is displayed on exhibit instance Y" (survives relog / zone reload).
+	try {
+		auto* upsert = Database::CreatePreppedStmt(
+			"INSERT INTO `exhibit_models`(`exhibit_instance`, `blueprint_id`, `character_id`) VALUES (?,?,?) "
+			"ON DUPLICATE KEY UPDATE `blueprint_id` = VALUES(`blueprint_id`), `character_id` = VALUES(`character_id`)");
+		upsert->setString(1, instanceName);
+		upsert->setUInt64(2, ugcId);
+		upsert->setInt(3, player->GetCharacter() != nullptr ? player->GetCharacter()->GetID() : 0);
+		upsert->execute();
+		delete upsert;
+	} catch (sql::SQLException& e) {
+		Game::logger->Log("GameMessages", "ExhibitPlacement: persist failed: %s\n", e.what());
+	}
+
+	SendExhibitPlacementResponse(exhibit->GetObjectID(), 0, sysAddr); // 0 = UGG_EP_OK
+
+	// Model list for the exhibit: one candidate, the placed blueprint.
+	std::u16string modelName = u"";
+	try {
+		auto* stmt = Database::CreatePreppedStmt("SELECT `filename` FROM `ugc` WHERE `id` = ? LIMIT 1;");
+		stmt->setUInt64(1, ugcId);
+		auto* res = stmt->executeQuery();
+		if (res->next()) modelName = Wtf8ToUtf16(res->getString(1));
+		delete res;
+		delete stmt;
+	} catch (sql::SQLException& e) {
+		Game::logger->Log("GameMessages", "ExhibitPlacement: ugc lookup failed: %s\n", e.what());
+	}
+
+	SendExhibitModelQueryResponse(exhibit->GetObjectID(), blueprintSubKey, modelName, UNASSIGNED_SYSTEM_ADDRESS, true);
+}
+
+void GameMessages::HandleOldUseItemOn(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr) {
+	// Alpha OldUseItemOn (656, Serialize 0x00b4c3d0; names from ToString 0x00b4b870):
+	// u64 itemToUse (+0x20), u64 targetObject (+0x28), NiPoint3 targetPosition (+0x30..0x38).
+	// The client sends this to the exhibit entity when a model item is dropped on a pedestal.
+	LWOOBJID itemToUse = LWOOBJID_EMPTY;
+	LWOOBJID targetObject = LWOOBJID_EMPTY;
+	NiPoint3 targetPosition{};
+
+	inStream->Read(itemToUse);
+	inStream->Read(targetObject);
+	inStream->Read(targetPosition.x);
+	inStream->Read(targetPosition.y);
+	inStream->Read(targetPosition.z);
+
+	Game::logger->Log("GameMessages", "OldUseItemOn: item %llu on %llu (GM target %llu)\n", itemToUse, targetObject, entity != nullptr ? entity->GetObjectID() : 0ULL);
+
+	if (entity == nullptr) return;
+
+	// The pedestal is the GM target; the payload's targetObject repeats it.
+	auto* exhibit = entity->GetComponent<ExhibitComponent>();
+	if (exhibit == nullptr && targetObject != LWOOBJID_EMPTY) {
+		auto* target = EntityManager::Instance()->GetEntity(targetObject);
+		if (target != nullptr) exhibit = target->GetComponent<ExhibitComponent>();
+		if (exhibit != nullptr) entity = target;
+	}
+	if (exhibit == nullptr) return;
+
+	auto* player = Player::GetPlayer(sysAddr);
+	HandleExhibitPlacement(player, entity, itemToUse, sysAddr);
+}
+
+void GameMessages::HandleExhibitQueryCurrentModel(Entity* exhibit, const SystemAddress& sysAddr) {
+	// Alpha ExhibitQueryCurrentModel (642) is payload-less; sent to the exhibit entity on load and by the
+	// showcaseRefresh timer. Answer with ExhibitModelQueryResponse (643) carrying the stored model, if any.
+	if (exhibit == nullptr) return;
+	const std::string instanceName = exhibit->GetVarAsString(u"exhibit_instance_name");
+
+	EnsureExhibitModelsTable();
+
+	uint64_t blueprintSubKey = 0;
+	std::u16string modelName = u"";
+	try {
+		auto* stmt = Database::CreatePreppedStmt(
+			"SELECT m.`blueprint_id`, u.`filename` FROM `exhibit_models` m LEFT JOIN `ugc` u ON u.`id` = m.`blueprint_id` WHERE m.`exhibit_instance` = ? LIMIT 1;");
+		stmt->setString(1, instanceName);
+		auto* res = stmt->executeQuery();
+		if (res->next()) {
+			blueprintSubKey = res->getUInt64(1) | (1ULL << 32) | (1ULL << 60); // restore the flag bits used as subkey
+			modelName = Wtf8ToUtf16(res->getString(2));
+		}
+		delete res;
+		delete stmt;
+	} catch (sql::SQLException& e) {
+		Game::logger->Log("GameMessages", "ExhibitQueryCurrentModel: DB error: %s\n", e.what());
+	}
+
+	if (blueprintSubKey == 0) return; // nothing displayed on this exhibit yet
+	SendExhibitModelQueryResponse(exhibit->GetObjectID(), blueprintSubKey, modelName, sysAddr, false);
+}
+
+void GameMessages::SendExhibitModelQueryResponse(LWOOBJID exhibitId, uint64_t blueprintSubKey, const std::u16string& name, const SystemAddress& sysAddr, bool broadcast) {
+	// Alpha ExhibitModelQueryResponse (643, Serialize 0x00b471f0): 5 u32 header counts, u32 element count,
+	// then per element (stride 0x1a8) the field list from reference_only/gamemessages/serialization/0500-0749.md.
+	// The client (FUN_00c98bf0) stores the counts, copies the vector, and spawns the display model with
+	// u_subkey = element e1 when the pending/current model ids differ.
+	const auto writeWString = [](RakNet::BitStream& bs, const std::u16string& s) {
+		bs.Write(static_cast<uint32_t>(s.size()));
+		for (size_t i = 0; i < s.size(); ++i) bs.Write(static_cast<uint16_t>(s[i]));
+	};
+
+	CBITSTREAM;
+	CMSGHEADER;
+	bitStream.Write(exhibitId);
+	bitStream.Write(static_cast<uint16_t>(GAME_MSG::GAME_MSG_EXHIBIT_MODEL_QUERY_RESPONSE));
+	bitStream.Write<uint32_t>(1); // header count 1 ("mine" models; exhibit_include_models_mine=1)
+	bitStream.Write<uint32_t>(0);
+	bitStream.Write<uint32_t>(0);
+	bitStream.Write<uint32_t>(0);
+	bitStream.Write<uint32_t>(0);
+	bitStream.Write<uint32_t>(1); // element count
+	// element (stride 0x1a8):
+	bitStream.Write<LWOOBJID>(blueprintSubKey); // e1 +0x00: blueprint id, used as u_subkey of the display model
+	bitStream.Write<uint32_t>(0);                // e2 +0x08
+	bitStream.Write<uint32_t>(0);                // e3 +0x0c
+	bitStream.Write<uint32_t>(0);                // e4 +0x10
+	writeWString(bitStream, name);               // e5 +0x14: model name
+	writeWString(bitStream, u"");                // e6 +0x3c
+	bitStream.Write<LWOOBJID>(0);                // e7 +0x68
+	bitStream.Write<LWOOBJID>(0);                // e8 +0x70
+	writeWString(bitStream, u"");                // e9 +0x78
+	bitStream.Write<LWOOBJID>(0);                // e10 +0xa0
+	bitStream.Write<LWOOBJID>(0);                // e11 +0xa8
+	writeWString(bitStream, u"");                // e12 +0xb0
+	bitStream.Write<LWOOBJID>(0);                // e13 +0xd8
+	bitStream.Write<LWOOBJID>(0);                // e14 +0xe0
+	writeWString(bitStream, u"");                // e15 +0xe8
+	bitStream.Write(false);                      // e16 +0x110 bit
+	bitStream.Write(false);                      // e17 +0x111 bit
+	bitStream.Write<LWOOBJID>(0);                // e18 +0x118
+	bitStream.Write<LWOOBJID>(0);                // e19 +0x120
+	bitStream.Write<uint32_t>(0);                // e20 +0x128
+	bitStream.Write<uint32_t>(0);                // e21 +0x12c
+	bitStream.Write<uint32_t>(0);                // e22 +0x130
+	bitStream.Write<uint32_t>(0);                // e23 +0x134 vec3
+	bitStream.Write<uint32_t>(0);
+	bitStream.Write<uint32_t>(0);
+	bitStream.Write<uint32_t>(0);                // e24 +0x140 vec3
+	bitStream.Write<uint32_t>(0);
+	bitStream.Write<uint32_t>(0);
+	bitStream.Write(false);                      // e25 +0x14c bit
+	writeWString(bitStream, u"");                // e26 +0x150
+	writeWString(bitStream, u"");                // e27 +0x178
+	bitStream.Write(false);                      // e28 +0x1a0 bit
+	bitStream.Write<uint32_t>(0);                // e29 +0x1a4
+	if (broadcast) SEND_PACKET_BROADCAST;
+	SEND_PACKET;
+}
+
+void GameMessages::SendExhibitPlacementResponse(LWOOBJID exhibitId, uint32_t result, const SystemAddress& sysAddr) {
+	// Alpha ExhibitPlacementResponse (684, Serialize 0x00b534b0): single u32 result.
+	// FUN_00c95bb0: 0 = success FX ("dropResponse"), 1..15 = localized error tooltip.
+	CBITSTREAM;
+	CMSGHEADER;
+	bitStream.Write(exhibitId);
+	bitStream.Write(static_cast<uint16_t>(GAME_MSG::GAME_MSG_EXHIBIT_PLACEMENT_RESPONSE));
+	bitStream.Write<uint32_t>(result);
+	SEND_PACKET;
+}
+
+void GameMessages::HandleMoveInventoryBatch(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr) {
+	// Alpha MoveInventoryBatch (868, Serialize 0x00b8ac40, field names from ToString 0x00b89b40), wire order:
+	// bit bAllowPartial, bit bOutSuccess, u32 count, u32 dstBag, u32 srcBag, u64 iObjID, u32 moveLOT, u64 iObjIDDest.
+	bool bAllowPartial = false;
+	bool bOutSuccess = false;
+	uint32_t count = 0;
+	uint32_t dstBag = 0;
+	uint32_t srcBag = 0;
+	LWOOBJID iObjID = LWOOBJID_EMPTY;
+	uint32_t moveLOT = LOT_NULL;
+	LWOOBJID iObjIDDest = LWOOBJID_EMPTY;
+
+	inStream->Read(bAllowPartial);
+	inStream->Read(bOutSuccess);
+	inStream->Read(count);
+	inStream->Read(dstBag);
+	inStream->Read(srcBag);
+	inStream->Read(iObjID);
+	inStream->Read(moveLOT);
+	inStream->Read(iObjIDDest);
+
+	Game::logger->Log("GameMessages", "MoveInventoryBatch: LOT %u x%u, bag %u -> %u, item %llu\n", moveLOT, count, srcBag, dstBag, iObjID);
+
+	auto* inv = entity != nullptr ? entity->GetComponent<InventoryComponent>() : nullptr;
+	if (inv == nullptr) return;
+
+	auto* item = inv->FindItemById(iObjID);
+	if (item == nullptr) item = inv->FindItemByLot(moveLOT, static_cast<eInventoryType>(srcBag));
+	if (item == nullptr) item = inv->FindItemByLot(moveLOT);
+	if (item == nullptr) {
+		Game::logger->Log("GameMessages", "MoveInventoryBatch: no item %llu / LOT %u found\n", iObjID, moveLOT);
+		return;
+	}
+
+	inv->MoveItemToInventory(item, static_cast<eInventoryType>(dstBag), count, false, false);
+	EntityManager::Instance()->SerializeEntity(entity);
+}
+
+void GameMessages::HandleDownloadBlueprintMetadataRequest(RakNet::BitStream* inStream, const SystemAddress& sysAddr, LWOOBJID targetObjectID) {
+	// Alpha DownloadBlueprintMetadataRequest (575, Serialize 0x00b2c5d0, names from ToString 0x00b2c0b0):
+	// bit fromDB, then u64 id (Serialize writes both unconditionally). Sent with the model item's object id as
+	// the GM target, so it never resolves to an entity; the item's subkey is the blueprint id.
+	bool fromDB = false;
+	LWOOBJID requestedId = LWOOBJID_EMPTY;
+	inStream->Read(fromDB);
+	inStream->Read(requestedId);
+
+	auto* player = Player::GetPlayer(sysAddr);
+	auto* inv = player != nullptr ? player->GetComponent<InventoryComponent>() : nullptr;
+	auto* item = inv != nullptr ? inv->FindItemById(targetObjectID) : nullptr;
+
+	// The blueprint id: the payload's id when the client knows it, else the item's subkey.
+	LWOOBJID blueprintSubKey = requestedId != LWOOBJID_EMPTY ? requestedId : (item != nullptr ? item->GetSubKey() : LWOOBJID_EMPTY);
+
+	Game::logger->Log("GameMessages", "DownloadBlueprintMetadataRequest: target %llu, fromDB %i, id %llu (item subkey %llu)\n",
+		targetObjectID, fromDB, requestedId, item != nullptr ? item->GetSubKey() : LWOOBJID_EMPTY);
+
+	if (blueprintSubKey == LWOOBJID_EMPTY) {
+		GameMessages::SendDownloadBlueprintMetadataResponse(targetObjectID, sysAddr, false, LWOOBJID_EMPTY, 0, 0, 0, u"");
+		return;
+	}
+
+	// ugc.id is stored without the OBJECT_BIT_PERSISTENT (32) / OBJECT_BIT_CHARACTER (60) flag bits.
+	const uint64_t ugcId = blueprintSubKey & ~((1ULL << 32) | (1ULL << 60));
+
+	uint32_t accountId = 0;
+	uint32_t characterId = 0;
+	std::string name;
+	bool found = false;
+	try {
+		auto* stmt = Database::CreatePreppedStmt("SELECT `account_id`, `character_id`, `filename` FROM `ugc` WHERE `id` = ? LIMIT 1;");
+		stmt->setUInt64(1, ugcId);
+		auto* res = stmt->executeQuery();
+		if (res->next()) {
+			accountId = res->getUInt(1);
+			characterId = res->getUInt(2);
+			name = res->getString(3);
+			found = true;
+		}
+		delete res;
+		delete stmt;
+	} catch (sql::SQLException& e) {
+		Game::logger->Log("GameMessages", "DownloadBlueprintMetadataRequest: DB error: %s\n", e.what());
+	}
+
+	if (!found) {
+		Game::logger->Log("GameMessages", "DownloadBlueprintMetadataRequest: no ugc row for %llu\n", ugcId);
+		GameMessages::SendDownloadBlueprintMetadataResponse(targetObjectID, sysAddr, false, blueprintSubKey, ugcId, 0, 0, u"");
+		return;
+	}
+
+	GameMessages::SendDownloadBlueprintMetadataResponse(targetObjectID, sysAddr, true, blueprintSubKey, ugcId, accountId, characterId, Wtf8ToUtf16(name));
+}
+
+void GameMessages::SendDownloadBlueprintMetadataResponse(LWOOBJID targetObjectID, const SystemAddress& sysAddr, bool success, LWOOBJID blueprintSubKey, uint64_t ugcId, uint32_t accountId, uint32_t characterId, const std::u16string& name) {
+	// Alpha DownloadBlueprintMetadataResponse (576, Serialize 0x00b2e660; wire order binary-verified in
+	// reference_only/gamemessages/serialization/0500-0749.md). LWOBlueprintComponent::msgDownloadBlueprintMetadataResponse
+	// (0x00c5ce20) populates the component's metadata block only when the +0x20 bit is set.
+	const auto writeWString = [](RakNet::BitStream& bs, const std::u16string& s) {
+		bs.Write(static_cast<uint32_t>(s.size()));
+		for (size_t i = 0; i < s.size(); ++i) bs.Write(static_cast<uint16_t>(s[i]));
+	};
+
+	CBITSTREAM;
+	CMSGHEADER;
+	bitStream.Write(targetObjectID);
+	bitStream.Write(static_cast<uint16_t>(GAME_MSG::GAME_MSG_DOWNLOAD_BLUEPRINT_METADATA_RESPONSE));
+	bitStream.Write<LWOOBJID>(LWOOBJID_EMPTY);   // +0x70
+	bitStream.Write<LWOOBJID>(accountId);         // +0x40 -> component metadataValA
+	bitStream.Write<LWOOBJID>(LWOOBJID_EMPTY);   // +0xe8
+	bitStream.Write<LWOOBJID>(LWOOBJID_EMPTY);   // +0xb8 -> component metadataValE
+	bitStream.Write<LWOOBJID>(LWOOBJID_EMPTY);   // +0xb0
+	bitStream.Write<LWOOBJID>(ugcId);             // +0x80 -> component metadataValD
+	bitStream.Write(false);                       // +0x1d0 bit -> component metadataBoolD
+	bitStream.Write(false);                       // +0xf1 bit -> component metadataBoolB
+	bitStream.Write(false);                       // +0xf0 bit -> component metadataBoolA
+	bitStream.Write(false);                       // +0x17c bit -> component metadataBoolC
+	bitStream.Write<LWOOBJID>(characterId);       // +0x78 -> component metadataValC
+	bitStream.Write<LWOOBJID>(LWOOBJID_EMPTY);   // +0xf8 -> component objId1
+	bitStream.Write<LWOOBJID>(LWOOBJID_EMPTY);   // +0x100
+	bitStream.Write<uint8_t>(0);                  // +0x3b -> component metadata_flagsC
+	bitStream.Write<uint8_t>(0);                  // +0x3a -> component metadata_flagsB
+	bitStream.Write<uint8_t>(0);                  // +0x39 -> component metadata_flagsA
+	bitStream.Write<uint8_t>(0);                  // +0x10c
+	bitStream.Write(false);                       // +0x38 bit (gates the next three u32 on client Deserialize)
+	bitStream.Write<uint32_t>(0);                 // +0x1d4 -> component metadataIntA
+	bitStream.Write<uint32_t>(0);                 // +0x108
+	bitStream.Write<uint32_t>(0);                 // +0x110
+	bitStream.Write<LWOOBJID>(blueprintSubKey);   // +0x28 -> component subkey
+	writeWString(bitStream, u"");                 // +0x1a8 -> component metadataStringF
+	writeWString(bitStream, u"");                 // +0x180 -> component metadataStringE
+	writeWString(bitStream, u"");                 // +0x48
+	writeWString(bitStream, u"");                 // +0x13c -> component metadataStringB (description)
+	writeWString(bitStream, name);                // +0x114 -> component metadataStringA (name)
+	writeWString(bitStream, u"");                 // +0xc0
+	writeWString(bitStream, u"");                 // +0x88
+	bitStream.Write(success);                     // +0x20 bit: success gate for the metadata block
+	bitStream.Write<LWOOBJID>(LWOOBJID_EMPTY);   // +0x30 (read on client Deserialize only when +0x20 set)
+	bitStream.Write<uint32_t>(0);                 // +0x170 (vec3B.z)
+	bitStream.Write<uint32_t>(0);                 // +0x174
+	bitStream.Write<uint32_t>(0);                 // +0x178
+	bitStream.Write<uint32_t>(0);                 // +0x164 (vec3A.x)
+	bitStream.Write<uint32_t>(0);                 // +0x168
+	bitStream.Write<uint32_t>(0);                 // +0x16c
+	SEND_PACKET;
 }
 
 void GameMessages::HandleUnequipItem(RakNet::BitStream* inStream, Entity* entity) {
@@ -5598,21 +5969,44 @@ void GameMessages::HandleRemoveItemFromInventory(RakNet::BitStream* inStream, En
 	(void)iObjIDIsDefault; (void)iObjTemplateIsDefault; (void)iRequestingObjIDIsDefault; (void)iStackCountIsDefault;
 	(void)iStackRemainingIsDefault; (void)iSubkeyIsDefault; (void)iTradeIDIsDefault;
 
+	Game::logger->Log("GameMessages", "RemoveItemFromInventory: confirmed %i delete %i out %i invType %i lootSrc %i forceDel %i iObjID %llu template %i reqObj %llu stack %u subkey %llu\n",
+		int(bConfirmed), int(bDeleteItem), int(bOutSuccess), eInvType, eLootTypeSource, int(forceDeletion),
+		iObjID, int(iObjTemplate), iRequestingObjID, iStackCount, iSubkey);
+
 	InventoryComponent* inv = static_cast<InventoryComponent*>(entity->GetComponent(COMPONENT_TYPE_INVENTORY));
 	if (!inv) return;
 
+	// Resolve the item robustly: the trash flow may carry only the subkey (blueprint id) or only the LOT.
 	auto* item = inv->FindItemById(iObjID);
+	if (item == nullptr && iSubkey != LWOOBJID_EMPTY) item = inv->FindItemBySubKey(iSubkey);
+	if (item == nullptr && iObjTemplate != LOT_NULL) item = inv->FindItemByLot(iObjTemplate, static_cast<eInventoryType>(eInvType));
+	if (item == nullptr && iObjTemplate != LOT_NULL) item = inv->FindItemByLot(iObjTemplate);
 
-	if (item == nullptr)
-	{
-		return;
-	}
-	
-	if (bConfirmed) {
-		for (auto i = 0; i < iStackCount; ++i) {
-			if (eInvType == eInventoryType::MODELS)
-			{
-				item->DisassembleModel();
+	// The alpha client's trash sends bConfirmed = 0 and iStackCount = 0 (seen in logs), so bDeleteItem alone means
+	// "delete", and a stack count of 0 means the whole item.
+	if (item != nullptr && iStackCount == 0) iStackCount = item->GetCount();
+
+	bool removed = false;
+	if (item != nullptr && bDeleteItem) {
+		const bool isModel = (item->GetLot() == 6662) || (item->GetSubKey() != LWOOBJID_EMPTY);
+		if (isModel) {
+			item->DisassembleModel();
+			// Drop the blueprint itself and any exhibit references to it.
+			if (item->GetSubKey() != LWOOBJID_EMPTY) {
+				const uint64_t ugcId = item->GetSubKey() & ~((1ULL << 32) | (1ULL << 60));
+				try {
+					auto* del = Database::CreatePreppedStmt("DELETE FROM `ugc` WHERE `id` = ?;");
+					del->setUInt64(1, ugcId);
+					del->execute();
+					delete del;
+					auto* delEx = Database::CreatePreppedStmt("DELETE FROM `exhibit_models` WHERE `blueprint_id` = ?;");
+					delEx->setUInt64(1, ugcId);
+					delEx->execute();
+					delete delEx;
+					Game::logger->Log("GameMessages", "RemoveItemFromInventory: deleted ugc row %llu + exhibit refs\n", ugcId);
+				} catch (sql::SQLException& e) {
+					Game::logger->Log("GameMessages", "RemoveItemFromInventory: DB error: %s\n", e.what());
+				}
 			}
 		}
 
@@ -5620,11 +6014,34 @@ void GameMessages::HandleRemoveItemFromInventory(RakNet::BitStream* inStream, En
 		EntityManager::Instance()->SerializeEntity(entity);
 
 		auto* missionComponent = entity->GetComponent<MissionComponent>();
-		
+
 		if (missionComponent != nullptr)
 		{
 			missionComponent->Progress(MissionTaskType::MISSION_TASK_TYPE_ITEM_COLLECTION, item->GetLot(), LWOOBJID_EMPTY, "", -iStackCount);
 		}
+		removed = true;
+	}
+
+	// 202 is bidirectional (svcId 0x7e03): answer so the client drops the item from its UI.
+	// Wire order (Deserialize 0x00abb170): 3 bits, u32, u32, bit, u64, u64, u32, u64, u32, u64.
+	{
+		CBITSTREAM;
+		CMSGHEADER;
+		bitStream.Write(entity->GetObjectID());
+		bitStream.Write(GAME_MSG::GAME_MSG_REMOVE_ITEM_FROM_INVENTORY);
+		bitStream.Write(true);            // bConfirmed
+		bitStream.Write(bDeleteItem);
+		bitStream.Write(removed);         // bOutSuccess
+		bitStream.Write(static_cast<uint32_t>(eInvType));
+		bitStream.Write(static_cast<uint32_t>(eLootTypeSource));
+		bitStream.Write(forceDeletion);
+		bitStream.Write(iLootTypeSource);
+		bitStream.Write(iObjID);
+		bitStream.Write(static_cast<uint32_t>(iObjTemplate));
+		bitStream.Write(iRequestingObjID);
+		bitStream.Write(iStackCount);
+		bitStream.Write(iSubkey);
+		SEND_PACKET;
 	}
 }
 

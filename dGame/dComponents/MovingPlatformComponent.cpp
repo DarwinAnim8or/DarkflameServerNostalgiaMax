@@ -177,6 +177,31 @@ void MovingPlatformComponent::SetAlphaPathState(uint32_t index, int32_t desiredI
     StartPathing();
 }
 
+void MovingPlatformComponent::SetCurrentWaypoint(uint32_t index)
+{
+    auto* subComponent = static_cast<MoverSubComponent*>(m_MoverSubComponent);
+
+    if (m_Path != nullptr && index >= m_Path->pathWaypoints.size()) return;
+
+    subComponent->mCurrentWaypointIndex = index;
+    subComponent->mNextWaypointIndex = index;
+    subComponent->mPercentBetweenPoints = 0.0f;
+    subComponent->mIdleTimeElapsed = 0.0f;
+
+    EntityManager::Instance()->SerializeEntity(m_Parent);
+}
+
+float MovingPlatformComponent::GetTravelTime(uint32_t from, uint32_t to) const
+{
+    if (m_Path == nullptr || from >= m_Path->pathWaypoints.size() || to >= m_Path->pathWaypoints.size()) return 0.0f;
+
+    const auto& a = m_Path->pathWaypoints[from];
+    const auto& b = m_Path->pathWaypoints[to];
+    const float speed = a.movingPlatform.speed > 0.0f ? a.movingPlatform.speed : 1.0f;
+
+    return Vector3::Distance(a.position, b.position) / speed + a.movingPlatform.wait;
+}
+
 void MovingPlatformComponent::StartPathing() 
 {
     // Alpha: no server-side simulation. The client advances the platform from the serialized state on its own
