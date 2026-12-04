@@ -57,6 +57,7 @@ namespace GameMessages {
 	void SendFlashNDAudioMusicCue(Entity* entity, const SystemAddress& sysAddr, const std::string& cueName);
 
 	void SendStartPathing(Entity* entity);
+	void SendAlphaPlatformResync(Entity* entity, const SystemAddress& sysAddr);
 	void SendPlatformResync(Entity* entity, const SystemAddress& sysAddr, bool bStopAtDesiredWaypoint = false,
                          int iIndex = 0, int iDesiredWaypointIndex = 1, int nextIndex = 1,
                          MovementPlatformState movementState = MovementPlatformState::Moving);
@@ -174,6 +175,9 @@ namespace GameMessages {
 
 	void SendPropertyRentalResponse(LWOOBJID objectId, LWOCLONEID cloneId, uint32_t code, LWOOBJID propertyId, int64_t rentDue, const SystemAddress& sysAddr);
 
+	void SendPropertyModerationStatusUpdate(LWOOBJID objectId, uint32_t status, const std::string& reason, const SystemAddress& sysAddr);
+	void SendPropertyModerationActionResponse(LWOOBJID objectId, LWOOBJID actorId, LWOOBJID propertyId, uint32_t result, uint32_t actionType, const std::string& reason, const SystemAddress& sysAddr);
+
 	void SendLockNodeRotation(Entity* entity, std::string nodeName);
 
 	void SendSetBuildMode(LWOOBJID objectId, const SystemAddress& sysAddr, bool start, LWOOBJID playerId, const NiPoint3& startPos);
@@ -198,6 +202,8 @@ namespace GameMessages {
 
 	void SendPlaceModelResponse(LWOOBJID objectId, const SystemAddress& sysAddr, NiPoint3 position, LWOOBJID plaque, int32_t response, NiQuaternion rotation);
 
+	void SendPlacePropertyModel(LWOOBJID playerId, LWOOBJID modelItemId, const SystemAddress& sysAddr);
+
 	void SendUGCEquipPreCreateBasedOnEditMode(LWOOBJID objectId, const SystemAddress& sysAddr, int modelCount, LWOOBJID model);
 	
 	void SendUGCEquipPostDeleteBasedOnEditMode(LWOOBJID objectId, const SystemAddress& sysAddr, LWOOBJID inventoryItem, int itemTotal);
@@ -205,6 +211,9 @@ namespace GameMessages {
 	void HandleSetPropertyAccess(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);
 
 	void HandleUpdatePropertyOrModelForFilterCheck(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);
+	void HandleUpdateProperty(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);
+	void HandlePropertyModerationAction(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);
+	void HandleGetPropertyEditValid(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);
 
 	void HandleQueryPropertyData(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);
 

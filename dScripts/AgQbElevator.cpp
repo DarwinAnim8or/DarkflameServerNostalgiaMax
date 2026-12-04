@@ -1,6 +1,7 @@
 #include "AgQbElevator.h"
 #include "EntityManager.h"
 #include "GameMessages.h"
+#include "MovingPlatformComponent.h"
 
 void AgQbElevator::OnStartup(Entity* self) {
 	
@@ -13,6 +14,10 @@ void AgQbElevator::OnRebuildComplete(Entity* self, Entity* target) {
 
 	float delayTime = killTime - endTime;
 	if (delayTime < 1) delayTime = 1;
+
+	if (auto* platform = self->GetComponent<MovingPlatformComponent>()) {
+		platform->SetNoAutoStart(true);
+	}
 
 	GameMessages::SendPlatformResync(self, UNASSIGNED_SYSTEM_ADDRESS, true, 0,
                                   0, 0, MovementPlatformState::Stationary);

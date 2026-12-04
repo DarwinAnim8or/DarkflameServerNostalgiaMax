@@ -41,8 +41,10 @@ void AgFans::ToggleFX(Entity* self, bool hit) {
 			volumePhys->SetPhysicsEffectActive(false);
 			EntityManager::Instance()->SerializeEntity(volume);
 			if (!hit) {
-				Entity* fxObj = EntityManager::Instance()->GetEntitiesInGroup(fanGroup + "fx")[0];
-				GameMessages::SendPlayAnimation(fxObj, u"trigger");
+				auto fxObjs = EntityManager::Instance()->GetEntitiesInGroup(fanGroup + "fx");
+				if (!fxObjs.empty()) {
+					GameMessages::SendPlayAnimation(fxObjs[0], u"trigger");
+				}
 			}
 		}
 	}
@@ -58,8 +60,10 @@ void AgFans::ToggleFX(Entity* self, bool hit) {
 			volumePhys->SetPhysicsEffectActive(true);
 			EntityManager::Instance()->SerializeEntity(volume);
 			if (!hit) {
-				Entity* fxObj = EntityManager::Instance()->GetEntitiesInGroup(fanGroup + "fx")[0];
-				GameMessages::SendPlayAnimation(fxObj, u"idle");
+				auto fxObjs = EntityManager::Instance()->GetEntitiesInGroup(fanGroup + "fx");
+				if (!fxObjs.empty()) {
+					GameMessages::SendPlayAnimation(fxObjs[0], u"idle");
+				}
 			}
 		}
 	}

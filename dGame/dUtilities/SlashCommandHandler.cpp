@@ -43,6 +43,7 @@
 #include "CharacterComponent.h"
 #include "Database.h"
 #include "DestroyableComponent.h"
+#include "PropertyManagementComponent.h"
 #include "dServer.h"
 #include "MissionComponent.h"
 #include "Mail.h"
@@ -1310,6 +1311,26 @@ void SlashCommandHandler::HandleChatCommand(const std::u16string& command, Entit
 		ChatPackets::SendSystemMessage(sysAddr, u"<" + (GeneralUtils::to_u16string(rotation.w)) + u", " +  (GeneralUtils::to_u16string(rotation.x)) + u", " +  (GeneralUtils::to_u16string(rotation.y)) + u", " +  (GeneralUtils::to_u16string(rotation.z)) +  u">");
 
 		std::cout << rotation.w << ", " << rotation.x << ", " << rotation.y << ", " << rotation.z << std::endl;
+	}
+
+	if (chatCommand == "build") {
+		auto* propertyManager = PropertyManagementComponent::Instance();
+		if (propertyManager == nullptr) {
+			ChatPackets::SendSystemMessage(sysAddr, u"You are not on a property.");
+			return;
+		}
+		if (propertyManager->GetOwnerId() != entity->GetObjectID()) {
+			ChatPackets::SendSystemMessage(sysAddr, u"You do not own this property.");
+			return;
+		}
+		const bool entering = !entity->GetCharacter()->GetBuildMode();
+		entity->GetCharacter()->SetBuildMode(entering);
+		if (entering) {
+			GameMessages::SendPropertyEditorBegin(entity->GetObjectID(), propertyManager->GetParent()->GetObjectID(), sysAddr);
+		} else {
+			GameMessages::SendPropertyEditorEnd(entity->GetObjectID(), sysAddr);
+		}
+		return;
 	}
 
 	if (chatCommand == "locrow" && entity->GetGMLevel() >= GAME_MASTER_LEVEL_DEVELOPER) {

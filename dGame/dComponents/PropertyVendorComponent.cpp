@@ -39,19 +39,24 @@ void PropertyVendorComponent::OnQueryPropertyData(Entity* originator, const Syst
 
 void PropertyVendorComponent::OnBuyFromVendor(Entity* originator, const bool confirmed, const LOT lot, const uint32_t count)
 {
-	if (PropertyManagementComponent::Instance() == nullptr) return;
+	auto* propertyManager = PropertyManagementComponent::Instance();
+	if (propertyManager == nullptr) return;
 
-	GameMessages::SendPropertyRentalResponse(m_Parent->GetObjectID(), 0, 0, 0, 0, originator->GetSystemAddress());
+	propertyManager->Claim(originator->GetObjectID());
+	propertyManager->SetOwner(originator);
+
+	const auto cloneId = dZoneManager::Instance()->GetZone()->GetZoneID().GetCloneID();
+	GameMessages::SendPropertyRentalResponse(m_Parent->GetObjectID(), cloneId, 0, propertyManager->GetPropertyId(), 0, originator->GetSystemAddress());
 
 	auto* controller = dZoneManager::Instance()->GetZoneControlObject();
 
-	controller->OnFireEventServerSide(m_Parent, "propertyRented");
+	if (controller != nullptr)
+	{
+		controller->OnFireEventServerSide(m_Parent, "propertyRented");
+	}
 
-	PropertyManagementComponent::Instance()->Claim(originator->GetObjectID());
-	
-	PropertyManagementComponent::Instance()->SetOwner(originator);
-	
-	PropertyManagementComponent::Instance()->OnQueryPropertyData(originator, originator->GetSystemAddress());
+	propertyManager->OnQueryPropertyData(originator, originator->GetSystemAddress());
+	propertyManager->OnQueryPropertyData(originator, originator->GetSystemAddress(), m_Parent->GetObjectID());
 
 	Game::logger->Log("PropertyVendorComponent", "Fired event; (%d) (%i) (%i)\n", confirmed, lot, count);
 }

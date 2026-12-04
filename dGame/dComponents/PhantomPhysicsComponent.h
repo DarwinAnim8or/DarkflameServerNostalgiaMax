@@ -75,6 +75,16 @@ public:
     void SetPhysicsEffectActive(bool val) { m_IsPhysicsEffectActive = val; m_EffectInfoDirty = true; }
 
     /**
+     * Returns whether phantom collision detection is active for this component
+     */
+    bool GetPhysicsActive() const { return m_PhysicsActive; }
+
+    /**
+     * Enables or disables phantom collision processing for this component
+     */
+    void SetPhysicsActive(bool val) { m_PhysicsActive = val; }
+
+    /**
      * Returns the position of this physics object
      * @return the position of this physics object
      */
@@ -197,6 +207,11 @@ private:
      * Whether or not the physics object has been created yet
      */
 	bool m_HasCreatedPhysics = false;
+
+    /**
+     * Whether phantom collision processing is currently active (toggled by ActivatePhysics)
+     */
+	bool m_PhysicsActive = true;
 
     /**
      * Whether or not this physics object represents an object that updates the respawn pos of an entity that crosses it

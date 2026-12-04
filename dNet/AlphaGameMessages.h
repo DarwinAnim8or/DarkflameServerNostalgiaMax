@@ -394,6 +394,7 @@ namespace AlphaGameMessages {
 		case 130: // PlayFXEffect             GameMessages::SendPlayFXEffect
 		case 131: // StopFXEffect             GameMessages::SendStopFXEffect
 		case 166: // SetGMLevel               GameMessages::SendGMLevelBroadcast
+		case 175: // Knockback                GameMessages::SendKnockback (u64 caster, u64 originator, 3 f32 dir; Ser 0x00ab0040)
 		case 199: // AddItemToInventoryClientSync
 		case 219: // OfferMission             GameMessages::SendOfferMission (u32 missionID, LWOOBJID offerer)
 		case 338: // SetInventorySize         GameMessages::SendSetInventorySize (u32 type, u32 size)
@@ -408,14 +409,24 @@ namespace AlphaGameMessages {
 		case 630: // SetEmoteLockState        GameMessages::SendSetEmoteLockState (bit bLock, u32 emoteID; Ser 0x00b40f10)
 		case 1093: // ChangeObjectWorldState  GameMessages::SendChangeObjectWorldState (u32 state; Ser 0x00bc5180)
 		case 948: // SetBuildMode             GameMessages::SendSetBuildMode (bit start, u64 playerID, 3 floats startPos)
+		case 485: // PlaceModelResponse       GameMessages::SendPlaceModelResponse (3 f32 pos, u64 plaque, u32 response, 4 f32 rot; Ser 0x00b10480)
+		case 652: // DownloadPropertyData     GameMessages::SendDownloadPropertyData (40-field PropertyDataMessage matching Deser FUN_00d1cdf0)
 		case 658: // PropertyEditorBegin      GameMessages::SendPropertyEditorBegin (u64 propertyID; Ser 0x00b4c810)
+		case 682: // PropertyRentalResponse   GameMessages::SendPropertyRentalResponse (u32 cloneId, u32 code, u64 propertyId, u64 rentDue; Ser 0x00b52700)
 		case 791: // ToggleBBB                GameMessages::SendToggleBBB (u32 mode, bit enable; Ser 0x00b74630)
+		case 832: // PropertyModerationActionResponse GameMessages::SendPropertyModerationActionResponse (wstring, u64, u64, u32, u32; Ser 0x00b7ff60)
+		case 833: // PropertyModerationStatusUpdate   GameMessages::SendPropertyModerationStatusUpdate (wstring, u32; Ser 0x00b803b0)
 		case 576: // DownloadBlueprintMetadataResponse GameMessages::SendDownloadBlueprintMetadataResponse (37 fields; Ser 0x00b2e660, wire order in reference_only/gamemessages/serialization/0500-0749.md)
 		case 643: // ExhibitModelQueryResponse   GameMessages::SendExhibitModelQueryResponse (5 u32 + count + 0x1a8-stride elements; Ser 0x00b471f0)
 		case 684: // ExhibitPlacementResponse   GameMessages::SendExhibitPlacementResponse (u32 result; Ser 0x00b534b0)
+		case 694: // PlatformResync             GameMessages::SendAlphaPlatformResync (3 bits, 4 f32, u32, wstring, f32; Ser 0x00b56820)
 		case 998: // ModuleAssemblyDBDataForClient  SendModuleAssemblyDBDataForClient (u64 objectID, u32 len + wstring)
+		case 1037: // PlacePropertyModel        GameMessages::SendPlacePropertyModel (u64 modelItemId; Ser 0x00bb5ee0)
 		case 1070: // UncastSkill              GameMessages::SendUncastSkill (u32 skillID; Ser 0x00bbfcc0)
 		case 1083: // FireEventClientSide     GameMessages::SendFireEventClientSide (u32 len + wstring, u64 object, u64 param, u64 sender)
+		case 1165: // HandleUGCEquipPostDeleteBasedOnEditMode GameMessages::SendUGCEquipPostDeleteBasedOnEditMode (u64 item; Ser 0x00bd9420)
+		case 1166: // HandleUGCEquipPreCreateBasedOnEditMode  GameMessages::SendUGCEquipPreCreateBasedOnEditMode (u64 model; Ser 0x00bd9620)
+		case 1173: // GetModelsOnProperty     GameMessages::SendGetModelsOnProperty (u32 count + count x u64; Ser 0x00bda9a0)
 			return true;
 		default:
 			return false;

@@ -397,7 +397,7 @@ void Zone::LoadPath(std::ifstream & file) {
 	path.pathType = PathType(pathType);
 	BinaryIO::BinaryRead(file, unknown1);
 	BinaryIO::BinaryRead(file, pathBehavior);
-	path.pathType = PathType(pathType);
+	path.pathBehavior = PathBehavior(pathBehavior);
 
 	if (path.pathType == PathType::MovingPlatform) {
 		if (path.pathVersion >= 18) {

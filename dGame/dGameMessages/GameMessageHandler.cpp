@@ -188,7 +188,7 @@ void GameMessageHandler::HandleMessage(RakNet::BitStream* inStream, const System
 					const auto item = pair.second;
 
 					inv->AddItemSkills(item.lot);
-					if (item.lot == 1727 || item.lot == 7292) {
+					if (item.lot == 1727 || item.lot == 3735 || item.lot == 7292) {
 						inv->ApplyBuff(item.lot);
 					}
 				}
@@ -606,12 +606,25 @@ void GameMessageHandler::HandleMessage(RakNet::BitStream* inStream, const System
 			GameMessages::HandlePlacePropertyModel(inStream, entity, sysAddr);
 			break;
 
+		case GAME_MSG_CREATE_MODEL_FROM_CLIENT:
 		case GAME_MSG_UPDATE_MODEL_FROM_CLIENT:
 			GameMessages::HandleUpdatePropertyModel(inStream, entity, sysAddr);
 			break;
 
 		case GAME_MSG_DELETE_MODEL_FROM_CLIENT:
 			GameMessages::HandleDeletePropertyModel(inStream, entity, sysAddr);
+			break;
+
+		case GAME_MSG_UPDATE_PROPERTY:
+			GameMessages::HandleUpdateProperty(inStream, entity, sysAddr);
+			break;
+
+		case GAME_MSG_PROPERTY_MODERATION_ACTION:
+			GameMessages::HandlePropertyModerationAction(inStream, entity, sysAddr);
+			break;
+
+		case GAME_MSG_GET_PROPERTY_EDIT_VALID:
+			GameMessages::HandleGetPropertyEditValid(inStream, entity, sysAddr);
 			break;
 
 		//case GAME_MSG_BBB_LOAD_ITEM_REQUEST:

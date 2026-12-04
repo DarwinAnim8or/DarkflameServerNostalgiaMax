@@ -1,5 +1,7 @@
 #include "dpGrid.h"
 #include "dpEntity.h"
+#include "dpShapeBox.h"
+#include "dpShapeSphere.h"
 
 #include <cmath>
 
@@ -47,8 +49,25 @@ void dpGrid::Add(dpEntity* entity) {
 	//Add to cell:
 	m_Cells[cellX][cellZ].push_front(entity);
 
-	//To verify that the object isn't gargantuan:
-	if (entity->GetScale() >= CELL_SIZE * 2 || entity->GetIsGargantuan())
+	//To verify that the object isn't gargantuan (evaluated after scaling):
+	bool isGargantuan = entity->GetScale() >= CELL_SIZE * 2 || entity->GetIsGargantuan();
+	if (!isGargantuan && entity->GetShape()) {
+		if (entity->GetShape()->GetShapeType() == dpShapeType::Box) {
+			auto* box = static_cast<dpShapeBox*>(entity->GetShape());
+			if (box->GetWidth() * 2.0f > CELL_SIZE ||
+				box->GetHeight() * 2.0f > CELL_SIZE ||
+				box->GetDepth() * 2.0f > CELL_SIZE) {
+				isGargantuan = true;
+			}
+		} else if (entity->GetShape()->GetShapeType() == dpShapeType::Sphere) {
+			auto* sphere = static_cast<dpShapeSphere*>(entity->GetShape());
+			if (sphere->GetRadius() > CELL_SIZE) {
+				isGargantuan = true;
+			}
+		}
+	}
+
+	if (isGargantuan)
 		m_GargantuanObjects.insert(std::make_pair(entity->m_ObjectID, entity));
 }
 

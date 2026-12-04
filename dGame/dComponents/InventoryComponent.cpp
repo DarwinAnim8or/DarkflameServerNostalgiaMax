@@ -25,6 +25,7 @@
 #include "dZoneManager.h"
 #include "PropertyManagementComponent.h"
 #include "DestroyableComponent.h"
+#include "ControllablePhysicsComponent.h"
 
 InventoryComponent::InventoryComponent(Entity* parent, tinyxml2::XMLDocument* document) : Component(parent)
 {
@@ -1112,21 +1113,40 @@ void InventoryComponent::UnEquipItem(Item* item)
 
 void InventoryComponent::ApplyBuff(const LOT lot) const
 {
-	const auto buffs = FindBuffs(lot, true);
+	// Hardcode GM Only - Large Jetpack (3735) to activate normal jetpack (1727) flight mode
+	// plus a 3x speed multiplier (+2.0f) to match jetpack 14442 (75 vs 25 airspeed), since alpha
+	// SetJetPackMode cannot carry custom airspeed over the wire.
+	const auto buffs = FindBuffs(lot == 3735 ? 1727 : lot, true);
 
 	for (const auto buff : buffs)
 	{	
 		SkillComponent::HandleUnmanaged(buff, m_Parent->GetObjectID());
 	}
+
+	if (lot == 3735)
+	{
+		if (auto* phys = m_Parent->GetComponent<ControllablePhysicsComponent>())
+		{
+			phys->SetSpeedMultiplier(phys->GetSpeedMultiplier() + 2.0f);
+		}
+	}
 }
 
 void InventoryComponent::RemoveBuff(const LOT lot) const
 {
-	const auto buffs = FindBuffs(lot, false);
+	const auto buffs = FindBuffs(lot == 3735 ? 1727 : lot, false);
 
 	for (const auto buff : buffs)
 	{
 		SkillComponent::HandleUnCast(buff, m_Parent->GetObjectID());
+	}
+
+	if (lot == 3735)
+	{
+		if (auto* phys = m_Parent->GetComponent<ControllablePhysicsComponent>())
+		{
+			phys->SetSpeedMultiplier(phys->GetSpeedMultiplier() - 2.0f);
+		}
 	}
 }
 

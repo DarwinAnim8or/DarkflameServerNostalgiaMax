@@ -187,19 +187,13 @@ void GameMessages::SendKnockback(const LWOOBJID& objectID, const LWOOBJID& caste
 	CMSGHEADER
 
 	bitStream.Write(objectID);
-	bitStream.Write(GAME_MSG_KNOCKBACK);
+	bitStream.Write(static_cast<uint16_t>(GAME_MSG_KNOCKBACK)); // alpha 175 (Serialize 0x00ab0040): u64 caster, u64 originator, 3 f32 dir
 
-	bool casterFlag = caster != LWOOBJID_EMPTY;
-	bool originatorFlag = originator != LWOOBJID_EMPTY;
-	bool knockBackTimeMSFlag = knockBackTimeMS != 0;
-
-	bitStream.Write(casterFlag);
-	if (casterFlag) bitStream.Write(caster);
-	bitStream.Write(originatorFlag);
-	if (originatorFlag) bitStream.Write(originator);
-	bitStream.Write(knockBackTimeMSFlag);
-	if (knockBackTimeMSFlag) bitStream.Write(knockBackTimeMS);
-	bitStream.Write(vector);
+	bitStream.Write(caster);
+	bitStream.Write(originator);
+	bitStream.Write(vector.x);
+	bitStream.Write(vector.y);
+	bitStream.Write(vector.z);
 
 	SEND_PACKET_BROADCAST
 }
@@ -304,11 +298,61 @@ void GameMessages::SendStartPathing(Entity* entity) {
 	SEND_PACKET_BROADCAST;
 }
 
+void GameMessages::SendAlphaPlatformResync(Entity* entity, const SystemAddress& sysAddr) {
+	if (entity == nullptr) return;
+	auto* platform = entity->GetComponent<MovingPlatformComponent>();
+	if (platform == nullptr || !platform->HasPath()) return;
+
+	platform->AdvanceSimulation();
+	auto* mover = platform->GetMoverSubComponent();
+	if (mover == nullptr) return;
+
+	CBITSTREAM
+	CMSGHEADER
+
+	bitStream.Write(entity->GetObjectID());
+	bitStream.Write(static_cast<uint16_t>(GAME_MSG_PLATFORM_RESYNC)); // 694
+
+	// Alpha GameMessage::PlatformResync (694, Serialize 0x00b56820 / Deserialize 0x00b56580 / ToString 0x00b55320):
+	//   bit bFinished (+0x20 -> +0xcc stopped)
+	//   bit bReversed (+0x28 -> +0xce reversed)
+	//   bit bRotateAtIdle (+0x68 -> +0xdd)
+	//   f32[3] idleAngularVelocity (+0x5c/+0x60/+0x64 -> +0xe0/+0xe4/+0xe8)
+	//   f32 idleTime (+0x30 -> +0xd0)
+	//   u32 pathIndex (+0x24 -> +0xc4)
+	//   u32 pathNameLen + wchar_t[pathNameLen] (+0x34)
+	//   f32 percentBetweenPoints (+0x2c -> +0xc8)
+	// Receiving this clears LWOPlatformComponent::+0x112 (first-resync-pending), unlocking Run() (0x00d091d0).
+	bitStream.Write(platform->IsPathingStopped());
+	bitStream.Write(mover->mInReverse);
+	bitStream.Write(false); // bRotateAtIdle
+	bitStream.Write<float>(0.0f);
+	bitStream.Write<float>(0.0f);
+	bitStream.Write<float>(0.0f);
+	bitStream.Write<float>(mover->mIdleTimeElapsed);
+	bitStream.Write<uint32_t>(mover->mCurrentWaypointIndex);
+
+	const auto& pathName = platform->GetPathName();
+	bitStream.Write<uint32_t>(static_cast<uint32_t>(pathName.size()));
+	for (char16_t ch : pathName) {
+		bitStream.Write<uint16_t>(static_cast<uint16_t>(ch));
+	}
+
+	bitStream.Write<float>(mover->mPercentBetweenPoints);
+
+	if (sysAddr == UNASSIGNED_SYSTEM_ADDRESS) {
+		SEND_PACKET_BROADCAST
+	} else {
+		SEND_PACKET
+	}
+}
+
 void GameMessages::SendPlatformResync(Entity* entity, const SystemAddress& sysAddr, bool bStopAtDesiredWaypoint,
 									  int iIndex, int iDesiredWaypointIndex, int nextIndex,
 									  MovementPlatformState movementState) {
-	CBITSTREAM
-	CMSGHEADER
+	if (entity == nullptr) return;
+	(void)sysAddr;
+	(void)nextIndex;
 
 	const auto lot = entity->GetLOT();
 
@@ -316,55 +360,20 @@ void GameMessages::SendPlatformResync(Entity* entity, const SystemAddress& sysAd
 	{
 		iDesiredWaypointIndex = 0;
 		iIndex = 0;
-		nextIndex = 0;
 		bStopAtDesiredWaypoint = true;
 		movementState = MovementPlatformState::Stationary;
 	}
 
-	// Alpha: PlatformResync (694, Ser 0x00b56820: bFinished, bReversed, bRotateAtIdle, idleAngularVelocity, idleTime,
-	// pathIndex, pathName, percentBetweenPoints) has no desired waypoint, so 1.10's "go from iIndex to
-	// iDesiredWaypointIndex" can't be sent as one. The platform's serialized state can, so put it there.
+	// Alpha: PlatformResync (694) has no desired waypoint, so 1.10's "go from iIndex to iDesiredWaypointIndex"
+	// is driven through replica serialization instead. Never fall through to a 1.10 PlatformResync payload.
 	if (auto* platform = entity->GetComponent<MovingPlatformComponent>()) {
-		platform->SetAlphaPathState(static_cast<uint32_t>(std::max(iIndex, 0)), iDesiredWaypointIndex, bStopAtDesiredWaypoint);
-		return;
+		if (movementState == MovementPlatformState::Stopped ||
+		    (movementState == MovementPlatformState::Stationary && iIndex == iDesiredWaypointIndex && bStopAtDesiredWaypoint)) {
+			platform->SetAlphaPathState(static_cast<uint32_t>(std::max(iIndex, 0)), iIndex, true);
+		} else {
+			platform->SetAlphaPathState(static_cast<uint32_t>(std::max(iIndex, 0)), iDesiredWaypointIndex, bStopAtDesiredWaypoint);
+		}
 	}
-
-	bitStream.Write(entity->GetObjectID());
-	bitStream.Write((uint16_t)GAME_MSG_PLATFORM_RESYNC);
-
-	bool bReverse = false;
-	int eCommand = 0;
-	int eUnexpectedCommand = 0;
-	float fIdleTimeElapsed = 0.0f;
-	float fMoveTimeElapsed = 0.0f;
-	float fPercentBetweenPoints = 0.0f;
-	NiPoint3 ptUnexpectedLocation = NiPoint3::ZERO;
-	NiQuaternion qUnexpectedRotation = NiQuaternion::IDENTITY;
-
-	bitStream.Write(bReverse);
-	bitStream.Write(bStopAtDesiredWaypoint);
-	bitStream.Write(eCommand);
-	bitStream.Write<int32_t>(static_cast<int32_t>(movementState));
-	bitStream.Write(eUnexpectedCommand);
-	bitStream.Write(fIdleTimeElapsed);
-	bitStream.Write(fMoveTimeElapsed);
-	bitStream.Write(fPercentBetweenPoints);
-	bitStream.Write(iDesiredWaypointIndex);
-	bitStream.Write(iIndex);
-	bitStream.Write(nextIndex);
-	bitStream.Write(ptUnexpectedLocation.x);
-	bitStream.Write(ptUnexpectedLocation.y);
-	bitStream.Write(ptUnexpectedLocation.z);
-
-	bitStream.Write(qUnexpectedRotation != NiQuaternion::IDENTITY);
-	if (qUnexpectedRotation != NiQuaternion::IDENTITY) {
-		bitStream.Write(qUnexpectedRotation.x);
-		bitStream.Write(qUnexpectedRotation.y);
-		bitStream.Write(qUnexpectedRotation.z);
-		bitStream.Write(qUnexpectedRotation.w);
-	}
-
-	SEND_PACKET_BROADCAST
 }
 
 void GameMessages::SendRestoreToPostLoadStats(Entity* entity, const SystemAddress& sysAddr) {
@@ -2060,12 +2069,58 @@ void GameMessages::SendDownloadPropertyData(const LWOOBJID objectId, const Prope
 
 	Game::logger->Log("SendDownloadPropertyData", "(%llu) sending property data (%d)\n", objectId, sysAddr == UNASSIGNED_SYSTEM_ADDRESS);
 	
-	if (sysAddr == UNASSIGNED_SYSTEM_ADDRESS) SEND_PACKET_BROADCAST;
-	SEND_PACKET;
+	if (sysAddr == UNASSIGNED_SYSTEM_ADDRESS) { SEND_PACKET_BROADCAST; }
+	else { SEND_PACKET; }
+}
+
+void GameMessages::SendPropertyModerationStatusUpdate(const LWOOBJID objectId, const uint32_t status, const std::string& reason, const SystemAddress& sysAddr)
+{
+	// Alpha PropertyModerationStatusUpdate (833, Serialize 0x00b803b0): wstring reason (+0x24), u32 status (+0x20).
+	CBITSTREAM;
+	CMSGHEADER;
+
+	bitStream.Write(objectId);
+	bitStream.Write(GAME_MSG::GAME_MSG_PROPERTY_MODERATION_STATUS_UPDATE);
+
+	const auto utf16 = GeneralUtils::ASCIIToUTF16(reason);
+	bitStream.Write<uint32_t>(static_cast<uint32_t>(utf16.size()));
+	for (uint32_t i = 0; i < utf16.size(); ++i) {
+		bitStream.Write<uint16_t>(static_cast<uint16_t>(utf16[i]));
+	}
+	bitStream.Write<uint32_t>(status);
+
+	if (sysAddr == UNASSIGNED_SYSTEM_ADDRESS) { SEND_PACKET_BROADCAST; }
+	else { SEND_PACKET; }
+}
+
+void GameMessages::SendPropertyModerationActionResponse(const LWOOBJID objectId, const LWOOBJID actorId, const LWOOBJID propertyId, const uint32_t result, const uint32_t actionType, const std::string& reason, const SystemAddress& sysAddr)
+{
+	// Alpha PropertyModerationActionResponse (832, Serialize 0x00b7ff60):
+	// wstring reason (+0x3c), u64 id1 (+0x30), u64 id2 (+0x28), u32 result (+0x20), u32 actionType (+0x38).
+	CBITSTREAM;
+	CMSGHEADER;
+
+	bitStream.Write(objectId);
+	bitStream.Write(GAME_MSG::GAME_MSG_PROPERTY_MODERATION_ACTION_RESPONSE);
+
+	const auto utf16 = GeneralUtils::ASCIIToUTF16(reason);
+	bitStream.Write<uint32_t>(static_cast<uint32_t>(utf16.size()));
+	for (uint32_t i = 0; i < utf16.size(); ++i) {
+		bitStream.Write<uint16_t>(static_cast<uint16_t>(utf16[i]));
+	}
+	bitStream.Write<LWOOBJID>(actorId);
+	bitStream.Write<LWOOBJID>(propertyId);
+	bitStream.Write<uint32_t>(result);
+	bitStream.Write<uint32_t>(actionType);
+
+	if (sysAddr == UNASSIGNED_SYSTEM_ADDRESS) { SEND_PACKET_BROADCAST; }
+	else { SEND_PACKET; }
 }
 
 void GameMessages::SendPropertyRentalResponse(const LWOOBJID objectId, const LWOCLONEID cloneId, const uint32_t code, const LWOOBJID propertyId, const int64_t rentDue, const SystemAddress& sysAddr)
 {
+	// Alpha PropertyRentalResponse (682, Serialize 0x00b52700 / Deserialize 0x00b525d0):
+	// u32 (+0x38 cloneid), u32 (+0x20 code), u64 (+0x28 propertyid), u64 (+0x30 rentdue).
 	CBITSTREAM;
 	CMSGHEADER;
 
@@ -2234,6 +2289,8 @@ void GameMessages::SendSetBuildModeConfirmed(LWOOBJID objectId, const SystemAddr
 
 void GameMessages::SendGetModelsOnProperty(LWOOBJID objectId, std::map<LWOOBJID, LWOOBJID> models, const SystemAddress& sysAddr)
 {
+	// Alpha GetModelsOnProperty (1173, Serialize 0x00bda9a0 / Deserialize 0x00bda8c0):
+	// u32 count, then count x u64 (vector<LWOOBJID>, 8 bytes per entry).
 	CBITSTREAM;
 	CMSGHEADER;
 
@@ -2245,7 +2302,6 @@ void GameMessages::SendGetModelsOnProperty(LWOOBJID objectId, std::map<LWOOBJID,
 	for (const auto& pair : models)
 	{
 		bitStream.Write(pair.first);
-		bitStream.Write(pair.second);
 	}
 
 	Game::logger->Log("SendGetModelsOnProperty", "Sending property models to (%llu) (%d)\n", objectId, sysAddr == UNASSIGNED_SYSTEM_ADDRESS);
@@ -2272,50 +2328,52 @@ void GameMessages::SendZonePropertyModelEquipped(LWOOBJID objectId, LWOOBJID pla
 void GameMessages::SendPlaceModelResponse(LWOOBJID objectId, const SystemAddress& sysAddr, NiPoint3 position,
 	LWOOBJID plaque, int32_t response, NiQuaternion rotation)
 {
+	// Alpha PlaceModelResponse (485, Serialize 0x00b10480 / Deserialize 0x00b101f0):
+	// unconditional 3 floats position (+0x24..+0x2c), u64 plaque (+0x40), u32 response (+0x20),
+	// 4 floats rotation (+0x30..+0x3c).
 	CBITSTREAM;
 	CMSGHEADER;
 
 	bitStream.Write(objectId);
 	bitStream.Write(GAME_MSG::GAME_MSG_PLACE_MODEL_RESPONSE);
 
-	bitStream.Write(position != NiPoint3::ZERO);
-	if (position != NiPoint3::ZERO)
-	{
-		bitStream.Write(position);
-	}
-
-	bitStream.Write(plaque != LWOOBJID_EMPTY);
-	if (plaque != LWOOBJID_EMPTY)
-	{
-		bitStream.Write(plaque);
-	}
-
-	bitStream.Write(response != 0);
-	if (response != 0)
-	{
-		bitStream.Write(response);
-	}
-
-	bitStream.Write(rotation != NiQuaternion::IDENTITY);
-	if (rotation != NiQuaternion::IDENTITY)
-	{
-		bitStream.Write(response);
-	}
+	bitStream.Write(position.x);
+	bitStream.Write(position.y);
+	bitStream.Write(position.z);
+	bitStream.Write(plaque);
+	bitStream.Write(response);
+	bitStream.Write(rotation.w);
+	bitStream.Write(rotation.x);
+	bitStream.Write(rotation.y);
+	bitStream.Write(rotation.z);
 	
 	if (sysAddr == UNASSIGNED_SYSTEM_ADDRESS) SEND_PACKET_BROADCAST;
 	SEND_PACKET;
+}
 
+void GameMessages::SendPlacePropertyModel(LWOOBJID playerId, LWOOBJID modelItemId, const SystemAddress& sysAddr)
+{
+	// Alpha PlacePropertyModel (1037 / 0x40d, Serialize 0x00bb5ee0): single u64 objectID (+0x20).
+	// Handled by LWOPropertyEditorComponent::onPlacePropertyModel once PropertyEditorBegin (658) is active.
+	CBITSTREAM;
+	CMSGHEADER;
+
+	bitStream.Write(playerId);
+	bitStream.Write(GAME_MSG::GAME_MSG_PLACE_PROPERTY_MODEL);
+	bitStream.Write<LWOOBJID>(modelItemId);
+
+	SEND_PACKET;
 }
 
 void GameMessages::SendUGCEquipPreCreateBasedOnEditMode(LWOOBJID objectId, const SystemAddress& sysAddr, int modelCount, LWOOBJID model)
 {
+	// Alpha HandleUGCEquipPreCreateBasedOnEditMode (1166, Serialize 0x00bd9620): single u64 (+0x20).
 	CBITSTREAM;
 	CMSGHEADER;
 
 	bitStream.Write(objectId);
 	bitStream.Write(GAME_MSG::GAME_MSG_HANDLE_UGC_EQUIP_PRE_CREATE_BASED_ON_EDIT_MODE);
 
-	bitStream.Write(modelCount);
 	bitStream.Write(model);
 	
 	if (sysAddr == UNASSIGNED_SYSTEM_ADDRESS) SEND_PACKET_BROADCAST;
@@ -2324,6 +2382,7 @@ void GameMessages::SendUGCEquipPreCreateBasedOnEditMode(LWOOBJID objectId, const
 
 void GameMessages::SendUGCEquipPostDeleteBasedOnEditMode(LWOOBJID objectId, const SystemAddress& sysAddr, LWOOBJID inventoryItem, int itemTotal)
 {
+	// Alpha HandleUGCEquipPostDeleteBasedOnEditMode (1165, Serialize 0x00bd9420): single u64 (+0x20).
 	CBITSTREAM;
 	CMSGHEADER;
 
@@ -2331,12 +2390,6 @@ void GameMessages::SendUGCEquipPostDeleteBasedOnEditMode(LWOOBJID objectId, cons
 	bitStream.Write(GAME_MSG::GAME_MSG_HANDLE_UGC_EQUIP_POST_DELETE_BASED_ON_EDIT_MODE);
 
 	bitStream.Write(inventoryItem);
-
-	bitStream.Write(itemTotal != 0);
-	if (itemTotal != 0)
-	{
-		bitStream.Write(itemTotal);
-	}
 
 	if (sysAddr == UNASSIGNED_SYSTEM_ADDRESS) SEND_PACKET_BROADCAST;
 	SEND_PACKET;
@@ -2396,6 +2449,91 @@ void GameMessages::HandleUpdatePropertyOrModelForFilterCheck(RakNet::BitStream* 
 
 	if (PropertyManagementComponent::Instance() == nullptr) return;
 	PropertyManagementComponent::Instance()->UpdatePropertyDetails(GeneralUtils::UTF16ToWTF8(name), GeneralUtils::UTF16ToWTF8(description));
+}
+
+void GameMessages::HandleUpdateProperty(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr)
+{
+	// Alpha UpdateProperty (789, Deserialize 0x00b73c30):
+	// wstring description (+0x48), wstring name (+0x20), u32 privacyOption (+0x70).
+	auto readWString = [inStream]() {
+		uint32_t len = 0;
+		std::u16string out;
+		if (!inStream->Read(len) || len > 1024) return out;
+		out.reserve(len);
+		for (uint32_t i = 0; i < len; ++i) {
+			uint16_t ch = 0;
+			if (!inStream->Read(ch)) break;
+			out.push_back(ch);
+		}
+		return out;
+	};
+
+	const auto description = GeneralUtils::UTF16ToWTF8(readWString());
+	const auto name = GeneralUtils::UTF16ToWTF8(readWString());
+	uint32_t privacy = 0;
+	inStream->Read(privacy);
+
+	Game::logger->Log("GameMessages", "UpdateProperty on %llu: name=\"%s\", desc=\"%s\", privacy=%u\n",
+		entity->GetObjectID(), name.c_str(), description.c_str(), privacy);
+
+	auto* propertyManager = PropertyManagementComponent::Instance();
+	if (propertyManager == nullptr) return;
+
+	propertyManager->SetPrivacyOption(static_cast<PropertyPrivacyOption>(privacy));
+	propertyManager->UpdatePropertyDetails(name, description);
+}
+
+void GameMessages::HandlePropertyModerationAction(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr)
+{
+	// Alpha PropertyModerationAction (831, Deserialize 0x00b7f700):
+	// u32 actionType (+0x28), u64 objectID (+0x20), wstring reason (+0x2c).
+	uint32_t actionType = 0;
+	LWOOBJID targetId = LWOOBJID_EMPTY;
+	uint32_t reasonLen = 0;
+	std::u16string reasonU16;
+
+	inStream->Read(actionType);
+	inStream->Read(targetId);
+	if (inStream->Read(reasonLen) && reasonLen <= 1024) {
+		reasonU16.reserve(reasonLen);
+		for (uint32_t i = 0; i < reasonLen; ++i) {
+			uint16_t ch = 0;
+			if (!inStream->Read(ch)) break;
+			reasonU16.push_back(ch);
+		}
+	}
+
+	const auto reason = GeneralUtils::UTF16ToWTF8(reasonU16);
+	Game::logger->Log("GameMessages", "PropertyModerationAction on %llu: action=%u, target=%llu, reason=\"%s\"\n",
+		entity->GetObjectID(), actionType, targetId, reason.c_str());
+
+	auto* propertyManager = PropertyManagementComponent::Instance();
+	if (propertyManager == nullptr) return;
+
+	auto* player = Player::GetPlayer(sysAddr);
+	const LWOOBJID actorId = player != nullptr ? player->GetObjectID() : LWOOBJID_EMPTY;
+
+	// Statuses: 0 = none, 1 = pending, 2 = approved, 3 = rejected.
+	// Auto-approve on request so local/private server players can immediately publish their property.
+	const uint32_t newStatus = (actionType == 3) ? 3u : 2u;
+	const std::string statusMsg = (newStatus == 2u) ? "Property approved!" : reason;
+
+	propertyManager->SetModerationStatus(newStatus, statusMsg);
+	SendPropertyModerationStatusUpdate(entity->GetObjectID(), newStatus, statusMsg, UNASSIGNED_SYSTEM_ADDRESS);
+	SendPropertyModerationActionResponse(entity->GetObjectID(), actorId, propertyManager->GetPropertyId(), 0, actionType, statusMsg, sysAddr);
+	propertyManager->OnQueryPropertyData(player != nullptr ? player : entity, UNASSIGNED_SYSTEM_ADDRESS, entity->GetObjectID());
+}
+
+void GameMessages::HandleGetPropertyEditValid(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr)
+{
+	// Alpha GetPropertyEditValid (1193, Deserialize 0x00bdfa10): bit flag (+0x28), u64 objectID (+0x20).
+	bool flag = false;
+	LWOOBJID objId = LWOOBJID_EMPTY;
+	inStream->Read(flag);
+	inStream->Read(objId);
+
+	Game::logger->Log("GameMessages", "GetPropertyEditValid on %llu: flag=%d, objId=%llu\n",
+		entity->GetObjectID(), flag, objId);
 }
 
 void GameMessages::HandleQueryPropertyData(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr)
@@ -2521,6 +2659,11 @@ void GameMessages::HandlePropertyEditorBegin(RakNet::BitStream* inStream, Entity
 
 void GameMessages::HandlePropertyEditorEnd(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr)
 {
+	auto* player = Player::GetPlayer(sysAddr);
+	if (player != nullptr && player->GetCharacter() != nullptr) {
+		player->GetCharacter()->SetBuildMode(false);
+	}
+
 	auto* propertyManagement = PropertyManagementComponent::Instance();
 	if (propertyManagement != nullptr) propertyManagement->OnFinishBuilding();
 
@@ -2560,17 +2703,20 @@ void GameMessages::HandlePlacePropertyModel(RakNet::BitStream* inStream, Entity*
 
 void GameMessages::HandleUpdatePropertyModel(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr)
 {
-	LWOOBJID model;
-	NiPoint3 position;
+	// Alpha CreateModelFromClient (724) and UpdateModelFromClient (725):
+	// u64 model (+0x20), 3 floats position (+0x28..+0x30), 4 floats rotation (+0x34..+0x40), all unconditional.
+	LWOOBJID model = LWOOBJID_EMPTY;
+	NiPoint3 position = NiPoint3::ZERO;
 	NiQuaternion rotation = NiQuaternion::IDENTITY;
 
 	inStream->Read(model);
-	inStream->Read(position);
-
-	if (inStream->ReadBit())
-	{
-		inStream->Read(rotation);
-	}
+	inStream->Read(position.x);
+	inStream->Read(position.y);
+	inStream->Read(position.z);
+	inStream->Read(rotation.w);
+	inStream->Read(rotation.x);
+	inStream->Read(rotation.y);
+	inStream->Read(rotation.z);
 
 	if (PropertyManagementComponent::Instance() == nullptr) return;
 	PropertyManagementComponent::Instance()->UpdateModelPosition(model, position, rotation);
@@ -2578,22 +2724,12 @@ void GameMessages::HandleUpdatePropertyModel(RakNet::BitStream* inStream, Entity
 
 void GameMessages::HandleDeletePropertyModel(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr)
 {
+	// Alpha DeleteModelFromClient (726, Deserialize 0x00b60960): single unconditional u64 model (+0x20).
 	LWOOBJID model = LWOOBJID_EMPTY;
-	int deleteReason = 0;
-
-	if (inStream->ReadBit())
-	{
-		inStream->Read(model);
-	}
-
-	if (inStream->ReadBit())
-	{
-		inStream->Read(deleteReason);
-
-	}
+	inStream->Read(model);
 
 	if (PropertyManagementComponent::Instance() == nullptr) return;
-	PropertyManagementComponent::Instance()->DeleteModel(model, deleteReason);
+	PropertyManagementComponent::Instance()->DeleteModel(model, 1);
 }
 
 void GameMessages::HandleBBBLoadItemRequest(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr) {
@@ -5071,9 +5207,11 @@ void GameMessages::HandleFireEventServerSide(RakNet::BitStream* inStream, Entity
 }
 
 void GameMessages::HandleRequestPlatformResync(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr) {
-	// Alpha: the client sends this after a long frame (LWOPlatformComponent::Run 0x00d08b10) and keeps simulating
-	// either way. Answering with the 1.10 defaults (waypoint 0 -> 1) would restart the platform, so don't.
-	(void)inStream; (void)entity; (void)sysAddr;
+	// Alpha: LWOPlatformComponent initializes +0x112 (first-resync-pending) to 1 and sends RequestPlatformResync (693)
+	// on PhysicsComponentReady (0x00d078c0 case 0x16e) and after long frames (0x00d08b10). LWOPlatformComponent::Run
+	// stays gated off in FUN_00d091d0 until PlatformResync (694) clears +0x112, so we must reply with the live state.
+	(void)inStream;
+	SendAlphaPlatformResync(entity, sysAddr);
 }
 
 void GameMessages::HandleRebuildCancel(RakNet::BitStream* inStream, Entity* entity) {
@@ -5488,6 +5626,23 @@ void GameMessages::HandleEquipItem(RakNet::BitStream* inStream, Entity* entity) 
 
 	Item* item = inv->FindItemById(objectID);
 	if (!item) return;
+
+	// Equipping a model from the Models bag while on your own claimed property enters Property Edit Mode
+	// (PropertyEditorBegin, 658) and tells LWOPropertyEditorComponent to start placing it (PlacePropertyModel, 1037).
+	auto* propertyManager = PropertyManagementComponent::Instance();
+	const bool isPropertyModel = item->GetInventory() != nullptr && item->GetInventory()->GetType() == eInventoryType::MODELS;
+	if (isPropertyModel && propertyManager != nullptr && propertyManager->GetOwnerId() == entity->GetObjectID()) {
+		if (entity->GetCharacter() != nullptr && !entity->GetCharacter()->GetBuildMode()) {
+			entity->GetCharacter()->SetBuildMode(true);
+			SendPropertyEditorBegin(entity->GetObjectID(), propertyManager->GetParent()->GetObjectID(), entity->GetSystemAddress());
+		}
+
+		item->Equip();
+		EntityManager::Instance()->SerializeEntity(entity);
+		SendPlacePropertyModel(entity->GetObjectID(), item->GetId(), entity->GetSystemAddress());
+		return;
+	}
+
 	/*if (item->GetLot() == 6416) { // if it's a rocket
 		std::vector<Entity*> rocketPads = EntityManager::Instance()->GetEntitiesByComponent(COMPONENT_TYPE_ROCKET_LAUNCH);
 		for (Entity* rocketPad : rocketPads) {
@@ -6458,11 +6613,17 @@ void GameMessages::HandleUseNonEquipmentItem(RakNet::BitStream* inStream, Entity
 	}
 
 	// Dropping a brick on the ground ends up here (NDUIScene::UseItemOn found no target object). Inside a showcase
-	// build area this opens brick-by-brick directly, as the client's own free-build launcher does.
+	// build area or on a claimed property owned by this player, open brick-by-brick directly.
 	if (item->GetInventory() != nullptr && item->GetInventory()->GetType() == eInventoryType::BRICKS) {
 		auto* exhibit = FindBuildAreaExhibit(entity->GetPosition());
 		if (exhibit != nullptr) {
 			Game::logger->Log("GameMessages", "%llu opens brick-by-brick in build area %s (exhibit %llu)\n", entity->GetObjectID(), exhibit->GetVarAsString(u"exhibit_instance_name").c_str(), exhibit->GetObjectID());
+			SendToggleBBB(entity->GetObjectID(), entity->GetSystemAddress(), 0, true);
+			return;
+		}
+		auto* propertyManager = PropertyManagementComponent::Instance();
+		if (propertyManager != nullptr && propertyManager->GetOwnerId() == entity->GetObjectID()) {
+			Game::logger->Log("GameMessages", "%llu opens brick-by-brick on claimed property %llu\n", entity->GetObjectID(), propertyManager->GetPropertyId());
 			SendToggleBBB(entity->GetObjectID(), entity->GetSystemAddress(), 0, true);
 			return;
 		}

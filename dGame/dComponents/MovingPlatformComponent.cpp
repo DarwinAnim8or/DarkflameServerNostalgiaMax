@@ -13,6 +13,9 @@
 #include "CppScripts.h"
 #include "SimplePhysicsComponent.h"
 
+#include <algorithm>
+#include <cmath>
+
 MoverSubComponent::MoverSubComponent(const NiPoint3& startPos) {
     mPosition = {};
 
@@ -60,13 +63,14 @@ MovingPlatformComponent::MovingPlatformComponent(Entity* parent, const std::stri
     m_PathName = GeneralUtils::ASCIIToUTF16(pathName);
     m_Path = dZoneManager::Instance()->GetZone()->GetPath(pathName);
     m_NoAutoStart = false;
+    m_LastSimTime = std::chrono::steady_clock::now();
 
     if (m_Path == nullptr) {
         Game::logger->Log("MovingPlatformComponent", "Path not found: %s\n", pathName.c_str());
     }
 
-    // Alpha: the client moves the platform along the path itself, starting from the waypoint the server serializes.
-    // Level objects give it as attached_path_start (e.g. the AG bus door, Battle_Bus_Door, starts at waypoint 1).
+    // Alpha: the client moves the platform along the path itself, starting from the waypoint the server serializes
+    // and unlocking LWOPlatformComponent::Run() once PlatformResync (694) arrives on PhysicsComponentReady.
     auto* mover = static_cast<MoverSubComponent*>(m_MoverSubComponent);
     mover->mDesiredWaypointIndex = -1;
     mover->mShouldStopAtDesiredWaypoint = false;
@@ -83,21 +87,206 @@ MovingPlatformComponent::~MovingPlatformComponent() {
     delete static_cast<MoverSubComponent*>(m_MoverSubComponent);
 }
 
+void MovingPlatformComponent::SetStoppedInitial() {
+    m_PathingStopped = true;
+    m_LastSimTime = std::chrono::steady_clock::now();
+    if (auto* mover = static_cast<MoverSubComponent*>(m_MoverSubComponent)) {
+        mover->mState = MovementPlatformState::Stopped;
+    }
+}
+
+uint32_t MovingPlatformComponent::NextWaypoint(uint32_t cur, bool reversed, bool& outNewReversed) const {
+    outNewReversed = reversed;
+    if (m_Path == nullptr || m_Path->pathWaypoints.size() < 2) return cur;
+
+    const uint32_t count = static_cast<uint32_t>(m_Path->pathWaypoints.size());
+    // Matches alpha FUN_00d0aa80 (next index) + FUN_00d0abc0 (bounce direction flip on arrival).
+    int32_t next = reversed ? static_cast<int32_t>(cur) - 1 : static_cast<int32_t>(cur) + 1;
+    if (next < 0) {
+        if (m_Path->pathBehavior == PathBehavior::Once) {
+            return cur;
+        }
+        if (m_Path->pathBehavior == PathBehavior::Bounce) {
+            next = 1;
+            outNewReversed = false;
+        } else {
+            next = static_cast<int32_t>(count) - 1;
+        }
+    } else if (static_cast<uint32_t>(next) >= count) {
+        if (m_Path->pathBehavior == PathBehavior::Once) {
+            return cur;
+        }
+        if (m_Path->pathBehavior == PathBehavior::Bounce) {
+            next = static_cast<int32_t>(count) - 2;
+            outNewReversed = true;
+        } else {
+            next = 0;
+        }
+    }
+    return static_cast<uint32_t>(next);
+}
+
+float MovingPlatformComponent::SegmentTravelTime(uint32_t from, uint32_t to) const {
+    if (m_Path == nullptr || from >= m_Path->pathWaypoints.size() || to >= m_Path->pathWaypoints.size()) return 0.0f;
+    const auto& a = m_Path->pathWaypoints[from];
+    const auto& b = m_Path->pathWaypoints[to];
+    const float d = Vector3::Distance(a.position, b.position);
+    if (d <= 1e-4f) return 0.0f;
+    const float vi = a.movingPlatform.speed > 1e-4f ? a.movingPlatform.speed : 1.0f;
+    const float vf = b.movingPlatform.speed > 1e-4f ? b.movingPlatform.speed : 1.0f;
+    // Constant acceleration a = (vf^2 - vi^2) / (2d) (FUN_006676e0) => T = (vf - vi) / a = 2d / (vi + vf).
+    return (2.0f * d) / (vi + vf);
+}
+
+float MovingPlatformComponent::ComputeCycleDuration() const {
+    if (m_Path == nullptr || m_Path->pathWaypoints.size() < 2 || m_Path->pathBehavior == PathBehavior::Once) return 0.0f;
+
+    const auto* mover = static_cast<const MoverSubComponent*>(m_MoverSubComponent);
+    if (mover == nullptr) return 0.0f;
+
+    const uint32_t startIdx = mover->mCurrentWaypointIndex;
+    const bool startRev = mover->mInReverse;
+    uint32_t cur = startIdx;
+    bool rev = startRev;
+    float total = 0.0f;
+    const size_t maxSteps = m_Path->pathWaypoints.size() * 2 + 2;
+    for (size_t step = 0; step < maxSteps; ++step) {
+        bool nextRev = rev;
+        const uint32_t next = NextWaypoint(cur, rev, nextRev);
+        if (next == cur) return 0.0f;
+        total += std::max(0.0f, m_Path->pathWaypoints[cur].movingPlatform.wait);
+        total += SegmentTravelTime(cur, next);
+        cur = next;
+        rev = nextRev;
+        if (cur == startIdx && rev == startRev) return total;
+    }
+    return 0.0f;
+}
+
+void MovingPlatformComponent::AdvanceSimulation() {
+    const auto now = std::chrono::steady_clock::now();
+    auto* mover = static_cast<MoverSubComponent*>(m_MoverSubComponent);
+    if (m_PathingStopped || m_Path == nullptr || m_Path->pathWaypoints.size() < 2 || mover == nullptr) {
+        m_LastSimTime = now;
+        return;
+    }
+
+    float dt = std::chrono::duration<float>(now - m_LastSimTime).count();
+    m_LastSimTime = now;
+    if (dt <= 0.0f) return;
+
+    // For unbounded free-moving Loop/Bounce paths, reduce large elapsed times modulo one full cycle.
+    if (mover->mDesiredWaypointIndex < 0 && m_Path->pathBehavior != PathBehavior::Once && dt > 60.0f) {
+        const float cycle = ComputeCycleDuration();
+        if (cycle > 1e-3f) {
+            dt = std::fmod(dt, cycle);
+        }
+    }
+
+    constexpr int kMaxSteps = 512;
+    for (int step = 0; step < kMaxSteps && dt > 1e-6f; ++step) {
+        const uint32_t cur = mover->mCurrentWaypointIndex;
+        if (cur >= m_Path->pathWaypoints.size()) {
+            mover->mCurrentWaypointIndex = 0;
+            mover->mPercentBetweenPoints = 0.0f;
+            mover->mIdleTimeElapsed = 0.0f;
+            break;
+        }
+
+        // Desired waypoint / end-of-path check (matches FUN_00d0ae10).
+        if (mover->mDesiredWaypointIndex >= 0 && cur == static_cast<uint32_t>(mover->mDesiredWaypointIndex) &&
+            mover->mPercentBetweenPoints <= 1e-5f) {
+            const bool stop = mover->mShouldStopAtDesiredWaypoint;
+            mover->mDesiredWaypointIndex = -1;
+            mover->mShouldStopAtDesiredWaypoint = false;
+            if (stop) {
+                m_PathingStopped = true;
+                mover->mState = MovementPlatformState::Stopped;
+                mover->mIdleTimeElapsed = 0.0f;
+                break;
+            }
+        }
+
+        bool nextRev = mover->mInReverse;
+        const uint32_t next = NextWaypoint(cur, mover->mInReverse, nextRev);
+        if (next == cur) {
+            m_PathingStopped = true;
+            mover->mState = MovementPlatformState::Stopped;
+            mover->mPercentBetweenPoints = 0.0f;
+            mover->mIdleTimeElapsed = 0.0f;
+            break;
+        }
+        mover->mNextWaypointIndex = next;
+
+        const auto& wpA = m_Path->pathWaypoints[cur];
+        const auto& wpB = m_Path->pathWaypoints[next];
+
+        // 1. Waypoint wait phase at percent == 0 (matches FUN_00d08de0 / FUN_00d09690).
+        if (mover->mPercentBetweenPoints <= 1e-5f) {
+            const float wait = std::max(0.0f, wpA.movingPlatform.wait);
+            if (wait > 0.0f && mover->mIdleTimeElapsed < wait) {
+                const float remWait = wait - mover->mIdleTimeElapsed;
+                if (dt < remWait) {
+                    mover->mIdleTimeElapsed += dt;
+                    dt = 0.0f;
+                    break;
+                }
+                dt -= remWait;
+                mover->mIdleTimeElapsed = wait;
+                if (dt <= 1e-6f) break;
+            }
+        }
+
+        // 2. Travel phase along segment cur -> next (matches FUN_00d0be10 / FUN_006676e0 / FUN_00667720).
+        const float d = Vector3::Distance(wpA.position, wpB.position);
+        const float vi = wpA.movingPlatform.speed > 1e-4f ? wpA.movingPlatform.speed : 1.0f;
+        const float vf = wpB.movingPlatform.speed > 1e-4f ? wpB.movingPlatform.speed : 1.0f;
+        const float dRem = d * (1.0f - mover->mPercentBetweenPoints);
+        const float v0 = vi + (vf - vi) * mover->mPercentBetweenPoints;
+        const float tRem = (dRem > 1e-4f) ? (2.0f * dRem) / (v0 + vf) : 0.0f;
+
+        if (dt < tRem && d > 1e-4f) {
+            const float acc = (dRem > 1e-4f) ? (vf * vf - v0 * v0) / (2.0f * dRem) : 0.0f;
+            const float s = v0 * dt + 0.5f * acc * dt * dt;
+            mover->mPercentBetweenPoints = std::clamp(mover->mPercentBetweenPoints + s / d, 0.0f, 1.0f);
+            mover->mIdleTimeElapsed = 0.0f;
+            dt = 0.0f;
+            break;
+        }
+
+        // Arrived at `next`.
+        dt -= tRem;
+        mover->mCurrentWaypointIndex = next;
+        mover->mInReverse = nextRev;
+        mover->mPercentBetweenPoints = 0.0f;
+        mover->mIdleTimeElapsed = 0.0f;
+
+        // Check desired waypoint on arrival (FUN_00d0ae10).
+        if (mover->mDesiredWaypointIndex >= 0 && next == static_cast<uint32_t>(mover->mDesiredWaypointIndex)) {
+            const bool stop = mover->mShouldStopAtDesiredWaypoint;
+            mover->mDesiredWaypointIndex = -1;
+            mover->mShouldStopAtDesiredWaypoint = false;
+            if (stop) {
+                m_PathingStopped = true;
+                mover->mState = MovementPlatformState::Stopped;
+                break;
+            }
+        }
+    }
+}
+
 void MovingPlatformComponent::Serialize(RakNet::BitStream* outBitStream, bool bIsInitialUpdate, unsigned int& flags) {
     // Alpha LWOPlatformComponent::Unserialize (0x00d080f0):
-    //   bit hasPathName -> u8 length, wchar[length]            (+0x9c; the ONLY way the client gets the path:
-    //                                                           LoadConfigData 0x00d07640 never reads attached_path,
-    //                                                           and SetupPath 0x00d09590 needs this name)
-    //   bit hasState    -> u32 waypoint (+0xc4), bit reversed (+0xce), bit stopped (+0xcc, Run/SetupPath do
-    //                      nothing while set), f32 percentBetweenPoints (+0xc8), f32 idleTime (+0xd0), bit (+0xd6),
-    //                      bit hasDesired -> u32 desiredWaypoint (+0xd8), bit stopAtDesired (+0xdc)
-    //                        (checked every Run by 0x00d0ae10: arriving there fires ArrivedAtDesiredWaypoint and,
-    //                         if stopAtDesired, sets stopped),
+    //   bit hasPathName -> u8 length, wchar[length]            (+0x9c; only needed on construction: sending it on
+    //                                                           updates clears +0x98 and re-runs SetupPath before
+    //                                                           the new state is read)
+    //   bit hasState    -> u32 waypoint (+0xc4), bit reversed (+0xce), bit stopped (+0xcc),
+    //                      f32 percentBetweenPoints (+0xc8), f32 idleTime (+0xd0), bit (+0xd6),
+    //                      bit hasDesired -> u32 desiredWaypoint (+0xd8), bit stopAtDesired (+0xdc),
     //                      bit hasIdleRotation -> quaternion
-    // The client then moves the platform along the path on its own (PredictValues 0x00d0bd20, waypoint speed and
-    // wait from the path). Not sending the path name (the old m_Serialize == false default) left every platform,
-    // like the AG bus door, frozen.
-    const auto hasPath = m_Path != nullptr && !m_PathName.empty();
+    AdvanceSimulation();
+
+    const auto hasPath = bIsInitialUpdate && HasPath();
     outBitStream->Write(hasPath);
     if (hasPath) {
         const auto length = static_cast<uint8_t>(std::min<size_t>(m_PathName.size(), 255));
@@ -108,14 +297,16 @@ void MovingPlatformComponent::Serialize(RakNet::BitStream* outBitStream, bool bI
     }
 
     auto* mover = static_cast<MoverSubComponent*>(m_MoverSubComponent);
-    const auto hasState = hasPath && mover != nullptr;
+    const auto hasState = HasPath() && mover != nullptr;
     outBitStream->Write(hasState);
     if (hasState) {
         outBitStream->Write<uint32_t>(mover->mCurrentWaypointIndex);
         outBitStream->Write(mover->mInReverse);
-        outBitStream->Write(m_PathingStopped);                       // stopped
+        outBitStream->Write(m_PathingStopped);                       // stopped (+0xcc)
         outBitStream->Write<float_t>(mover->mPercentBetweenPoints);
-        outBitStream->Write<float_t>(mover->mIdleTimeElapsed);
+        // On construction, send 0 for idleTime so FUN_00d088d0 leaves +0x70 at 0 before PlatformResync (694)
+        // delivers the live idleTime on PhysicsComponentReady (PlatformResync does not reset +0x70).
+        outBitStream->Write<float_t>(bIsInitialUpdate ? 0.0f : mover->mIdleTimeElapsed);
         outBitStream->Write0();                                      // +0xd6
         const bool hasDesired = mover->mDesiredWaypointIndex >= 0;
         outBitStream->Write(hasDesired);
@@ -150,9 +341,43 @@ void MovingPlatformComponent::SetMovementState(MovementPlatformState value)
 
 void MovingPlatformComponent::GotoWaypoint(uint32_t index, bool stopAtWaypoint) 
 {
+    AdvanceSimulation();
     auto* subComponent = static_cast<MoverSubComponent*>(m_MoverSubComponent);
+    if (m_Path != nullptr && index >= m_Path->pathWaypoints.size()) return;
 
-    // Alpha: the client drives the platform; tell it where to go (serialized desired waypoint, see Serialize).
+    if (subComponent->mCurrentWaypointIndex == index && subComponent->mPercentBetweenPoints <= 1e-4f) {
+        if (stopAtWaypoint) {
+            subComponent->mPercentBetweenPoints = 0.0f;
+            subComponent->mIdleTimeElapsed = 0.0f;
+            StopPathing();
+            return;
+        }
+        subComponent->mDesiredWaypointIndex = -1;
+        subComponent->mShouldStopAtDesiredWaypoint = false;
+        StartPathing();
+        return;
+    }
+
+    if (subComponent->mPercentBetweenPoints > 1e-4f && m_Path != nullptr && m_Path->pathWaypoints.size() >= 2) {
+        bool nextRev = subComponent->mInReverse;
+        const uint32_t next = NextWaypoint(subComponent->mCurrentWaypointIndex, subComponent->mInReverse, nextRev);
+        const bool targetBehind = (index == subComponent->mCurrentWaypointIndex) ||
+                                  (!subComponent->mInReverse && index < subComponent->mCurrentWaypointIndex) ||
+                                  (subComponent->mInReverse && index > subComponent->mCurrentWaypointIndex);
+        if (targetBehind && next != subComponent->mCurrentWaypointIndex) {
+            // Mid-segment reversal: flip onto the opposite leg at the same world position so the client doesn't snap.
+            subComponent->mCurrentWaypointIndex = next;
+            subComponent->mNextWaypointIndex = next;
+            subComponent->mPercentBetweenPoints = std::clamp(1.0f - subComponent->mPercentBetweenPoints, 0.0f, 1.0f);
+            subComponent->mInReverse = !subComponent->mInReverse;
+            subComponent->mIdleTimeElapsed = 0.0f;
+        }
+    } else {
+        subComponent->mInReverse = index < subComponent->mCurrentWaypointIndex;
+        subComponent->mPercentBetweenPoints = 0.0f;
+        subComponent->mIdleTimeElapsed = 0.0f;
+    }
+
     subComponent->mDesiredWaypointIndex = static_cast<int32_t>(index);
     subComponent->mShouldStopAtDesiredWaypoint = stopAtWaypoint;
 
@@ -169,6 +394,12 @@ void MovingPlatformComponent::SetAlphaPathState(uint32_t index, int32_t desiredI
     subComponent->mNextWaypointIndex = index;
     subComponent->mPercentBetweenPoints = 0.0f;
     subComponent->mIdleTimeElapsed = 0.0f;
+
+    if (desiredIndex >= 0 && static_cast<uint32_t>(desiredIndex) == index && stopAtDesired) {
+        StopPathing();
+        return;
+    }
+
     subComponent->mDesiredWaypointIndex = desiredIndex;
     subComponent->mShouldStopAtDesiredWaypoint = stopAtDesired;
     // Head the right way along the path towards the desired waypoint.
@@ -187,6 +418,7 @@ void MovingPlatformComponent::SetCurrentWaypoint(uint32_t index)
     subComponent->mNextWaypointIndex = index;
     subComponent->mPercentBetweenPoints = 0.0f;
     subComponent->mIdleTimeElapsed = 0.0f;
+    m_LastSimTime = std::chrono::steady_clock::now();
 
     EntityManager::Instance()->SerializeEntity(m_Parent);
 }
@@ -195,18 +427,15 @@ float MovingPlatformComponent::GetTravelTime(uint32_t from, uint32_t to) const
 {
     if (m_Path == nullptr || from >= m_Path->pathWaypoints.size() || to >= m_Path->pathWaypoints.size()) return 0.0f;
 
-    const auto& a = m_Path->pathWaypoints[from];
-    const auto& b = m_Path->pathWaypoints[to];
-    const float speed = a.movingPlatform.speed > 0.0f ? a.movingPlatform.speed : 1.0f;
-
-    return Vector3::Distance(a.position, b.position) / speed + a.movingPlatform.wait;
+    return SegmentTravelTime(from, to) + std::max(0.0f, m_Path->pathWaypoints[from].movingPlatform.wait);
 }
 
 void MovingPlatformComponent::StartPathing() 
 {
-    // Alpha: no server-side simulation. The client advances the platform from the serialized state on its own
-    // (LWOPlatformComponent::Run 0x00d08b10); a server that re-sent its own estimate would make it snap.
+    // Alpha: client advances smoothly once unlocked by PlatformResync (694); server tracks elapsed time via
+    // AdvanceSimulation() for late joiners and resync replies.
     m_PathingStopped = false;
+    m_LastSimTime = std::chrono::steady_clock::now();
 
     auto* subComponent = static_cast<MoverSubComponent*>(m_MoverSubComponent);
     subComponent->mState = MovementPlatformState::Moving;
@@ -344,18 +573,18 @@ void MovingPlatformComponent::ContinuePathing()
 void MovingPlatformComponent::StopPathing()
 {
     //m_Parent->CancelCallbackTimers();
+    AdvanceSimulation();
 
     auto* subComponent = static_cast<MoverSubComponent*>(m_MoverSubComponent);
 
     m_PathingStopped = true;
+    m_LastSimTime = std::chrono::steady_clock::now();
 
     subComponent->mState = MovementPlatformState::Stopped;
     subComponent->mDesiredWaypointIndex = -1;
     subComponent->mShouldStopAtDesiredWaypoint = false;
 
     EntityManager::Instance()->SerializeEntity(m_Parent);
-
-    //GameMessages::SendPlatformResync(m_Parent, UNASSIGNED_SYSTEM_ADDRESS);
 }
 
 void MovingPlatformComponent::SetSerialized(bool value) 

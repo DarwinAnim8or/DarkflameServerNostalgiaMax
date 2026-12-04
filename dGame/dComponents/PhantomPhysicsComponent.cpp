@@ -217,6 +217,14 @@ PhantomPhysicsComponent::PhantomPhysicsComponent(Entity* parent) : Component(par
 			m_dpEntity->SetPosition(m_Position);
 			dpWorld::Instance().AddEntity(m_dpEntity);
 		}
+		else if (info->physics_asset == "env\\env_nim_ag_monument_equipment_activator.hkx")
+		{
+			m_dpEntity = new dpEntity(m_Parent->GetObjectID(), 4.0f, 3.0f, 4.0f);
+			m_dpEntity->SetScale(m_Scale);
+			m_dpEntity->SetRotation(m_Rotation);
+			m_dpEntity->SetPosition(m_Position);
+			dpWorld::Instance().AddEntity(m_dpEntity);
+		}
 		else {
 			//Game::logger->Log("PhantomPhysicsComponent", "This one is supposed to have %s\n", info->physicsAsset.c_str());
 
@@ -356,7 +364,7 @@ void PhantomPhysicsComponent::ResetFlags() {
 }
 
 void PhantomPhysicsComponent::Update(float deltaTime) {
-	if (!m_dpEntity) return;
+	if (!m_dpEntity || !m_PhysicsActive) return;
 
 	//Process enter events
 	for (auto en : m_dpEntity->GetNewObjects()) {

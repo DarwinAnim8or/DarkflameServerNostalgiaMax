@@ -61,6 +61,10 @@ public:
 
 	LUTriggers::Trigger* GetTrigger() const { return m_Trigger; }
 
+	bool GetTriggerEnabled() const { return m_TriggerEnabled; }
+
+	void SetTriggerEnabled(bool enabled) { m_TriggerEnabled = enabled; }
+
 	std::vector<std::string>& GetGroups() { return m_Groups; };
 
 	Spawner* GetSpawner() const { return m_Spawner; }
@@ -292,6 +296,7 @@ protected:
     uint32_t m_SpawnerNodeID;
     
 	LUTriggers::Trigger* m_Trigger;
+	bool m_TriggerEnabled = true;
 
 	Character* m_Character;
 	

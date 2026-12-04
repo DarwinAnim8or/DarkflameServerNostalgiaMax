@@ -12,12 +12,11 @@ void AgBusDoor::OnStartup(Entity* self) {
 	self->SetProximityRadius(75, "busDoor");
 	self->SetProximityRadius(85, "busDoorOuter");
 
-	// Alpha: the client moves platforms on its own as soon as it has their path, so park the door at the
-	// closed waypoint (Battle_Bus_Door waypoint 0; the level's attached_path_start is 1, the open pose)
-	// until a player comes close.
+	// Alpha: the client moves platforms on its own once unlocked by PlatformResync (694), so park the door at the
+	// closed (lowered) waypoint: Battle_Bus_Door waypoint 1 (y=376.38, matching attached_path_start=1); waypoint 0
+	// (y=386.87) is the open (raised) pose.
 	if (auto* platform = self->GetComponent<MovingPlatformComponent>()) {
-		platform->SetAlphaPathState(0, -1, false);
-		platform->StopPathing();
+		platform->SetAlphaPathState(1, 1, true);
 	}
 	self->SetVar<bool>(u"busDoorOpen", false);
 }
@@ -69,18 +68,12 @@ void AgBusDoor::MoveDoor(Entity* self, bool bOpen) {
 
 	Game::logger->Log("AgBusDoor", "%s bus door %llu\n", bOpen ? "Opening" : "Closing", self->GetObjectID());
 
-	// Battle_Bus_Door has two waypoints: 0 is the closed (raised) pose, 1 the open (lowered) pose. The alpha
-	// client walks the path from the serialized current waypoint to the desired one, so pass the waypoint the
-	// door actually rests at as the current one -- the opposite end would snap (teleport) the door there first.
-	const int restWaypoint = bOpen ? 0 : 1;
-	const int targetWaypoint = bOpen ? 1 : 0;
-	GameMessages::SendPlatformResync(self, UNASSIGNED_SYSTEM_ADDRESS, true, restWaypoint, targetWaypoint);
-
-	// Once the client has walked there, remember it as the current waypoint so later serializations (e.g. a
-	// player entering scope) don't snap the door back to the stale one.
+	// Battle_Bus_Door has two waypoints: 0 is the open (raised, y=386.87) pose, 1 is the closed (lowered, y=376.38) pose.
+	// GotoWaypoint advances the server's kinematic state first, so normal moves start from the resting waypoint
+	// and mid-move reversals smoothly invert direction without snapping.
+	const uint32_t targetWaypoint = bOpen ? 0u : 1u;
 	if (auto* platform = self->GetComponent<MovingPlatformComponent>()) {
-		self->CancelTimer("doorArrived");
-		self->AddTimer("doorArrived", platform->GetTravelTime(restWaypoint, targetWaypoint) + 0.5f);
+		platform->GotoWaypoint(targetWaypoint, true);
 	}
 
 	if (!bOpen) {
@@ -94,9 +87,5 @@ void AgBusDoor::MoveDoor(Entity* self, bool bOpen) {
 void AgBusDoor::OnTimerDone(Entity* self, std::string timerName) {
 	if (timerName == "dustTimer") {
 		GameMessages::SendPlayFXEffect(self->GetObjectID(), 642, u"create", "busDust", LWOOBJID_EMPTY, 1.0f, 1.0f, true);
-	}
-	else if (timerName == "doorArrived") {
-		if (auto* platform = self->GetComponent<MovingPlatformComponent>())
-			platform->SetCurrentWaypoint(self->GetVar<bool>(u"busDoorOpen") ? 1 : 0);
 	}
 }

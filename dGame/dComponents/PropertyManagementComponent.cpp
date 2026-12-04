@@ -1,5 +1,6 @@
 ﻿#include "PropertyManagementComponent.h"
 
+#include <ctime>
 #include <sstream>
 
 #include "EntityManager.h"
@@ -71,7 +72,9 @@ PropertyManagementComponent::PropertyManagementComponent(Entity* parent) : Compo
 		this->propertyName = propertyEntry->getString(5).c_str();
 		this->propertyDescription = propertyEntry->getString(6).c_str();
 		this->privacyOption = static_cast<PropertyPrivacyOption>(propertyEntry->getUInt(9));
-		this->claimedTime = propertyEntry->getUInt64(13);
+		this->moderationStatus = propertyEntry->getBoolean("mod_approved") ? 2 : 0;
+		this->claimedTime = propertyEntry->getUInt64("time_claimed");
+		this->moderationReason = propertyEntry->getString("rejection_reason").asStdString();
 
 		Load();
 	}
@@ -96,7 +99,7 @@ void PropertyManagementComponent::SetOwner(Entity* value)
 
 std::vector<NiPoint3> PropertyManagementComponent::GetPaths() const
 {
-	const auto zoneId = dZoneManager::Instance()->GetZone()->GetWorldID();
+	const auto zoneId = dZoneManager::Instance()->GetZone()->GetZoneID().GetMapID();
 	
 	std::stringstream query {};
 
@@ -201,6 +204,11 @@ void PropertyManagementComponent::Claim(const LWOOBJID playerId)
 	auto* user = entity->GetParentUser();
 
 	propertyId = ObjectIDManager::GenerateRandomObjectID();
+	propertyName = zone->GetZoneName();
+	propertyDescription = "";
+	claimedTime = static_cast<uint64_t>(std::time(nullptr));
+	moderationStatus = 0;
+	moderationReason = "";
 	
 	auto* insertion = Database::CreatePreppedStmt(
 		"INSERT INTO properties"
@@ -295,11 +303,25 @@ void PropertyManagementComponent::UpdateModelPosition(const LWOOBJID id, const N
 		return;
 	}
 
+	// If id refers to an already-placed model entity (UpdateModelFromClient), move/rotate it in place.
+	if (models.find(id) != models.end())
+	{
+		auto* existingModel = EntityManager::Instance()->GetEntity(id);
+		if (existingModel != nullptr)
+		{
+			existingModel->SetPosition(position);
+			existingModel->SetRotation(rotation);
+			EntityManager::Instance()->SerializeEntity(existingModel);
+			GameMessages::SendPlaceModelResponse(entity->GetObjectID(), entity->GetSystemAddress(), position, m_Parent->GetObjectID(), 14, rotation);
+			return;
+		}
+	}
+
 	auto* item = inventoryComponent->FindItemById(id);
 
 	if (item == nullptr)
 	{
-		Game::logger->Log("PropertyManagementComponent", "Failed to find item with id %d\n", id);
+		Game::logger->Log("PropertyManagementComponent", "Failed to find item with id %llu\n", id);
 
 		return;
 	}
@@ -308,18 +330,13 @@ void PropertyManagementComponent::UpdateModelPosition(const LWOOBJID id, const N
 
 	const auto modelLOT = item->GetLot();
 
-	if (rotation != NiQuaternion::IDENTITY)
-	{
-		rotation = { rotation.w, rotation.z, rotation.y, rotation.x };
-	}
-
 	if (item->GetLot() == 6662) {
 		LWOOBJID spawnerID = item->GetSubKey();
 
 		EntityInfo info;
 		info.lot = 14;
-		info.pos = {};
-		info.rot = {};
+		info.pos = position;
+		info.rot = rotation;
 		info.spawner = nullptr;
 		info.spawnerID = spawnerID;
 		info.spawnerNodeID = 0;
@@ -327,6 +344,9 @@ void PropertyManagementComponent::UpdateModelPosition(const LWOOBJID id, const N
 		for (auto* setting : item->GetConfig()) {
 			info.settings.push_back(setting->Copy());
 		}
+		info.settings.push_back(new LDFData<LWOOBJID>(u"u_subkey", spawnerID));
+		info.settings.push_back(new LDFData<LWOOBJID>(u"u_owner", owner));
+		info.settings.push_back(new LDFData<LWOOBJID>(u"blueprintid", spawnerID));
 
 		Entity* newEntity = EntityManager::Instance()->CreateEntity(info);
 		if (newEntity != nullptr) {
@@ -336,10 +356,20 @@ void PropertyManagementComponent::UpdateModelPosition(const LWOOBJID id, const N
 			//Trying to do this after the entity is constructed. Shouldn't really change anything but
 			//There was an issue with builds not appearing since it was placed above ConstructEntity.
 			PropertyManagementComponent::Instance()->AddModel(newEntity->GetObjectID(), spawnerID);
+
+			GameMessages::SendPlaceModelResponse(entity->GetObjectID(), entity->GetSystemAddress(), position, m_Parent->GetObjectID(), 14, originalRotation);
+			GameMessages::SendUGCEquipPreCreateBasedOnEditMode(entity->GetObjectID(), entity->GetSystemAddress(), 0, newEntity->GetObjectID());
+			GameMessages::SendGetModelsOnProperty(entity->GetObjectID(), GetModels(), UNASSIGNED_SYSTEM_ADDRESS);
+			if (auto* zco = EntityManager::Instance()->GetZoneControlEntity()) {
+				zco->OnZonePropertyModelPlaced(entity);
+			}
 		}
 
 		item->SetCount(item->GetCount() - 1);
 		//item->UnEquip();
+
+		auto missionComponent = entity->GetComponent<MissionComponent>();
+		if (missionComponent != nullptr) missionComponent->Progress(MissionTaskType::MISSION_TASK_TYPE_PLACE_MODEL, 0);
 
 		return;
 	}
@@ -570,6 +600,21 @@ void PropertyManagementComponent::UpdateApprovedStatus(const bool value)
 	delete update;
 }
 
+void PropertyManagementComponent::SetModerationStatus(const uint32_t status, const std::string& reason)
+{
+	if (owner == LWOOBJID_EMPTY) return;
+
+	moderationStatus = status;
+	moderationReason = reason;
+
+	auto* update = Database::CreatePreppedStmt("UPDATE properties SET mod_approved = ?, rejection_reason = ? WHERE id = ?;");
+	update->setBoolean(1, status == 2);
+	update->setString(2, reason.c_str());
+	update->setInt64(3, propertyId);
+	update->executeUpdate();
+	delete update;
+}
+
 void PropertyManagementComponent::Load()
 {
 	if (propertyId == LWOOBJID_EMPTY)
@@ -631,12 +676,16 @@ void PropertyManagementComponent::Load()
 			blueprintID = GeneralUtils::SetBit(blueprintID, OBJECT_BIT_PERSISTENT);
 
 			LDFBaseData* ldfBlueprintID = new LDFData<LWOOBJID>(u"blueprintid", blueprintID);
+			LDFBaseData* ldfSubkey = new LDFData<LWOOBJID>(u"u_subkey", blueprintID);
+			LDFBaseData* ldfOwner = new LDFData<LWOOBJID>(u"u_owner", owner);
 			LDFBaseData* componentWhitelist = new LDFData<int>(u"componentWhitelist", 1);
 			LDFBaseData* modelType = new LDFData<int>(u"modelType", 2);
 			LDFBaseData* propertyObjectID = new LDFData<bool>(u"propertyObjectID", true);
 			LDFBaseData* userModelID = new LDFData<LWOOBJID>(u"userModelID", id);
 
 			settings.push_back(ldfBlueprintID);
+			settings.push_back(ldfSubkey);
+			settings.push_back(ldfOwner);
 			settings.push_back(componentWhitelist);
 			settings.push_back(modelType);
 			settings.push_back(propertyObjectID);
@@ -804,18 +853,21 @@ void PropertyManagementComponent::OnQueryPropertyData(Entity* originator, const 
 	char privacy = 0;
 	
 	if (isClaimed) {
-		const auto cloneId = worldId.GetCloneID();
+		auto* ownerEntity = GetOwner();
+		if (ownerEntity != nullptr && ownerEntity->GetCharacter() != nullptr) {
+			ownerName = ownerEntity->GetCharacter()->GetName();
+		} else {
+			auto* nameLookup = Database::CreatePreppedStmt("SELECT name FROM charinfo WHERE id = ?;");
+			nameLookup->setUInt64(1, static_cast<uint32_t>(ownerId));
 
-		auto* nameLookup = Database::CreatePreppedStmt("SELECT name FROM charinfo WHERE prop_clone_id = ?;");
-		nameLookup->setUInt64(1, cloneId);
+			auto* nameResult = nameLookup->executeQuery();
+			if (nameResult->next()) {
+				ownerName = nameResult->getString(1).c_str();
+			}
 
-		auto* nameResult = nameLookup->executeQuery();
-		if (nameResult->next()) {
-			ownerName = nameResult->getString(1).c_str();
+			delete nameResult;
+			delete nameLookup;
 		}
-
-		delete nameResult;
-		delete nameLookup;
 
 		name = propertyName;
 		description = propertyDescription;
@@ -823,12 +875,18 @@ void PropertyManagementComponent::OnQueryPropertyData(Entity* originator, const 
 		privacy = static_cast<char>(this->privacyOption);
 	}
 
+	message.PropertyId = isClaimed ? propertyId : LWOOBJID_EMPTY;
+	message.CloneId = worldId.GetCloneID() != 0 ? worldId.GetCloneID() : 1;
 	message.OwnerId = ownerId;
 	message.OwnerName = ownerName;
-	message.Name = name;
-	message.Description = description;
+	if (isClaimed) {
+		if (!name.empty()) message.Name = name;
+		message.Description = description;
+	}
 	message.ClaimedTime = claimed;
 	message.PrivacyOption = privacy;
+	message.ModerationStatus = moderationStatus;
+	message.ModerationText = moderationReason;
 	
 	message.Paths = GetPaths();
 

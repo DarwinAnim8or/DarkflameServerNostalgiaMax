@@ -69,10 +69,15 @@ void SwitchComponent::EntityEnter(Entity* entity) {
 		}
 		else
 		{
+			GameMessages::SendPlayAnimation(m_Parent, u"down", 0, 1);
 			EntityManager::Instance()->SerializeEntity(m_Parent);
 		}
 		
 	}
+}
+
+void SwitchComponent::OnUse(Entity* originator) {
+	EntityEnter(originator);
 }
 
 void SwitchComponent::EntityLeave(Entity* entity) {
@@ -106,6 +111,7 @@ void SwitchComponent::Update(float deltaTime) {
 			}
 			else
 			{
+				GameMessages::SendPlayAnimation(m_Parent, u"up", 0, 1);
 				EntityManager::Instance()->SerializeEntity(m_Parent);
 			}
 		}

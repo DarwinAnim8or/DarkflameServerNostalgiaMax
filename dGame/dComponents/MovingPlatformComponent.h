@@ -8,6 +8,7 @@
 
 #include "RakNetTypes.h"
 #include "NiPoint3.h"
+#include <chrono>
 #include <string>
 
 #include "dCommonVars.h"
@@ -172,12 +173,29 @@ public:
     void SetCurrentWaypoint(uint32_t index);
 
     /**
-     * Alpha: estimated time the client needs to walk from waypoint `from` to waypoint `to` (distance / speed + wait)
+     * Alpha: estimated time the client needs to walk from waypoint `from` to waypoint `to`
+     * using the client's constant-acceleration kinematics (2d / (v_i + v_f) + wait)
      * @param from the waypoint the platform starts at
      * @param to the waypoint the platform walks to
      * @return the estimated travel time in seconds
      */
     float GetTravelTime(uint32_t from, uint32_t to) const;
+
+    /**
+     * Alpha: advances the server's tracked waypoint/percent/idle state to the current time using
+     * the same constant-acceleration kinematics as LWOPlatformComponent::PredictValues (0x00d0be10).
+     */
+    void AdvanceSimulation();
+
+    /**
+     * Alpha: marks the platform stopped during entity construction (e.g. unbuilt quickbuilds)
+     * without broadcasting a serialization packet yet.
+     */
+    void SetStoppedInitial();
+
+    bool HasPath() const { return m_Path != nullptr && !m_PathName.empty(); }
+    bool IsPathingStopped() const { return m_PathingStopped; }
+    const std::u16string& GetPathName() const { return m_PathName; }
 
     /**
      * Determines if the entity should be serialized on the next update
@@ -251,6 +269,15 @@ private:
      * Whether to serialize the entity on the next update
      */
     bool m_Serialize = false;
+
+    /**
+     * Last timestamp when AdvanceSimulation() updated the mover state
+     */
+    std::chrono::steady_clock::time_point m_LastSimTime;
+
+    uint32_t NextWaypoint(uint32_t cur, bool reversed, bool& outNewReversed) const;
+    float SegmentTravelTime(uint32_t from, uint32_t to) const;
+    float ComputeCycleDuration() const;
 };
 
 #endif // MOVINGPLATFORMCOMPONENT_H

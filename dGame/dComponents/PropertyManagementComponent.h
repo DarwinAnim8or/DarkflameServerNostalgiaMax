@@ -135,6 +135,11 @@ public:
      */
 	void UpdateApprovedStatus(bool value);
 
+	void SetModerationStatus(uint32_t status, const std::string& reason);
+	uint32_t GetModerationStatus() const { return moderationStatus; }
+	const std::string& GetModerationReason() const { return moderationReason; }
+	LWOOBJID GetPropertyId() const { return propertyId; }
+
     /**
      * Loads all the models on this property from the database
      */
@@ -208,4 +213,7 @@ private:
      * The privacy setting before it was changed, saved to set back after a player finishes building
      */
 	PropertyPrivacyOption originalPrivacyOption = PropertyPrivacyOption::Private;
+
+	uint32_t moderationStatus = 0;
+	std::string moderationReason = "";
 };

@@ -59,8 +59,9 @@ std::vector<CDPhysicsComponent> CDPhysicsComponentTable::GetEntries(void) const 
 }
 
 CDPhysicsComponent* CDPhysicsComponentTable::GetByID(unsigned int ID) {
-	for (auto e : m_mappedEntities) {
-		if (e.first == ID) return &e.second;
+	auto it = m_mappedEntities.find(ID);
+	if (it != m_mappedEntities.end()) {
+		return &it->second;
 	}
 
 	return nullptr;

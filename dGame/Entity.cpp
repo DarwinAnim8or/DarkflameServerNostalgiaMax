@@ -16,6 +16,9 @@
 #include "Spawner.h"
 #include "UserManager.h"
 #include "dpWorld.h"
+#include "dpEntity.h"
+#include "dpShapeBox.h"
+#include <cmath>
 #include "Player.h"
 
 //Component includes:
@@ -204,6 +207,8 @@ void Entity::Initialize() {
 		if (m_Trigger == nullptr) {
 			m_Trigger = new LUTriggers::Trigger();
 		}
+
+		m_TriggerEnabled = m_Trigger->enabled;
 	}
 
 	/**
@@ -355,6 +360,9 @@ void Entity::Initialize() {
 
 	if (!attachedPath.empty() || compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_MOVING_PLATFORM, -1) != -1) {
 		MovingPlatformComponent* plat = new MovingPlatformComponent(this, attachedPath);
+		if (compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_REBUILD, -1) != -1) {
+			plat->SetStoppedInitial();
+		}
 		m_Components.insert(std::make_pair(COMPONENT_TYPE_MOVING_PLATFORM, plat));
 	}
 
@@ -1795,6 +1803,8 @@ void Entity::Kill(Entity* murderer) {
 		script->OnDie(this, murderer);
 	}
 
+	TriggerEvent("OnDestroy", murderer);
+
 	if (m_Spawner != nullptr) {
 		m_Spawner->NotifyOfEntityDeath(m_ObjectID);
 	}
@@ -2001,7 +2011,7 @@ bool Entity::IsPlayer() const {
 }
 
 void Entity::TriggerEvent(std::string eventID, Entity* optionalTarget) {
-	if (m_Trigger != nullptr && m_Trigger->enabled) {
+	if (m_Trigger != nullptr && m_TriggerEnabled) {
 		for (LUTriggers::Event* triggerEvent : m_Trigger->events) {
 			if (triggerEvent->eventID == eventID) {
 				for (LUTriggers::Command* cmd : triggerEvent->commands) {
@@ -2029,9 +2039,13 @@ void Entity::HandleTriggerCommand(std::string id, std::string target, std::strin
 	}
 
 	std::vector<Entity*> targetEntities;
-	if (target == "self") targetEntities.push_back(this);
-	if (target == "objGroup") targetEntities = EntityManager::Instance()->GetEntitiesInGroup(targetName);
-	if (optionalTarget) targetEntities.push_back(optionalTarget);
+	if (target == "self") {
+		targetEntities.push_back(this);
+	} else if (target == "objGroup") {
+		targetEntities = EntityManager::Instance()->GetEntitiesInGroup(targetName);
+	} else if (target == "target") {
+		if (optionalTarget) targetEntities.push_back(optionalTarget);
+	}
 	if (targetEntities.size() == 0) return;
 	for (Entity* targetEntity : targetEntities) {
 		if (!targetEntity) continue;
@@ -2098,6 +2112,77 @@ void Entity::HandleTriggerCommand(std::string id, std::string target, std::strin
 		} else if (id == "fireEvent") {
 			for (CppScripts::Script* script : CppScripts::GetEntityScripts(targetEntity)) {
 				script->OnFireEventServerSide(targetEntity, this, args, 0, 0, 0);
+			}
+		} else if (id == "toggleTrigger") {
+			if (!argArray.empty()) {
+				const bool enabled = (argArray[0] == "1" || argArray[0] == "true");
+				targetEntity->SetTriggerEnabled(enabled);
+			}
+		} else if (id == "ActivatePhysics") {
+			if (!argArray.empty()) {
+				const bool active = (argArray[0] == "true" || argArray[0] == "1");
+				if (auto* phanPhys = targetEntity->GetComponent<PhantomPhysicsComponent>()) {
+					phanPhys->SetPhysicsActive(active);
+				}
+			}
+		} else if (id == "CastSkill") {
+			uint32_t skillID = 0;
+			if (!argArray.empty() && GeneralUtils::TryParse<uint32_t>(argArray[0], skillID) && !targetEntity->GetIsDead()) {
+				auto* skillBehTable = CDClientManager::Instance()->GetTable<CDSkillBehaviorTable>("SkillBehavior");
+				if (skillBehTable != nullptr) {
+					CDSkillBehavior& behaviorData = skillBehTable->GetSkillByID(skillID);
+					if (behaviorData.behaviorID != 0) {
+						SkillComponent::HandleUnmanaged(behaviorData.behaviorID, targetEntity->GetObjectID(), this->GetObjectID());
+					}
+				}
+			}
+		} else if (id == "repelObject") {
+			float force = 0.0f;
+			if (!argArray.empty() && GeneralUtils::TryParse<float>(argArray[0], force)) {
+				const float strength = std::abs(force);
+				NiPoint3 delta = targetEntity->GetPosition() - this->GetPosition();
+				delta.y = 0.0f;
+
+				NiPoint3 pushDir = NiPoint3::ZERO;
+				bool useWallNormal = false;
+				if (auto* phanPhys = GetComponent<PhantomPhysicsComponent>()) {
+					if (auto* dpEnt = phanPhys->GetdpEntity()) {
+						if (dpEnt->GetShape() && dpEnt->GetShape()->GetShapeType() == dpShapeType::Box) {
+							auto* box = static_cast<dpShapeBox*>(dpEnt->GetShape());
+							if (box->GetDepth() < box->GetWidth() * 0.5f) {
+								useWallNormal = true;
+							}
+						}
+					}
+				}
+
+				if (useWallNormal) {
+					NiPoint3 normal = this->GetRotation().GetForwardVector();
+					normal.y = 0.0f;
+					const float nLen = std::sqrt(normal.x * normal.x + normal.z * normal.z);
+					if (nLen > 0.001f) {
+						normal.x /= nLen;
+						normal.z /= nLen;
+						const float side = (delta.x * normal.x + delta.z * normal.z) >= 0.0f ? 1.0f : -1.0f;
+						pushDir.x = normal.x * side * strength;
+						pushDir.z = normal.z * side * strength;
+					}
+				}
+
+				if (pushDir.x == 0.0f && pushDir.z == 0.0f) {
+					const float len = std::sqrt(delta.x * delta.x + delta.z * delta.z);
+					if (len > 0.001f) {
+						pushDir.x = (delta.x / len) * strength;
+						pushDir.z = (delta.z / len) * strength;
+					} else {
+						const NiPoint3 fwd = this->GetRotation().GetForwardVector();
+						pushDir.x = fwd.x * strength;
+						pushDir.z = fwd.z * strength;
+					}
+				}
+
+				pushDir.y = 10.0f;
+				GameMessages::SendKnockback(targetEntity->GetObjectID(), this->GetObjectID(), this->GetObjectID(), 0, pushDir);
 			}
 		}
 	}
