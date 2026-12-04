@@ -116,9 +116,9 @@ void SGCannon::OnActivityStateChangeRequest(Entity *self, LWOOBJID senderID, int
                 EntityManager::Instance()->SerializeEntity(player);
             }
 
-            self->SetNetworkVar<bool>(HideScoreBoardVariable, true);
-            self->SetNetworkVar<bool>(ReSetSuperChargeVariable, true);
-            self->SetNetworkVar<bool>(ShowLoadingUI, true);
+            NotifyZone(u"HideScoreBoard");
+            NotifyZone(u"ReSetSuperCharge");
+            NotifyZone(u"showloadingUI");
             
             /*
             GameMessages::SendTeleport(
@@ -157,7 +157,8 @@ void SGCannon::OnMessageBoxResponse(Entity *self, Entity *sender, int32_t button
                                                 u"Shooting_Gallery_Retry?", 2, u"Retry?",
                                                 u"", player->GetSystemAddress());
         } else {
-            if ((button == 1 && (identifier == u"Shooting_Gallery_Retry" || identifier == u"RePlay"))
+            // The box above is sent as "Shooting_Gallery_Retry?"; accept it as echoed as well as without the '?'.
+            if ((button == 1 && (identifier == u"Shooting_Gallery_Retry" || identifier == u"Shooting_Gallery_Retry?" || identifier == u"RePlay"))
                 || identifier == u"SG1" || button == 0) {
 
                 if (identifier == u"RePlay") {
@@ -166,7 +167,7 @@ void SGCannon::OnMessageBoxResponse(Entity *self, Entity *sender, int32_t button
                     return;
                 }
 
-                self->SetNetworkVar<bool>(ClearVariable, true);
+                NotifyZone(u"Clear");
                 StartGame(self);
             } else if (button == 1 && identifier == u"Shooting_Gallery_Exit") {
                 UpdatePlayer(self, player->GetObjectID(), true);
@@ -179,8 +180,8 @@ void SGCannon::OnMessageBoxResponse(Entity *self, Entity *sender, int32_t button
 void SGCannon::OnActivityTimerDone(Entity *self, const std::string &name) {
     if (name == SuperChargeTimer && !self->GetVar<bool>(SuperChargePausedVariable)) {
         if (self->GetVar<bool>(WaveStatusVariable) || self->GetVar<uint32_t>(CurrentSuperChargedTimeVariable) < 1) {
-            self->SetNetworkVar<uint32_t>(ChargeCountingVariable, 99);
-            self->SetNetworkVar<uint32_t>(SuperChargeBarVariable, 0);
+            NotifyZone(u"charge_counting", 999);
+            NotifyZone(u"SuperChargeBar", 0, "0");
             ToggleSuperCharge(self, false);
         }
     } else if (name == SpawnWaveTimer) {
@@ -232,8 +233,7 @@ void SGCannon::OnActivityTimerDone(Entity *self, const std::string &name) {
 
         self->SetVar<uint32_t>(ThisWaveVariable, self->GetVar<uint32_t>(ThisWaveVariable) + 1);
         PlaySceneAnimation(self, u"wave" + GeneralUtils::to_u16string(self->GetVar<uint32_t>(ThisWaveVariable)), true, true, 1.7f);
-        self->SetNetworkVar<uint32_t>(WaveNumVariable, self->GetVar<uint32_t>(ThisWaveVariable) + 1);
-        self->SetNetworkVar<uint32_t>(WaveStrVariable, self->GetVar<uint32_t>(TimeLimitVariable));
+        NotifyZone(u"wave", self->GetVar<uint32_t>(ThisWaveVariable) + 1);
 
         Game::logger->Log("SGCannon", "Current wave: %i/%i\n", self->GetVar<uint32_t>(ThisWaveVariable), m_Waves.size());
 
@@ -321,6 +321,8 @@ void SGCannon::OnActivityTimerDone(Entity *self, const std::string &name) {
                 movementAI->SetPath(pathWaypoints);
 
                 enemy->AddDieCallback([this, self, enemy, name] () {
+                    // StopGame kills the remaining targets after the game ended: don't score them or re-arm their respawn timers.
+                    if (!self->GetVar<bool>(GameStartedVariable)) return;
                     RegisterHit(self, enemy, name);
                 });
             }
@@ -343,8 +345,8 @@ SGCannon::OnActivityTimerUpdate(Entity *self, const std::string &name, float_t t
 }
 
 void SGCannon::StartGame(Entity *self) {
-    self->SetNetworkVar<uint32_t>(TimeLimitVariable, self->GetVar<uint32_t>(TimeLimitVariable));
-    self->SetNetworkVar<bool>(AudioStartIntroVariable, true);
+    NotifyZone(u"game_timelimit", self->GetVar<uint32_t>(TimeLimitVariable));
+    NotifyZone(u"Audio_Start_Intro");
     self->SetVar<LOT>(CurrentRewardVariable, LOT_NULL);
 
     auto rewardObjects = EntityManager::Instance()->GetEntitiesInGroup(constants.rewardModelGroup);
@@ -360,7 +362,7 @@ void SGCannon::StartGame(Entity *self) {
 
         GameMessages::SendPlayFXEffect(self->GetObjectID(), -1, u"start", "");
 
-        self->SetNetworkVar<bool>(ClearVariable, true);
+        NotifyZone(u"Clear");
         DoGameStartup(self);
 
         if (!self->GetVar<bool>(FirstTimeDoneVariable)) {
@@ -376,7 +378,8 @@ void SGCannon::StartGame(Entity *self) {
 void SGCannon::DoGameStartup(Entity *self) {
     ResetVars(self);
     self->SetVar<bool>(GameStartedVariable, true);
-    self->SetNetworkVar<bool>(ClearVariable, true);
+    NotifyZone(u"Clear");
+    NotifyZone(u"wave", 1);
     self->SetVar<uint32_t>(ThisWaveVariable, 0);
 
     if (constants.firstWaveStartTime < 1) {
@@ -392,9 +395,9 @@ void SGCannon::SpawnNewModel(Entity *self) {
     // Add a new reward to the existing rewards
     const auto currentReward = self->GetVar<LOT>(CurrentRewardVariable);
     if (currentReward != -1) {
-        auto rewards = self->GetVar<std::vector<LOT>>(RewardsVariable);
+        auto& rewards = const_cast<std::vector<LOT>&>(self->GetVar<std::vector<LOT>>(RewardsVariable));
         rewards.push_back(currentReward);
-        self->SetNetworkVar<int32_t>(RewardAddedVariable, currentReward);
+        NotifyZone(u"rewardAdded", currentReward);
     }
 
     auto* player = EntityManager::Instance()->GetEntity(self->GetVar<LWOOBJID>(PlayerIDVariable));
@@ -462,10 +465,10 @@ void SGCannon::StartChargedCannon(Entity *self, uint32_t optionalTime) {
 
 void SGCannon::TimerToggle(Entity *self, bool start) {
     if (start) {
-        self->SetNetworkVar<uint32_t>(CountVariable, self->GetVar<uint32_t>(TimeLimitVariable));
+        NotifyCannon(self, u"count", self->GetVar<uint32_t>(TimeLimitVariable));
         self->SetVar<bool>(GameStartedVariable, true);
     } else {
-        self->SetNetworkVar<bool>(StopVariable, true);
+        NotifyCannon(self, u"Stop");
     }
 }
 
@@ -493,23 +496,32 @@ void SGCannon::SpawnObject(Entity* self, const SGEnemy& toSpawn, bool spawnNow) 
 }
 
 void SGCannon::RecordPlayerScore(Entity *self) {
-    const auto totalScore = self->GetVar<uint32_t>(TotalScoreVariable);
+    // Called at the end of each wave (0-based ThisWave): the wave's score is the total minus the earlier waves.
+    const auto totalScore = static_cast<int32_t>(self->GetVar<uint32_t>(TotalScoreVariable));
     const auto currentWave = self->GetVar<uint32_t>(ThisWaveVariable);
 
-    if (currentWave > 0) {
-        auto totalWaveScore = 0;
-        auto playerScores = self->GetVar<std::vector<int32_t>>(PlayerScoresVariable);
-
-        for (const auto& waveScore : playerScores) {
-            totalWaveScore += waveScore;
-        }
-
-        if (currentWave >= playerScores.size()) {
-            playerScores.push_back(totalWaveScore);
-        } else {
-            playerScores[currentWave] = totalWaveScore;
-        }
+    auto& playerScores = const_cast<std::vector<int32_t>&>(self->GetVar<std::vector<int32_t>>(PlayerScoresVariable));
+    if (playerScores.size() <= currentWave) {
+        playerScores.resize(currentWave + 1, 0);
     }
+
+    int32_t earlierWaves = 0;
+    for (uint32_t i = 0; i < currentWave; i++) {
+        earlierWaves += playerScores[i];
+    }
+
+    playerScores[currentWave] = totalScore - earlierWaves;
+}
+
+void SGCannon::NotifyZone(const std::u16string& name, int32_t param1, const std::string& paramStr) {
+    auto* zoneControl = dZoneManager::Instance()->GetZoneControlObject();
+    if (zoneControl == nullptr) return;
+
+    GameMessages::SendNotifyClientZoneObject(zoneControl->GetObjectID(), name, param1, 0, LWOOBJID_EMPTY, paramStr, UNASSIGNED_SYSTEM_ADDRESS);
+}
+
+void SGCannon::NotifyCannon(Entity* self, const std::u16string& name, int32_t param1, const std::string& paramStr) {
+    GameMessages::SendNotifyClientObject(self->GetObjectID(), name, param1, 0, LWOOBJID_EMPTY, paramStr, UNASSIGNED_SYSTEM_ADDRESS);
 }
 
 void SGCannon::PlaySceneAnimation(Entity* self, const std::u16string& animationName, bool onCannon, bool onPlayer, float_t priority) {
@@ -534,14 +546,14 @@ void SGCannon::PauseChargeCannon(Entity *self) {
 
     self->SetVar<bool>(SuperChargePausedVariable, true);
     self->SetVar<uint32_t>(CurrentSuperChargedTimeVariable, time);
-    self->SetNetworkVar<uint32_t>(ChargeCountingVariable, time);
+    NotifyZone(u"charge_counting", time);
 
     ActivityTimerStop(self, SuperChargeTimer);
 }
 
 void SGCannon::StopGame(Entity *self, bool cancel) {
-    self->SetNetworkVar<bool>(ReSetSuperChargeVariable, true);
-    self->SetNetworkVar<bool>(HideSuperChargeVariable, true);
+    NotifyZone(u"ReSetSuperCharge");
+    NotifyZone(u"HideSuper");
 
     auto* player = EntityManager::Instance()->GetEntity(self->GetVar<LWOOBJID>(PlayerIDVariable));
     if (player == nullptr)
@@ -560,8 +572,8 @@ void SGCannon::StopGame(Entity *self, bool cancel) {
         }
 
         auto* missionComponent = player->GetComponent<MissionComponent>();
-        
-        if (self->GetVar<uint32_t>(TotalScoreVariable) >= 25000)
+
+        if (missionComponent != nullptr && self->GetVar<uint32_t>(TotalScoreVariable) >= 25000)
         {
             // For some reason the client thinks this mission is not complete?
             auto* mission = missionComponent->GetMission(229);
@@ -587,7 +599,7 @@ void SGCannon::StopGame(Entity *self, bool cancel) {
 
         StopActivity(self, player->GetObjectID(), self->GetVar<uint32_t>(TotalScoreVariable),
                 self->GetVar<uint32_t>(MaxStreakVariable), percentage);
-        self->SetNetworkVar<bool>(AudioFinalWaveDoneVariable, true);
+        NotifyZone(u"Audio_Final_Wave_Done");
 
         // Give the player the model rewards they earned
         auto* inventory = player->GetComponent<InventoryComponent>();
@@ -597,9 +609,16 @@ void SGCannon::StopGame(Entity *self, bool cancel) {
             }
         }
 
-        self->SetNetworkVar<std::u16string>(u"UI_Rewards",
-            GeneralUtils::to_u16string(self->GetVar<uint32_t>(TotalScoreVariable)) + u"_0_0_0_0_0_0"
-        );
+        // Alpha L_GF_SG.lua: UI_Score = "total,wave1,wave2,wave3,shots,kills,streak",
+        // UI_Rewards = "money,item1Name,item1Image,item1Stack,item2Name,item2Image,item2Stack" (comma-split by the client).
+        const auto& waveScores = self->GetVar<std::vector<int32_t>>(PlayerScoresVariable);
+        std::string uiScore = std::to_string(self->GetVar<uint32_t>(TotalScoreVariable));
+        for (size_t i = 0; i < 3; i++) {
+            uiScore += "," + std::to_string(i < waveScores.size() ? waveScores[i] : 0);
+        }
+        uiScore += ",0,0," + std::to_string(self->GetVar<uint32_t>(MaxStreakVariable)); // shots and kills are not tracked
+        NotifyZone(u"UI_Score", 0, uiScore);
+        NotifyZone(u"UI_Rewards", 0, std::to_string(self->GetVar<uint32_t>(TotalScoreVariable)) + ",,,,,,");
         self->SetVar<uint32_t>(TotalScoreVariable, 0);
 
         GameMessages::SendRequestActivitySummaryLeaderboardData(
@@ -654,20 +673,21 @@ void SGCannon::RegisterHit(Entity* self, Entity* target, const std::string& time
             self->SetVar<uint32_t>(u"m_curStreak", 0);
         }
 
-        self->SetNetworkVar<bool>(u"hitFriend", true);
+        NotifyZone(u"hitFriend");
     }
 
     auto lastSuperTotal = self->GetVar<uint32_t>(u"LastSuperTotal");
 
-    auto scScore = self->GetVar<uint32_t>(TotalScoreVariable) - lastSuperTotal;
+    // Signed: a friendly-target penalty can drop the total below lastSuperTotal, and unsigned math would wrap.
+    auto scScore = static_cast<int64_t>(self->GetVar<uint32_t>(TotalScoreVariable)) - static_cast<int64_t>(lastSuperTotal);
 
     Game::logger->Log("SGCannon", "LastSuperTotal: %i, scScore: %i, constants.chargedPoints: %i\n", 
-        lastSuperTotal, scScore, constants.chargedPoints
+        lastSuperTotal, static_cast<int32_t>(scScore), constants.chargedPoints
     );
 
-    if (!self->GetVar<bool>(SuperChargeActiveVariable) && scScore >= constants.chargedPoints && score >= 0) {
+    if (!self->GetVar<bool>(SuperChargeActiveVariable) && scScore >= static_cast<int64_t>(constants.chargedPoints) && score >= 0) {
         StartChargedCannon(self);
-        self->SetNetworkVar<float>(u"SuperChargeBar", 100.0f);
+        NotifyZone(u"SuperChargeBar", 0, "100");
         self->SetVar<uint32_t>(u"LastSuperTotal", self->GetVar<uint32_t>(TotalScoreVariable));
     }
 
@@ -688,9 +708,9 @@ void SGCannon::RegisterHit(Entity* self, Entity* target, const std::string& time
 
     self->SetVar<uint32_t>(TotalScoreVariable, newScore);
 
-    self->SetNetworkVar<uint32_t>(u"updateScore", newScore);
+    NotifyZone(u"updatescore", newScore);
 
-    self->SetNetworkVar<std::u16string>(u"beatHighScore", GeneralUtils::to_u16string(newScore));
+    NotifyZone(u"beatHighScore", 0, std::to_string(newScore));
 
     auto* player = EntityManager::Instance()->GetEntity(self->GetVar<LWOOBJID>(PlayerIDVariable));
     if (player == nullptr) return;
@@ -709,23 +729,23 @@ void SGCannon::UpdateStreak(Entity* self)
 
     const auto marks = curStreak % 3;
 
-    self->SetNetworkVar<uint32_t>(u"cStreak", curStreak);
+    NotifyZone(u"cStreak", 0, std::to_string(curStreak));
 
     if (curStreak >= 0 && curStreak < 13) {
         if (marks == 1) {
-            self->SetNetworkVar<bool>(u"Mark1", true);
+            NotifyZone(u"Mark1");
         }
         else if (marks == 2) {
-            self->SetNetworkVar<bool>(u"Mark2", true);
+            NotifyZone(u"Mark2");
         }
         else if (marks == 0 && curStreak > 0) {
             self->SetVar<float_t>(u"StreakBonus", streakBonus);
-            self->SetNetworkVar<bool>(u"ShowStreak", streakBonus + 1);
-            self->SetNetworkVar<bool>(u"Mark3", true);
+            NotifyZone(u"ShowStreak", 0, std::to_string(static_cast<int32_t>(streakBonus) + 1)); // streak multiplier, as alpha SG_CANNON.lua sent it
+            NotifyZone(u"Mark3");
         }
         else {
             self->SetVar<float_t>(u"StreakBonus", streakBonus);
-            self->SetNetworkVar<bool>(u"UnMarkAll", true);
+            NotifyZone(u"UnMarkAll");
         }
     }
     auto maxStreak = self->GetVar<uint32_t>(MaxStreakVariable);
@@ -755,6 +775,12 @@ void SGCannon::ToggleSuperCharge(Entity *self, bool enable) {
     }
 
     auto* inventoryComponent = player->GetComponent<InventoryComponent>();
+    auto* selfInventoryComponent = self->GetComponent<InventoryComponent>();
+
+    if (inventoryComponent == nullptr || selfInventoryComponent == nullptr) {
+        Game::logger->Log("SGCannon", "Inventory component not found\n");
+        return;
+    }
 
     auto equippedItems = inventoryComponent->GetEquippedItems();
 
@@ -762,13 +788,6 @@ void SGCannon::ToggleSuperCharge(Entity *self, bool enable) {
 
     auto skillID = constants.cannonSkill;
     auto coolDown = constants.cannonRefireRate;
-
-    auto* selfInventoryComponent = self->GetComponent<InventoryComponent>();
-
-    if (inventoryComponent == nullptr) {
-        Game::logger->Log("SGCannon", "Inventory component not found\n");
-        return;
-    }
 
     if (enable) {
         Game::logger->Log("SGCannon", "Player is activating super charge\n");
@@ -782,7 +801,7 @@ void SGCannon::ToggleSuperCharge(Entity *self, bool enable) {
         selfInventoryComponent->UpdateSlot("greeble_r", { ObjectIDManager::GenerateRandomObjectID(), 0, 0, 0 });
         selfInventoryComponent->UpdateSlot("greeble_l", { ObjectIDManager::GenerateRandomObjectID(), 0, 0, 0 });
         
-        self->SetNetworkVar<float>(u"SuperChargeBar", 0);
+        NotifyZone(u"SuperChargeBar", 0, "0");
 
         Game::logger->Log("SGCannon", "Player disables super charge\n");
         
@@ -826,7 +845,7 @@ void SGCannon::ToggleSuperCharge(Entity *self, bool enable) {
     EntityManager::Instance()->SerializeEntity(self);
     EntityManager::Instance()->SerializeEntity(player);
 
-    self->SetNetworkVar<uint64_t>(CannonBallSkillIDVariable, skillID);
+    NotifyCannon(self, u"cbskill", static_cast<int32_t>(skillID));
     self->SetVar<bool>(SuperChargeActiveVariable, enable);
 }
 

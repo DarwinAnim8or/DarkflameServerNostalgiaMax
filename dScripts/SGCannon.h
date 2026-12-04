@@ -87,6 +87,11 @@ private:
     void StopGame(Entity* self, bool cancel = false);
     void RegisterHit(Entity* self, Entity* target, const std::string& timerName);
     void UpdateStreak(Entity* self);
+    // The 0.179.12 alpha has no networked ScriptNetworkVarUpdate (713 is payload-less); its gallery UI
+    // (L_ZONE_SG_CLIENT.lua / SG_CANNON_CLIENT.lua) listens for these notifies instead, as the alpha
+    // L_GF_SG.lua / SG_CANNON.lua server scripts sent them.
+    static void NotifyZone(const std::u16string& name, int32_t param1 = 0, const std::string& paramStr = "");
+    static void NotifyCannon(Entity* self, const std::u16string& name, int32_t param1 = 0, const std::string& paramStr = "");
     float_t GetCurrentBonus(Entity* self);
 
     LOT m_CannonLot = 1864;

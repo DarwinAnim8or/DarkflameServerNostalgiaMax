@@ -17,6 +17,7 @@ enum class MissionTaskType : int {
     MISSION_TASK_TYPE_NON_MISSION_INTERACTION = 15,     //!< A task for interacting with a non-mission
     MISSION_TASK_TYPE_MISSION_COMPLETE = 16,            //!< A task for completing a mission
     MISSION_TASK_TYPE_EARN_REPUTATION = 17,             //!< A task for earning reputation
+    MISSION_TASK_TYPE_SHOWCASE_MODEL = 19,              //!< Alpha: hand a built (LOT 6662) model to a showcase NPC
     MISSION_TASK_TYPE_POWERUP = 21,                     //!< A task for collecting a powerup
     MISSION_TASK_TYPE_PET_TAMING = 22,                  //!< A task for taming a pet
     MISSION_TASK_TYPE_RACING = 23,                      //!< A task for racing

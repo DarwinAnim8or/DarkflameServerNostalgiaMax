@@ -427,6 +427,16 @@ namespace AlphaGameMessages {
 		case 1165: // HandleUGCEquipPostDeleteBasedOnEditMode GameMessages::SendUGCEquipPostDeleteBasedOnEditMode (u64 item; Ser 0x00bd9420)
 		case 1166: // HandleUGCEquipPreCreateBasedOnEditMode  GameMessages::SendUGCEquipPreCreateBasedOnEditMode (u64 model; Ser 0x00bd9620)
 		case 1173: // GetModelsOnProperty     GameMessages::SendGetModelsOnProperty (u32 count + count x u64; Ser 0x00bda9a0)
+		case 1176: // MatchResponse           GameMessages::SendMatchResponse (u32; Ser 0x00bdb700)
+		case 1177: // MatchUpdate             GameMessages::SendMatchUpdate (wstring incl. NUL, u32 type; Ser 0x00bdbc30)
+		case 671:  // NotifyClientZoneObject  GameMessages::SendNotifyClientZoneObject (wstring, u32, u32, u64, string; Ser 0x00b4fd90)
+		case 933:  // NotifyClientObject      GameMessages::SendNotifyClientObject (wstring, u32, u32, u64, string; Ser 0x00b9a1f0)
+		case 354:  // ActivityStop            GameMessages::SendActivityStop (bit bExit, bit bUserCancel; Ser 0x00ae4e00)
+		case 369:  // NotifyClientShootingGalleryScore GameMessages::SendNotifyClientShootingGalleryScore (f32 addTime, s32 score, u64 target, 3 f32 targetPos; field names from ToString 0x00aea710)
+		case 471:  // DisplayMessageBox       GameMessages::SendDisplayMessageBox (bit show, u64 callback, wstring identifier, u32 imageID, wstring text; Ser 0x00b0a810)
+		case 516:  // StartActivityTime       GameMessages::SendStartActivityTime (f32 startTime; ToString 0x00b19cd0)
+		case 751:  // PlayNDAudioEmitter      GameMessages::SendPlayNDAudioEmitter (u64, u32, str GUID, str meta, bit, u64; Ser 0x00b684c0, ToString 0x00b67b90)
+		case 541:  // ActivityPause           GameMessages::SendActivityPause (bit pause; Ser 0x00b20920)
 			return true;
 		default:
 			return false;

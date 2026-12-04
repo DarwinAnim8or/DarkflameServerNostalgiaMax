@@ -2431,7 +2431,16 @@ std::vector<LWOOBJID>& Entity::GetTargetsInPhantom() {
 }
 
 void Entity::SendNetworkVar(const std::string& data, const SystemAddress& sysAddr) {
-	GameMessages::SendSetNetworkScriptVar(this, sysAddr, data);
+	// The 0.179.12 alpha has no networked ScriptNetworkVarUpdate game message (713 is payload-less, and the old
+	// writer put no message id on the wire at all). The client reads network vars from the script component's
+	// replica block instead (LWOScriptComponent::Unserialize 0x00d49f00), so queue the update and reserialize.
+	// Replica updates reach every client that has this object, so a sysAddr-targeted var is not private here.
+	if (!m_ClientHasScriptComponent || data.empty()) return;
+
+	if (!m_PendingNetworkVarUpdates.empty()) m_PendingNetworkVarUpdates += "\n";
+	m_PendingNetworkVarUpdates += data;
+
+	EntityManager::Instance()->SerializeEntity(this);
 }
 
 LDFBaseData* Entity::GetVarData(const std::u16string& name) const {

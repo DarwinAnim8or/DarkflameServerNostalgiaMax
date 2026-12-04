@@ -37,11 +37,9 @@ void NsGetFactionMissionServer::OnRespondToMission(Entity* self, int missionID, 
 			flagID = 49;
 		}
 
-		factionMissions.push_back(778);
-
-		if (celebrationID != -1) {
-			GameMessages::SendStartCelebrationEffect(player, player->GetSystemAddress(), celebrationID);
-		}
+		// Alpha: mission 778 does not exist in the 0.179.12 CDClient, and the alpha has no StartCelebrationEffect
+		// message (SendStartCelebrationEffect writes the out-of-range id 1210), so neither is used here.
+		(void)celebrationID;
 
 		if (flagID != -1) {
 			player->GetCharacter()->SetPlayerFlag(ePlayerFlags::JOINED_A_FACTION, true);

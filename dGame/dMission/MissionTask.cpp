@@ -452,6 +452,7 @@ void MissionTask::Progress(int32_t value, LWOOBJID associate, const std::string&
 		break;
 	}
 
+	case MissionTaskType::MISSION_TASK_TYPE_SHOWCASE_MODEL:
 	case MissionTaskType::MISSION_TASK_TYPE_PET_TAMING:
 	case MissionTaskType::MISSION_TASK_TYPE_SCRIPT:
 	case MissionTaskType::MISSION_TASK_TYPE_NON_MISSION_INTERACTION:

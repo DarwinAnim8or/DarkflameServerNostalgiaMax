@@ -9,7 +9,7 @@ struct GameState {
     std::vector<LWOOBJID> players {};
     std::vector<LWOOBJID> waitingPlayers {};
     uint32_t totalSpawned = 0;
-    uint32_t rewardTick = 0;
+    uint32_t rewardTick = 1;
     uint32_t waveNumber = 1;
 };
 
@@ -70,6 +70,8 @@ public:
     void OnMessageBoxResponse(Entity* self, Entity* sender, int32_t button, const std::u16string& identifier,
                               const std::u16string& userData) override
                               { BaseMessageBoxResponse(self, sender, button, identifier, userData); };
+    void OnActivityStateChangeRequest(Entity* self, LWOOBJID senderID, int32_t value1, int32_t value2,
+                                      const std::u16string& stringValue) override;
 
     void BasePlayerLoaded(Entity* self, Entity* player);
 	void BaseStartup(Entity* self);
@@ -95,11 +97,6 @@ protected:
 
     // Variable names
     std::u16string WavesStartedVariable = u"wavesStarted";
-    std::u16string ShowScoreboardVariable = u"Show_ScoreBoard";
-    std::u16string ClearScoreboardVariable = u"Clear_Scoreboard";
-    std::u16string DefinePlayerToUIVariable = u"Define_Player_To_UI";
-    std::u16string UpdateScoreboardPlayersVariable = u"Update_ScoreBoard_Players.";
-    std::u16string PlayerConfirmVariable = u"PlayerConfirm_ScoreBoard.";
     std::u16string PlayersAcceptedVariable = u"playersAccepted";
     std::u16string PlayersReadyVariable = u"playersReady";
     std::u16string BaseMobSetIndexVariable = u"baseMobSetNum";
@@ -108,12 +105,7 @@ protected:
     std::u16string NumberOfPlayersVariable = u"NumberOfPlayers";
     std::u16string FirstTimeDoneVariable = u"firstTimeDone";
     std::u16string MissionTypeVariable = u"missionType";
-    std::u16string StartWaveMessageVariable = u"Start_Wave_Message";
-    std::u16string ExitWavesVariable = u"Exit_waves";
-    std::u16string UpdateDefaultStartTimerVariable = u"Update_Default_Start_Timer";
-    std::u16string UpdateTimerVariable = u"Update_Timer";
     std::u16string IsCooldownVariable = u"isCoolDown";
-    std::u16string SpawnMobVariable = u"Spawn_Mob";
 
     // Timer names
     std::string SpawnTickTimer = "SpawnTick";
@@ -146,6 +138,11 @@ private:
 	void UpdateMobLots(SpawnerNetworkCollection& spawnerNetworkCollection);
 	void PlayerConfirmed(Entity* self);
 	void PlayerAccepted(Entity* self, LWOOBJID playerID);
+	void SendPlayerToReturnZone(Entity* player);
+	// The alpha survival client UI (L_ZONE_SURVIVAL_CLIENT.lua) only listens to NotifyClientZoneObject on the zone control object.
+	static void NotifyZone(Entity* self, const std::u16string& name, int32_t param1 = 0, int32_t param2 = 0,
+	                       LWOOBJID paramObj = LWOOBJID_EMPTY, const std::string& paramStr = "",
+	                       const SystemAddress& sysAddr = UNASSIGNED_SYSTEM_ADDRESS);
 
 	Constants constants {};
 	MobSets mobSets {};

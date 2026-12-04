@@ -74,6 +74,8 @@ public:
 	const std::vector<LDFBaseData*>& GetSettings() const { return m_Settings; }
 
 	const std::vector<LDFBaseData*>& GetNetworkSettings() const { return m_NetworkSettings; }
+	// Network var updates waiting for the next script component serialization (newline-joined LDF lines).
+	std::string TakePendingNetworkVarUpdates() { std::string pending; pending.swap(m_PendingNetworkVarUpdates); return pending; }
 
 	bool GetIsDead() const;
 
@@ -325,6 +327,7 @@ protected:
 
 	// Whether the alpha client creates a script component (id 5) for this object, i.e. reads its replica bit.
 	bool m_ClientHasScriptComponent = false;
+	std::string m_PendingNetworkVarUpdates;
 
 	// Components the alpha client builds from its own data/LDF (ObjectLoader2, verified in LEGO_MMOG):
 	// a DESTROYABLE registry row puts the destroyable in the ordered loop; otherwise a smashable object (LDF

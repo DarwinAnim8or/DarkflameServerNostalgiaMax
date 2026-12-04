@@ -22,18 +22,23 @@ ScriptComponent::~ScriptComponent() {
 void ScriptComponent::Serialize(RakNet::BitStream* outBitStream, bool bIsInitialUpdate, unsigned int& flags) {
     // Alpha 0.179.12 LWOScriptComponent::Unserialize (0x00d49f00): hasNetVars flag bit [always];
     // if set: u16 length, then the ScriptNetworkVarUpdate table as len x UTF-16 chars.
-    const auto& networkSettings = m_Parent->GetNetworkSettings();
-    const bool hasNetworkSettings = !networkSettings.empty();
-    outBitStream->Write(hasNetworkSettings);
-
-    if (hasNetworkSettings) {
-        // Flatten the network LDF vars into a single newline-joined string (same format SendNetworkVar uses).
-        std::string netVars;
+    // Construction carries the whole table; later serializations carry only the vars changed since the last
+    // one (Entity::SendNetworkVar), since the client re-dispatches every var it receives to the script.
+    std::string netVars;
+    if (bIsInitialUpdate) {
+        const auto& networkSettings = m_Parent->GetNetworkSettings();
         for (size_t i = 0; i < networkSettings.size(); i++) {
             netVars += networkSettings[i]->GetString(true);
             if (i + 1 < networkSettings.size()) netVars += "\n";
         }
+    } else {
+        netVars = m_Parent->TakePendingNetworkVarUpdates();
+    }
 
+    const bool hasNetworkSettings = !netVars.empty();
+    outBitStream->Write(hasNetworkSettings);
+
+    if (hasNetworkSettings) {
         const auto wNetVars = GeneralUtils::ASCIIToUTF16(netVars);
         outBitStream->Write(static_cast<uint16_t>(wNetVars.size()));
         if (!wNetVars.empty()) {

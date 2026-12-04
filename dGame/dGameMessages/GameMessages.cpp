@@ -50,6 +50,7 @@
 #include "VendorComponent.h"
 #include "RocketLaunchpadControlComponent.h"
 #include "ExhibitComponent.h"
+#include "ShowcaseModelHandlerComponent.h"
 #include "ModularBuildComponent.h"
 #include "PropertyEntranceComponent.h"
 #include "MovingPlatformComponent.h"
@@ -265,27 +266,25 @@ void GameMessages::SendPlayNDAudioEmitter(Entity* entity, const SystemAddress& s
 
 	bitStream.Write(entity->GetObjectID());
 	bitStream.Write((uint16_t)GAME_MSG_PLAY_ND_AUDIO_EMITTER);
-	bitStream.Write0();
-	bitStream.Write0();
 
-	uint32_t length = audioGUID.size();
-	bitStream.Write(length);
-	for (uint32_t k = 0; k < length; k++) {
-		bitStream.Write(static_cast<char>(audioGUID[k]));
+	// Alpha 0.179.12 wire order (Ser 0x00b684c0, field names from ToString 0x00b67b90), no default-value bits:
+	// u64 m_NDAudioCallbackMessageData, u32 m_NDAudioEmitterID, u32 len + m_NDAudioEventGUID chars,
+	// u32 len + m_NDAudioMetaEventName chars, bit m_Result, u64 m_TargetObjectIDForNDAudioCallbackMessages (always written).
+	bitStream.Write<int64_t>(0);
+	bitStream.Write<uint32_t>(0);
+	bitStream.Write<uint32_t>(audioGUID.size());
+	for (const auto character : audioGUID) {
+		bitStream.Write(character);
 	}
-
-	//PacketUtils::WriteString(bitStream, audioGUID, audioGUID.size());
-
-	//bitStream.Write(uint32_t(audioGUID.size()));
-	//for (char character : audioGUID) {
-	//	bitStream.Write(character);
-	//}
-
-	bitStream.Write(uint32_t(0));
+	bitStream.Write<uint32_t>(0);
 	bitStream.Write0();
-	bitStream.Write0();
+	bitStream.Write<LWOOBJID>(LWOOBJID_EMPTY);
 
-	SEND_PACKET_BROADCAST
+	if (sysAddr == UNASSIGNED_SYSTEM_ADDRESS) {
+		SEND_PACKET_BROADCAST
+	} else {
+		SEND_PACKET
+	}
 }
 
 void GameMessages::SendStartPathing(Entity* entity) {
@@ -991,6 +990,10 @@ void GameMessages::SendPlay2DAmbientSound(Entity* entity, std::string audioGUID,
 }
 
 void GameMessages::SendSetNetworkScriptVar(Entity* entity, const SystemAddress& sysAddr, std::string data) {
+	// Not sent: this writer puts no message id on the wire (dServer would read the data length as the id), and the
+	// 0.179.12 alpha ScriptNetworkVarUpdate (713) is payload-less. Entity::SendNetworkVar uses the script replica block.
+	return;
+
 	CBITSTREAM
 	CMSGHEADER
 
@@ -1524,7 +1527,8 @@ void GameMessages::SendMatchUpdate(Entity* entity, const SystemAddress& sysAddr,
 	for (char character : data) {
 		bitStream.Write(uint16_t(character));
 	}
-	if (data.size() > 0) bitStream.Write(uint16_t(0));
+	// Alpha MatchUpdate (Ser 0x00bdbc30): u32 length, then len*2+2 bytes (incl. NUL) only when non-empty.
+	if (!data.empty()) bitStream.Write(uint16_t(0));
 	bitStream.Write(type);
 
 	SEND_PACKET
@@ -1773,6 +1777,13 @@ void GameMessages::HandleActivityStateChangeRequest(RakNet::BitStream *inStream,
 	}
 
     entity->OnActivityStateChangeRequest(objectID, value1, value2, stringValue);
+
+	// Alpha zone activities (survival: wsStringValue "gamestate") are handled by the zone control script. Skip zones
+	// with a shooting gallery: ZoneSGServer forwards to the cannon, which the loop above already reached.
+	auto* zoneControl = EntityManager::Instance()->GetZoneControlEntity();
+	if (scriptedActs.empty() && zoneControl != nullptr && zoneControl != entity) {
+		zoneControl->OnActivityStateChangeRequest(objectID, value1, value2, stringValue);
+	}
 }
 
 void GameMessages::SendStartCelebrationEffect(Entity* entity, const SystemAddress& sysAddr, int celebrationID) {
@@ -4112,9 +4123,9 @@ void GameMessages::HandleDespawnPet(RakNet::BitStream* inStream, Entity* entity,
 void GameMessages::HandleMessageBoxResponse(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr) 
 {
 	int32_t iButton;
-	uint32_t identifierLength;
+	uint32_t identifierLength = 0;
 	std::u16string identifier;
-	uint32_t userDataLength;
+	uint32_t userDataLength = 0;
 	std::u16string userData;
 
 	inStream->Read(iButton);
@@ -4123,18 +4134,22 @@ void GameMessages::HandleMessageBoxResponse(RakNet::BitStream* inStream, Entity*
 	for (size_t i = 0; i < identifierLength; i++)
 	{
 		char16_t character;
-		inStream->Read(character);
+		if (!inStream->Read(character)) break;
 		identifier.push_back(character);
 	}
 
-	inStream->Read(userDataLength);
-	for (size_t i = 0; i < userDataLength; i++)
+	// Alpha MessageBoxRespond (Deser 0x00b0b000) is only { u32 button, wstring identifier }: there is no userData
+	// string, so only read one if bits are actually left (the retail layout).
+	if (inStream->GetNumberOfUnreadBits() >= 32 && inStream->Read(userDataLength))
 	{
-		char16_t character;
-		inStream->Read(character);
-		userData.push_back(character);
+		for (size_t i = 0; i < userDataLength; i++)
+		{
+			char16_t character;
+			if (!inStream->Read(character)) break;
+			userData.push_back(character);
+		}
 	}
-	
+
 	Game::logger->Log("HandleMessageBoxResponse", "Button: " + std::to_string(iButton) + "; LOT: " + std::to_string(entity->GetLOT()) + " identifier: " + GeneralUtils::UTF16ToWTF8(identifier) + "; userData: " + GeneralUtils::UTF16ToWTF8(userData) + "\n");
 
 	auto* user = UserManager::Instance()->GetUser(sysAddr);
@@ -4278,11 +4293,7 @@ void GameMessages::SendDisplayMessageBox(LWOOBJID objectId, bool bShow, LWOOBJID
 		bitStream.Write(character);
 	}
 
-	bitStream.Write(static_cast<uint32_t>(userData.size()));
-	for (const auto character : userData)
-	{
-		bitStream.Write(character);
-	}
+	// The 0.179.12 alpha DisplayMessageBox has no userData field (Ser 0x00b0a810 ends after text).
 
 	if (sysAddr == UNASSIGNED_SYSTEM_ADDRESS) SEND_PACKET_BROADCAST;
 	SEND_PACKET;
@@ -5441,6 +5452,27 @@ void GameMessages::HandleRespondToMission(RakNet::BitStream* inStream, Entity* e
 
 	Entity* offerer = EntityManager::Instance()->GetEntity(receiverID);
 
+	// Alpha: the client addresses RespondToMission to the player, so the offering NPC's script (e.g. the faction
+	// recruiter NsGetFactionMissionServer) would never run. Find the NPC from the mission's offer/target LOT.
+	if (offerer == nullptr || offerer == playerEntity) {
+		auto* respondedMission = missionComponent->GetMission(missionID);
+		Entity* nearest = nullptr;
+		float nearestDist = 0.0f;
+		if (respondedMission != nullptr) {
+			const auto& missionInfo = respondedMission->GetClientInfo();
+			for (const int npcLot : { missionInfo.target_objectID, missionInfo.offer_objectID }) {
+				if (npcLot <= 0) continue;
+				for (auto* candidate : EntityManager::Instance()->GetEntitiesByLOT(npcLot)) {
+					if (candidate == nullptr || candidate == playerEntity || CppScripts::GetEntityScripts(candidate).empty()) continue;
+					const auto dist = NiPoint3::Distance(candidate->GetPosition(), playerEntity->GetPosition());
+					if (nearest == nullptr || dist < nearestDist) { nearest = candidate; nearestDist = dist; }
+				}
+				if (nearest != nullptr) break;
+			}
+		}
+		if (nearest != nullptr) offerer = nearest;
+	}
+
 	if (offerer == nullptr) {
 		Game::logger->Log("GameMessages", "Unable to get receiver entity %llu for RespondToMission\n", receiverID);
 		return;
@@ -5526,6 +5558,17 @@ void GameMessages::HandleHasBeenCollected(RakNet::BitStream* inStream, Entity* e
 	MissionComponent* missionComponent = static_cast<MissionComponent*>(player->GetComponent(COMPONENT_TYPE_MISSION));
 	if (missionComponent) {
 		missionComponent->Progress(MissionTaskType::MISSION_TASK_TYPE_ENVIRONMENT, entity->GetLOT(), entity->GetObjectID());
+
+		// Alpha L_NS_FLAG_COLLECTIBLES.lua (LOT 6726): set flag 'flagNum' and, if mission 482 (Flag Explorer,
+		// SCRIPT task, target 6726 x10) is active, progress it. CDClient task type is 1 (script), not 3.
+		if (entity->GetLOT() == 6726) {
+			auto* character = player->GetCharacter();
+			const auto flagNum = entity->GetVarAs<int32_t>(u"flagNum");
+			if (character != nullptr && flagNum > 0) character->SetPlayerFlag(flagNum, true);
+			if (missionComponent->GetMissionState(482) == MissionState::MISSION_STATE_ACTIVE) {
+				missionComponent->Progress(MissionTaskType::MISSION_TASK_TYPE_SCRIPT, entity->GetLOT(), entity->GetObjectID());
+			}
+		}
 	}
 }
 
@@ -5659,6 +5702,22 @@ void GameMessages::HandleEquipItem(RakNet::BitStream* inStream, Entity* entity) 
 	}
 }
 
+// A built model (LOT 6662 "FreeBuild Model") handed to a showcase NPC (LWOShowcaseModelHandlerComponent, e.g. NS
+// "Duck Showcase Operator" LOT 7147, mission 370). The alpha missions use task type 19 with target LOT 6662.
+static bool HandleShowcaseNpcModel(Entity* player, Entity* npc, LWOOBJID itemToUse) {
+	if (player == nullptr || npc == nullptr || npc->GetComponent<ShowcaseModelHandlerComponent>() == nullptr) return false;
+
+	auto* inv = player->GetComponent<InventoryComponent>();
+	auto* item = inv != nullptr ? inv->FindItemById(itemToUse) : nullptr;
+	const LOT lot = item != nullptr ? item->GetLot() : LOT_NULL;
+	Game::logger->Log("GameMessages", "ShowcaseNpc: item %llu (LOT %i) handed to NPC %llu (LOT %i)\n", itemToUse, lot, npc->GetObjectID(), npc->GetLOT());
+	if (lot != 6662) return true;
+
+	auto* missionComponent = player->GetComponent<MissionComponent>();
+	if (missionComponent != nullptr) missionComponent->Progress(MissionTaskType::MISSION_TASK_TYPE_SHOWCASE_MODEL, 6662, npc->GetObjectID());
+	return true;
+}
+
 void GameMessages::HandleRequestUseItemOnTarget(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr) {
 	// Alpha RequestUseItemOnTarget (545, Deserialize 0x00b228f0): u32 itemLOT, u64 itemToUse, u64 targetObject,
 	// NiPoint3 targetPosition -- all always present.
@@ -5686,6 +5745,8 @@ void GameMessages::HandleRequestUseItemOnTarget(RakNet::BitStream* inStream, Ent
 		rocketPad->Launch(entity, itemToUse);
 		return;
 	}
+
+	if (HandleShowcaseNpcModel(entity, target, itemToUse)) return;
 
 	// A FreeBuild Model (LOT 6662) dropped on a showcase pedestal: the alpha client falls back to this server
 	// message when the pedestal does not accept the drop locally.
@@ -5766,6 +5827,14 @@ void GameMessages::HandleExhibitPlacement(Entity* player, Entity* exhibit, LWOOB
 
 	SendExhibitPlacementResponse(exhibit->GetObjectID(), 0, sysAddr); // 0 = UGG_EP_OK
 
+	// Showcase missions (e.g. 370 "Build a Duck", task type 19, target 6662): dropping the model on the showcase
+	// NPC never reaches the server -- the client's LWOShowcaseModelHandlerComponent::onUseItemOnClient
+	// (0x00d4f740) hands it to a pedestal in the NPC's groups as local DoNPCShowcaseModelSubmission (1023), which
+	// opens the normal pedestal placement UI. So the mission completes when the model lands on the pedestal.
+	if (auto* missionComponent = player->GetComponent<MissionComponent>()) {
+		missionComponent->Progress(MissionTaskType::MISSION_TASK_TYPE_SHOWCASE_MODEL, 6662, exhibit->GetObjectID());
+	}
+
 	// Model list for the exhibit: one candidate, the placed blueprint.
 	std::u16string modelName = u"";
 	try {
@@ -5807,7 +5876,12 @@ void GameMessages::HandleOldUseItemOn(RakNet::BitStream* inStream, Entity* entit
 		if (target != nullptr) exhibit = target->GetComponent<ExhibitComponent>();
 		if (exhibit != nullptr) entity = target;
 	}
-	if (exhibit == nullptr) return;
+	if (exhibit == nullptr) {
+		auto* npc = entity;
+		if (npc->GetComponent<ShowcaseModelHandlerComponent>() == nullptr && targetObject != LWOOBJID_EMPTY) npc = EntityManager::Instance()->GetEntity(targetObject);
+		HandleShowcaseNpcModel(Player::GetPlayer(sysAddr), npc, itemToUse);
+		return;
+	}
 
 	auto* player = Player::GetPlayer(sysAddr);
 	HandleExhibitPlacement(player, entity, itemToUse, sysAddr);
@@ -6633,26 +6707,15 @@ void GameMessages::HandleUseNonEquipmentItem(RakNet::BitStream* inStream, Entity
 }
 
 void GameMessages::HandleMatchRequest(RakNet::BitStream* inStream, Entity* entity) {
-	LWOOBJID activator;
-	//std::map<LWOOBJID, LWONameValue> additionalPlayers;
-	uint32_t playerChoicesLen;
-	std::string playerChoices;
-	int type;
-	int value;
+	// Alpha MatchRequest (Deser 0x00bdb270) is just two u32: type (0 = join/leave, 1 = ready) then value. The retail
+	// layout (activator, playerChoices string, type, value) is not used.
+	uint32_t type = 0;
+	uint32_t value = 0;
 
-	inStream->Read(activator);
-	inStream->Read(playerChoicesLen);
-	for (uint32_t i = 0; i < playerChoicesLen; ++i) {
-		uint16_t character;
-		inStream->Read(character);
-		playerChoices.push_back(character);
-	}
-	if (playerChoicesLen > 0) {
-		uint16_t nullTerm;
-		inStream->Read(nullTerm);
-	}
 	inStream->Read(type);
 	inStream->Read(value);
+
+	Game::logger->Log("GameMessages", "MatchRequest from %llu: type %u, value %u\n", entity->GetObjectID(), type, value);
 
 	std::vector<Entity*> scriptedActs = EntityManager::Instance()->GetEntitiesByComponent(COMPONENT_TYPE_SCRIPTED_ACTIVITY);
 	if (type == 0) { // join
@@ -6665,8 +6728,12 @@ void GameMessages::HandleMatchRequest(RakNet::BitStream* inStream, Entity* entit
 				}
 			}
 		}
-		else {
-
+		else { // leave the lobby (LeaveLobby sends type 0, value 0)
+			for (Entity* scriptedAct : scriptedActs) {
+				ScriptedActivityComponent* comp = static_cast<ScriptedActivityComponent*>(scriptedAct->GetComponent(COMPONENT_TYPE_SCRIPTED_ACTIVITY));
+				if (!comp || !comp->PlayerIsInQueue(entity)) continue;
+				comp->PlayerLeave(entity->GetObjectID());
+			}
 		}
 	}
 	else if (type == 1) { // ready/unready

@@ -5,6 +5,7 @@
 #include "dZoneManager.h"
 #include "Player.h"
 #include "Character.h"
+#include <cmath>
 
 void BaseSurvivalServer::SetGameVariables(Entity *self) {
     this->constants = std::move(GetConstants());
@@ -27,43 +28,39 @@ void BaseSurvivalServer::BasePlayerLoaded(Entity* self, Entity* player) {
     state.waitingPlayers.push_back(player->GetObjectID());
     state.players.push_back(player->GetObjectID());
 
-    self->SetNetworkVar<uint32_t>(NumberOfPlayersVariable, self->GetNetworkVar<uint32_t>(NumberOfPlayersVariable) + 1);
-    self->SetNetworkVar<std::string>(DefinePlayerToUIVariable, std::to_string(player->GetObjectID()), player->GetSystemAddress());
+    self->SetVar<uint32_t>(NumberOfPlayersVariable, self->GetVar<uint32_t>(NumberOfPlayersVariable) + 1);
 
-    // Notify the players of all other players
-    if (!self->GetNetworkVar<bool>(WavesStartedVariable)) {
-        auto counter = 1;
+    // Alpha basePlayerLoaded: Define_Player_To_UI goes to the joining player only (rerouteID)
+    NotifyZone(self, u"Define_Player_To_UI", 0, 0, player->GetObjectID(), "", player->GetSystemAddress());
+
+    if (!self->GetVar<bool>(WavesStartedVariable)) {
+        // Fill everyone's scoreboard, then show it; the client freezes the player whose id matches paramStr
         for (const auto& playerID : state.players) {
-            self->SetNetworkVar<std::string>(UpdateScoreboardPlayersVariable + GeneralUtils::to_u16string(counter), std::to_string(playerID));
-            counter++;
+            NotifyZone(self, u"Update_ScoreBoard", 0, 0, playerID, "0");
         }
 
-        self->SetNetworkVar<bool>(ShowScoreboardVariable, true);
+        NotifyZone(self, u"Show_ScoreBoard", 0, 0, LWOOBJID_EMPTY, std::to_string(player->GetObjectID()));
     }
 
     SetPlayerSpawnPoints();
 
-    if (!self->GetNetworkVar<bool>(WavesStartedVariable)) {
+    if (!self->GetVar<bool>(WavesStartedVariable)) {
         PlayerConfirmed(self);
+
+        // A new player joined while others had already accepted: restart the accept countdown
+        if (state.players.size() > state.waitingPlayers.size()) {
+            if (!self->GetVar<bool>(AcceptedDelayStartedVariable)) {
+                self->SetVar<bool>(AcceptedDelayStartedVariable, true);
+                ActivityTimerStart(self, AcceptedDelayTimer, 1.0f, constants.acceptedDelay);
+            } else {
+                ActivityTimerReset(self, AcceptedDelayTimer);
+            }
+        }
     } else {
         UpdatePlayer(self, player->GetObjectID());
         GetLeaderboardData(self, player->GetObjectID(), GetActivityID(self), 50);
         ResetStats(player->GetObjectID());
     }
-
-    player->AddCallbackTimer(5.0f, [this, self, player] () {
-        self->SetNetworkVar<uint32_t>(NumberOfPlayersVariable, self->GetNetworkVar<uint32_t>(NumberOfPlayersVariable));
-        self->SetNetworkVar<std::string>(DefinePlayerToUIVariable, std::to_string(player->GetObjectID()), player->GetSystemAddress());
-        if (!self->GetNetworkVar<bool>(WavesStartedVariable)) {
-            auto counter = 1;
-            for (const auto& playerID : state.players) {
-                self->SetNetworkVar<std::string>(UpdateScoreboardPlayersVariable + GeneralUtils::to_u16string(counter), std::to_string(playerID));
-                counter++;
-            }
-
-            self->SetNetworkVar<bool>(ShowScoreboardVariable, true);
-        }
-    });
 }
 
 void BaseSurvivalServer::BaseStartup(Entity* self) {
@@ -75,22 +72,22 @@ void BaseSurvivalServer::BasePlayerExit(Entity* self, Entity* player) {
     const auto& waitingIter = std::find(state.waitingPlayers.begin(), state.waitingPlayers.end(), player->GetObjectID());
     const auto& playersIter = std::find(state.players.begin(), state.players.end(), player->GetObjectID());
 
-    if (waitingIter != state.waitingPlayers.end())
-    {
-        state.waitingPlayers.erase(waitingIter);
-    }
+    const auto wasWaiting = waitingIter != state.waitingPlayers.end();
+    const auto wasPlaying = playersIter != state.players.end();
 
-    if (playersIter != state.players.end())
-    {
-        state.players.erase(playersIter);
-    }
+    if (wasWaiting) state.waitingPlayers.erase(waitingIter);
+    if (wasPlaying) state.players.erase(std::find(state.players.begin(), state.players.end(), player->GetObjectID()));
 
-    if (waitingIter == state.waitingPlayers.end() && playersIter == state.players.end())
+    if (!wasWaiting && !wasPlaying)
     {
         return;
     }
 
-    if (!self->GetNetworkVar<bool>(WavesStartedVariable)) {
+    const auto playerCount = self->GetVar<uint32_t>(NumberOfPlayersVariable);
+    self->SetVar<uint32_t>(NumberOfPlayersVariable, playerCount > 0 ? playerCount - 1 : 0);
+
+    if (!self->GetVar<bool>(WavesStartedVariable)) {
+        NotifyZone(self, u"Exit_Waves", 0, 0, player->GetObjectID(), "0");
         PlayerConfirmed(self);
 
         if (state.players.empty())
@@ -98,45 +95,53 @@ void BaseSurvivalServer::BasePlayerExit(Entity* self, Entity* player) {
 
         if (state.waitingPlayers.empty()) {
             ActivityTimerStopAllTimers(self);
-            ActivityTimerStart(self, AllAcceptedDelayTimer, 1.0f, constants.startDelay);
+            ActivityTimerStart(self, AllAcceptedDelayTimer, constants.startDelay, constants.startDelay);
         } else if (state.players.size() > state.waitingPlayers.size()) {
             if (!self->GetVar<bool>(AcceptedDelayStartedVariable)) {
                 self->SetVar<bool>(AcceptedDelayStartedVariable, true);
                 ActivityTimerStart(self, AcceptedDelayTimer, 1.0f, constants.acceptedDelay);
+            } else {
+                ActivityTimerReset(self, AcceptedDelayTimer);
             }
         }
     } else {
+        SetActivityValue(self, player->GetObjectID(), 1, 0);
         UpdatePlayer(self, player->GetObjectID(), true);
         if (CheckAllPlayersDead()) {
             GameOver(self);
         }
     }
-
-    SetActivityValue(self, player->GetObjectID(), 1, 0);
-    self->SetNetworkVar<uint32_t>(NumberOfPlayersVariable,
-                                  std::min((uint32_t) 0, self->GetNetworkVar<uint32_t>(NumberOfPlayersVariable) - 1));
 }
 
 void BaseSurvivalServer::BaseFireEvent(Entity* self, Entity* sender, const std::string& args, int32_t param1, int32_t param2,
                                        int32_t param3) {
     if (args == "start") {
-        StartWaves(self);
+        // Alpha client: wave UI "OK" (exit_screen, button 1) -> FireEventServerSide 'start' = this player accepts/replays
+        if (sender == nullptr || !sender->IsPlayer() || self->GetVar<bool>(WavesStartedVariable))
+            return;
+
+        NotifyZone(self, u"PlayerConfirm_ScoreBoard", 0, 0, sender->GetObjectID());
+        PlayerAccepted(self, sender->GetObjectID());
+    } else if (args == "exit") {
+        // Alpha client: wave UI "Cancel" (exit_screen, button 0) -> leave the instance
+        if (sender != nullptr && sender->IsPlayer()) {
+            SendPlayerToReturnZone(sender);
+        }
     } else if (args == "DeactivateRewards") {
         SpawnerReset(spawnerNetworks.rewardNetworks);
     } else if (sender != nullptr && IsPlayerInActivity(self, sender->GetObjectID())) {
+        // Mob kill report (BaseWavesGenericEnemy::OnDie): add points, count the smash
         auto currentScore = GetActivityValue(self, sender->GetObjectID(), 0);
         SetActivityValue(self, sender->GetObjectID(), 0, currentScore + param1);
+        SetActivityValue(self, sender->GetObjectID(), 2, GetActivityValue(self, sender->GetObjectID(), 2) + 1);
     }
 }
 
 void BaseSurvivalServer::BasePlayerDied(Entity* self, Entity* player) {
-    if (self->GetNetworkVar<bool>(WavesStartedVariable)) {
+    if (self->GetVar<bool>(WavesStartedVariable)) {
         const auto finalTime = ActivityTimerGetCurrentTime(self, ClockTickTimer);
         SetActivityValue(self, player->GetObjectID(), 1, finalTime);
 
-        auto paramString = CheckAllPlayersDead() ? "true" : "false";
-        GameMessages::SendNotifyClientZoneObject(self->GetObjectID(), u"Player_Died", finalTime, 0,
-                                                 player->GetObjectID(), paramString, player->GetSystemAddress());
         GameOver(self);
     } else {
         player->Resurrect();
@@ -145,33 +150,51 @@ void BaseSurvivalServer::BasePlayerDied(Entity* self, Entity* player) {
 }
 
 void BaseSurvivalServer::BasePlayerResurrected(Entity *self, Entity *player) {
-    self->SetNetworkVar<bool>(ShowScoreboardVariable, true);
+    NotifyZone(self, u"Show_ScoreBoard", 0, 0, LWOOBJID_EMPTY, std::to_string(player->GetObjectID()));
 }
 
 void BaseSurvivalServer::BaseMessageBoxResponse(Entity* self, Entity* sender, int32_t button,
                                                 const std::u16string &identifier, const std::u16string &userData) {
-    if (identifier == u"RePlay") {
-        PlayerAccepted(self, sender->GetObjectID());
-        PlayerConfirmed(self);
-    } else if (identifier == u"Exit_Question" && button == 1) {
-        ResetStats(sender->GetObjectID());
-        self->SetNetworkVar<std::string>(ExitWavesVariable, std::to_string(sender->GetObjectID()));
+    if (sender == nullptr)
+        return;
 
-        if (sender->IsPlayer()) {
-            auto* character = sender->GetCharacter();
-            if (character != nullptr) {
-                auto* player = dynamic_cast<Player*>(sender);
-                player->SendToZone(character->GetLastNonInstanceZoneID());
-            }
-        }
+    if (identifier == u"RePlay") {
+        NotifyZone(self, u"PlayerConfirm_ScoreBoard", 0, 0, sender->GetObjectID());
+        PlayerAccepted(self, sender->GetObjectID());
+    } else if (identifier == u"Exit" || (identifier == u"Exit_Question" && button == 1)) {
+        ResetStats(sender->GetObjectID());
+        SendPlayerToReturnZone(sender);
     }
+}
+
+void BaseSurvivalServer::OnActivityStateChangeRequest(Entity* self, LWOOBJID senderID, int32_t value1, int32_t value2,
+                                                      const std::u16string& stringValue) {
+    // Alpha baseActivityStateChangeRequest: the client asks for its wave UI game state to be pushed again
+    if (stringValue == u"gamestate") {
+        NotifyZone(self, u"SetGameState");
+    }
+}
+
+void BaseSurvivalServer::SendPlayerToReturnZone(Entity* player) {
+    if (!player->IsPlayer())
+        return;
+
+    auto* character = player->GetCharacter();
+    if (character != nullptr) {
+        static_cast<Player*>(player)->SendToZone(character->GetLastNonInstanceZoneID());
+    }
+}
+
+void BaseSurvivalServer::NotifyZone(Entity* self, const std::u16string& name, int32_t param1, int32_t param2,
+                                    LWOOBJID paramObj, const std::string& paramStr, const SystemAddress& sysAddr) {
+    GameMessages::SendNotifyClientZoneObject(self->GetObjectID(), name, param1, param2, paramObj, paramStr, sysAddr);
 }
 
 void BaseSurvivalServer::OnActivityTimerUpdate(Entity *self, const std::string &name, float_t remainingTime, float_t elapsedTime) {
     if (name == AcceptedDelayTimer) {
-        self->SetNetworkVar<uint64_t>(UpdateDefaultStartTimerVariable, remainingTime);
+        NotifyZone(self, u"Update_Default_Start_Timer", static_cast<int32_t>(std::ceil(remainingTime)));
     } else if (name == ClockTickTimer) {
-        self->SetNetworkVar<float_t>(UpdateTimerVariable, elapsedTime);
+        NotifyZone(self, u"Update_Timer", static_cast<int32_t>(elapsedTime));
     } else if (name == SpawnTickTimer && !self->GetVar<bool>(IsCooldownVariable)) {
         SpawnMobs(self);
     }
@@ -181,10 +204,12 @@ void BaseSurvivalServer::OnActivityTimerDone(Entity *self, const std::string &na
     auto cooldownTime = constants.rewardInterval * constants.waveTime;
 
     if (name == AcceptedDelayTimer) {
-        self->SetNetworkVar<uint64_t>(UpdateDefaultStartTimerVariable, 0);
+        NotifyZone(self, u"Update_Default_Start_Timer", 0);
         ActivityTimerStart(self, AllAcceptedDelayTimer, 1, 1);
     } else if (name == AllAcceptedDelayTimer) {
-        self->SetNetworkVar<bool>(ClearScoreboardVariable, true);
+        NotifyZone(self, u"Kill_Default_Start_Timer");
+        NotifyZone(self, u"Kill_ScoreBoard");
+        NotifyZone(self, u"Reset_Timer");
         ActivityTimerStart(self, StartDelayTimer, 3, 3);
 
         StartWaves(self);
@@ -199,6 +224,10 @@ void BaseSurvivalServer::OnActivityTimerDone(Entity *self, const std::string &na
 
         ActivityTimerStop(self, SpawnTickTimer);
         ActivityTimerStart(self, CoolDownStopTimer, 1, constants.coolDownTime);
+
+        // Alpha: every cooldown drops one reward and counts a reward tick (shifts the wave->tier mapping)
+        SpawnerUpdate(self, spawnerNetworks.rewardNetworks, 1);
+        state.rewardTick++;
 
         SpawnerReset(spawnerNetworks.baseNetworks, false);
         SpawnerReset(spawnerNetworks.randomNetworks, false);
@@ -248,10 +277,8 @@ void BaseSurvivalServer::PlayerConfirmed(Entity* self) {
             confirmedPlayers.push_back(playerID);
     }
 
-    auto playerIndex = 1;
     for (const auto& playerID : confirmedPlayers) {
-        self->SetNetworkVar<std::string>(PlayerConfirmVariable + GeneralUtils::to_u16string(playerIndex), std::to_string(playerID));
-        playerIndex++;
+        NotifyZone(self, u"PlayerConfirm_ScoreBoard", 0, 0, playerID);
     }
 }
 
@@ -264,12 +291,14 @@ void BaseSurvivalServer::PlayerAccepted(Entity *self, LWOOBJID playerID) {
 
     state.waitingPlayers.erase(iter);
 
-    if (state.waitingPlayers.empty() && state.players.size() >= self->GetNetworkVar<uint32_t>(NumberOfPlayersVariable)) {
+    if (state.waitingPlayers.empty() && state.players.size() >= self->GetVar<uint32_t>(NumberOfPlayersVariable)) {
         ActivityTimerStopAllTimers(self);
         ActivityTimerStart(self, AllAcceptedDelayTimer, 1, constants.startDelay);
     } else if (!self->GetVar<bool>(AcceptedDelayStartedVariable)) {
         self->SetVar<bool>(AcceptedDelayStartedVariable, true);
         ActivityTimerStart(self, AcceptedDelayTimer, 1, constants.acceptedDelay);
+    } else {
+        ActivityTimerReset(self, AcceptedDelayTimer);
     }
 }
 
@@ -280,6 +309,8 @@ void BaseSurvivalServer::StartWaves(Entity *self) {
     self->SetVar<uint32_t>(BaseMobSetIndexVariable, 0);
     self->SetVar<uint32_t>(RandMobSetIndexVariable, 0);
     self->SetVar<bool>(AcceptedDelayStartedVariable, false);
+    // A join during the AllAcceptedDelay window arms AcceptedDelay; left running it would restart the waves mid-game
+    ActivityTimerStop(self, AcceptedDelayTimer);
 
     state.waitingPlayers.clear();
 
@@ -294,18 +325,17 @@ void BaseSurvivalServer::StartWaves(Entity *self) {
             if (!self->GetVar<bool>(FirstTimeDoneVariable)) {
                 TakeActivityCost(self, playerID);
             }
-
-            GameMessages::SendPlayerSetCameraCyclingMode(playerID, player->GetSystemAddress());
         }
     }
 
     self->SetVar<bool>(FirstTimeDoneVariable, true);
     self->SetVar<std::string>(MissionTypeVariable, state.players.size() == 1 ? "survival_time_solo" : "survival_time_team");
 
-    ActivateSpawnerNetwork(spawnerNetworks.rewardNetworks);
+    // Alpha only starts the smashables here; rewards drop one per cooldown (OnActivityTimerDone CoolDownStart)
     ActivateSpawnerNetwork(spawnerNetworks.smashNetworks);
-    self->SetNetworkVar<bool>(WavesStartedVariable, true);
-    self->SetNetworkVar<std::string>(StartWaveMessageVariable, "Start!");
+    self->SetVar<bool>(WavesStartedVariable, true);
+    // Client: activity countdown, timer UI, team UI, unfreeze
+    NotifyZone(self, u"Start_Wave_Message", 0, 0, LWOOBJID_EMPTY, "Start!");
 }
 
 bool BaseSurvivalServer::CheckAllPlayersDead() {
@@ -355,9 +385,11 @@ void BaseSurvivalServer::GameOver(Entity *self) {
 
         const auto score = GetActivityValue(self, playerID, 0);
         const auto time = GetActivityValue(self, playerID, 1);
+        const auto smashes = GetActivityValue(self, playerID, 2);
 
-        GameMessages::SendNotifyClientZoneObject(self->GetObjectID(),  u"Update_ScoreBoard", time, 0,
-                                                 playerID, std::to_string(score), UNASSIGNED_SYSTEM_ADDRESS);
+        // Alpha client: param1 = time, param2 = smash count, paramStr = score
+        NotifyZone(self, u"Update_ScoreBoard", static_cast<int32_t>(time), static_cast<int32_t>(smashes),
+                   playerID, std::to_string(static_cast<int32_t>(score)));
         player->Resurrect();
 
         // Update all mission progression
@@ -377,14 +409,14 @@ void BaseSurvivalServer::GameOver(Entity *self) {
             }
         }
 
-        StopActivity(self, playerID, score, time);
+        StopActivity(self, playerID, score, time, smashes);
     }
 
     state.waveNumber = 1;
     state.rewardTick = 1;
     state.totalSpawned = 0;
 
-    self->SetNetworkVar<bool>(WavesStartedVariable, false);
+    self->SetVar<bool>(WavesStartedVariable, false);
 
     if (constants.useMobLots) {
         constants.lotPhase = 0;
@@ -444,6 +476,8 @@ void BaseSurvivalServer::SpawnerUpdate(Entity* self, SpawnerNetworkCollection& s
         for (auto i = 0; i < spawnerNetwork.names.size(); i++) {
             const auto& name = spawnerNetwork.names.at(i);
             const auto& toSpawn = newSet.at(i);
+            if (toSpawn == 0)
+                continue; // alpha updateSpawner skips empty slots instead of activating a spawner that maintains 0
 
             auto possibleSpawners = dZoneManager::Instance()->GetSpawnersByName(name + spawnerNetwork.number);
             if (!possibleSpawners.empty()) {
@@ -526,22 +560,24 @@ void BaseSurvivalServer::UpdateMobLots(SpawnerNetworkCollection& spawnerNetworkC
 }
 
 void BaseSurvivalServer::SpawnMobs(Entity *self) {
-    if (!self->GetNetworkVar<bool>(WavesStartedVariable))
+    if (!self->GetVar<bool>(WavesStartedVariable))
         return;
 
     state.waveNumber++;
-    auto spawnNumber = state.waveNumber > constants.rewardInterval ? state.waveNumber - state.rewardTick - 1 : state.waveNumber;
+    // Alpha spawnMobs: past the first reward interval, each reward tick already given holds the tier back one wave
+    auto spawnNumber = state.waveNumber;
+    if (spawnNumber > constants.rewardInterval && state.rewardTick > 1)
+        spawnNumber = spawnNumber > state.rewardTick - 1 ? spawnNumber - (state.rewardTick - 1) : 1;
 
-    for (const auto& tier : constants.baseMobsStartTier) {
-        if (tier == spawnNumber)
-            self->SetVar<uint32_t>(BaseMobSetIndexVariable, (self->GetVar<uint32_t>(BaseMobSetIndexVariable) + 1)
-                % (constants.baseMobsStartTier.size() - 1));
+    // Alpha sets tier k when the spawn number reaches the k-th threshold (tier 1 also before the first one)
+    for (uint32_t i = 0; i < constants.baseMobsStartTier.size(); i++) {
+        if (constants.baseMobsStartTier[i] == spawnNumber)
+            self->SetVar<uint32_t>(BaseMobSetIndexVariable, i);
     }
 
-    for (const auto& tier : constants.randMobsStartTier) {
-        if (tier == spawnNumber)
-            self->SetVar<uint32_t>(RandMobSetIndexVariable, (self->GetVar<uint32_t>(RandMobSetIndexVariable) + 1)
-                % (constants.randMobsStartTier.size() - 1));
+    for (uint32_t i = 0; i < constants.randMobsStartTier.size(); i++) {
+        if (constants.randMobsStartTier[i] == spawnNumber)
+            self->SetVar<uint32_t>(RandMobSetIndexVariable, i);
     }
 
     if (state.waveNumber == constants.unlockNetwork3)
@@ -552,14 +588,10 @@ void BaseSurvivalServer::SpawnMobs(Entity *self) {
     SpawnerUpdate(self, spawnerNetworks.baseNetworks);
 
     if (spawnNumber >= constants.mobSet2Wave) {
-        if (spawnNumber == constants.mobSet2Wave)
-            self->SetNetworkVar<std::string>(SpawnMobVariable, "2");
         SpawnerUpdate(self, spawnerNetworks.randomNetworks);
     }
 
     if (spawnNumber >= constants.mobSet3Wave) {
-        if (spawnNumber == constants.mobSet3Wave)
-            self->SetNetworkVar<std::string>(SpawnMobVariable, "3");
         SpawnerUpdate(self, spawnerNetworks.randomNetworks);
     }
 
@@ -567,6 +599,7 @@ void BaseSurvivalServer::SpawnMobs(Entity *self) {
     if (constants.useMobLots && constants.lotPhase < (mobSets.mobLots.begin()->second.size() - 1)
     && spawnNumber >= constants.baseMobsStartTier.back()) {
         state.waveNumber = 1;
+        state.rewardTick = 1;
         constants.lotPhase++;
 
         UpdateMobLots(spawnerNetworks.baseNetworks);
