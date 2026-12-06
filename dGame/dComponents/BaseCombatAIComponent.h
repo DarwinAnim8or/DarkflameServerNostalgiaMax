@@ -196,6 +196,12 @@ public:
 	void SetAggroRadius(float value);
 
     /**
+     * Sets how far from its start position this entity will chase a target before giving up and returning
+     * @param value the hard tether radius to set
+     */
+	void SetHardTetherRadius(float value) { m_HardTetherRadius = value; }
+
+    /**
      * Makes the entity look at a certain point in space
      * @param point the point to look at
      */

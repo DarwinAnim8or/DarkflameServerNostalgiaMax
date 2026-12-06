@@ -5,6 +5,8 @@
 #include "dZoneManager.h"
 #include "Player.h"
 #include "Character.h"
+#include "CDClientManager.h"
+#include "CDZoneTableTable.h"
 #include <cmath>
 
 void BaseSurvivalServer::SetGameVariables(Entity *self) {
@@ -20,7 +22,7 @@ void BaseSurvivalServer::BasePlayerLoaded(Entity* self, Entity* player) {
 
     if (waitingIter != state.waitingPlayers.end() || playersIter != state.players.end())
     {
-        static_cast<Player*>(player)->SendToZone(player->GetCharacter()->GetLastNonInstanceZoneID());
+        SendPlayerToReturnZone(player);
 
         return;
     }
@@ -129,7 +131,7 @@ void BaseSurvivalServer::BaseFireEvent(Entity* self, Entity* sender, const std::
         }
     } else if (args == "DeactivateRewards") {
         SpawnerReset(spawnerNetworks.rewardNetworks);
-    } else if (sender != nullptr && IsPlayerInActivity(self, sender->GetObjectID())) {
+    } else if (args == "Survival_Update" && sender != nullptr && IsPlayerInActivity(self, sender->GetObjectID())) {
         // Mob kill report (BaseWavesGenericEnemy::OnDie): add points, count the smash
         auto currentScore = GetActivityValue(self, sender->GetObjectID(), 0);
         SetActivityValue(self, sender->GetObjectID(), 0, currentScore + param1);
@@ -150,6 +152,10 @@ void BaseSurvivalServer::BasePlayerDied(Entity* self, Entity* player) {
 }
 
 void BaseSurvivalServer::BasePlayerResurrected(Entity *self, Entity *player) {
+    // Client-requested respawn of a teammate mid-game (GameOver shows the board itself for the end of a round)
+    if (!self->GetVar<bool>(WavesStartedVariable))
+        return;
+
     NotifyZone(self, u"Show_ScoreBoard", 0, 0, LWOOBJID_EMPTY, std::to_string(player->GetObjectID()));
 }
 
@@ -159,6 +165,10 @@ void BaseSurvivalServer::BaseMessageBoxResponse(Entity* self, Entity* sender, in
         return;
 
     if (identifier == u"RePlay") {
+        // StartWaves puts every player back on the waiting list, so a stray RePlay mid-game would restart the waves
+        if (self->GetVar<bool>(WavesStartedVariable))
+            return;
+
         NotifyZone(self, u"PlayerConfirm_ScoreBoard", 0, 0, sender->GetObjectID());
         PlayerAccepted(self, sender->GetObjectID());
     } else if (identifier == u"Exit" || (identifier == u"Exit_Question" && button == 1)) {
@@ -181,7 +191,26 @@ void BaseSurvivalServer::SendPlayerToReturnZone(Entity* player) {
 
     auto* character = player->GetCharacter();
     if (character != nullptr) {
-        static_cast<Player*>(player)->SendToZone(character->GetLastNonInstanceZoneID());
+        // The alpha gConstants returnZone wins, like the Lua TransferToZone. The saved last non-instance zone is
+        // only refreshed when joining through a lobby (GF survival has none), so it can be stale (e.g. 1100 from AG
+        // survival), 0 from before the world-ID fix, or an alpha .luz placeholder like 58001.
+        const auto returnLocation = GetReturnLocation();
+        auto returnZone = returnLocation.first;
+        if (returnZone == 0) {
+            returnZone = character->GetLastNonInstanceZoneID();
+            auto* zoneTable = CDClientManager::Instance()->GetTable<CDZoneTableTable>("ZoneTable");
+            if (returnZone == 0 || zoneTable == nullptr || zoneTable->Query(returnZone) == nullptr) {
+                returnZone = 1100;
+            }
+        }
+
+        // Alpha TransferToZone{ pos = returnLoc }: arriving from an instance, GetArrivalPoint uses the
+        // zone's respawn checkpoint, so store returnLoc there (SendToZone saves the XML before transferring).
+        if (returnLocation.first == returnZone) {
+            character->SetRespawnPoint(returnZone, returnLocation.second);
+        }
+
+        static_cast<Player*>(player)->SendToZone(returnZone);
     }
 }
 
@@ -291,7 +320,7 @@ void BaseSurvivalServer::PlayerAccepted(Entity *self, LWOOBJID playerID) {
 
     state.waitingPlayers.erase(iter);
 
-    if (state.waitingPlayers.empty() && state.players.size() >= self->GetVar<uint32_t>(NumberOfPlayersVariable)) {
+    if (state.waitingPlayers.empty()) { // alpha: the waiting list alone decides
         ActivityTimerStopAllTimers(self);
         ActivityTimerStart(self, AllAcceptedDelayTimer, 1, constants.startDelay);
     } else if (!self->GetVar<bool>(AcceptedDelayStartedVariable)) {
@@ -391,6 +420,9 @@ void BaseSurvivalServer::GameOver(Entity *self) {
         NotifyZone(self, u"Update_ScoreBoard", static_cast<int32_t>(time), static_cast<int32_t>(smashes),
                    playerID, std::to_string(static_cast<int32_t>(score)));
         player->Resurrect();
+        // Alpha shows the scoreboard from its server-side PlayerResurrected; here that hook only fires when the
+        // client asks to respawn, which a server-started Resurrect never does, so show it directly.
+        NotifyZone(self, u"Show_ScoreBoard", 0, 0, LWOOBJID_EMPTY, std::to_string(playerID));
 
         // Update all mission progression
         auto* missionComponent = player->GetComponent<MissionComponent>();

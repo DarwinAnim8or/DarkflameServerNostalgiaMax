@@ -13,7 +13,8 @@ void HydrantSmashable::OnDie(Entity* self, Entity* killer)
     info.pos = self->GetPosition();
     info.rot = self->GetRotation();
     info.settings = {data};
-    info.spawnerID = self->GetSpawnerID();
+    // Alpha scripts\ai\PETS\L_HYDRANT_SMASHABLE.lua loads 7328 with owner = self, not the smashable's level spawner.
+    info.spawnerID = self->GetObjectID();
     
     Game::logger->Log("HydrantBroken", "Hydrant spawned (%s)\n", data->GetString().c_str());
 

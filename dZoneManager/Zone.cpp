@@ -52,7 +52,14 @@ void Zone::LoadZoneIntoMemory() {
 		if (m_ZoneFileFormatVersion >= Zone::ZoneFileFormatVersion::Alpha) BinaryIO::BinaryRead(file, m_ZoneRevision);
         
 		BinaryIO::BinaryRead(file, m_WorldID);
-		if ((uint16_t)m_WorldID != m_ZoneID.GetMapID()) Game::logger->Log("Zone", "WorldID: %i doesn't match MapID %i! Is this intended?\n", m_WorldID, m_ZoneID.GetMapID());
+		// Alpha .luz files store 0 here. Everything that asks for the world ID (activity return zone, respawn points,
+		// zone-targeted missions, properties) means the map ID, and 0 sends players to character select.
+		// Most alpha .luz files hold a placeholder instead (58000, 58001, 60001; GF and its survival map both say 58001),
+		// which would send the survival exit to a nonexistent zone. The map ID is the real world ID.
+		if (m_WorldID != m_ZoneID.GetMapID()) {
+			if (m_WorldID != 0) Game::logger->Log("Zone", "WorldID %i in the zone file isn't MapID %i; using the MapID\n", m_WorldID, m_ZoneID.GetMapID());
+			m_WorldID = m_ZoneID.GetMapID();
+		}
 
 		AddRevision(LWOSCENEID_INVALID, m_ZoneRevision);
 

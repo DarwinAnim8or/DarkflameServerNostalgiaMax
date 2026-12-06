@@ -69,6 +69,7 @@
 #include "PropertyVendorComponent.h"
 #include "PropertySelectQueryProperty.h"
 #include "TradingManager.h"
+#include "NsJonnyFlagMissionServer.h"
 
 void GameMessages::SendFireEventClientSide(const LWOOBJID& objectID, const SystemAddress& sysAddr, std::u16string args, const LWOOBJID& object, int64_t param1, int param2, const LWOOBJID& sender) {
 	CBITSTREAM
@@ -3695,19 +3696,27 @@ void GameMessages::SendNotifyPetTamingMinigame(LWOOBJID objectId, LWOOBJID petId
 	bitStream.Write(objectId);
 	bitStream.Write(GAME_MSG::GAME_MSG_NOTIFY_PET_TAMING_MINIGAME);
 
+	// Alpha NotifyPetTamingMinigame (600) Serialize 0x00b39610 / Deserialize 0x00b39250, names from ToString
+	// 0x00b382c0: PetID, PlayerTamingID, bForceTeleport, notifyType (same enum as NOTIFY_TYPE_*), petsDestPos,
+	// telePos, teleRot as w/x/y/z. Every field is always present: no default flag in front of the rotation.
 	bitStream.Write(petId);
 	bitStream.Write(playerTamingId);
 	bitStream.Write(bForceTeleport);
 	bitStream.Write(notifyType);
-	bitStream.Write(petsDestPos);
-	bitStream.Write(telePos);
+	bitStream.Write(petsDestPos.x);
+	bitStream.Write(petsDestPos.y);
+	bitStream.Write(petsDestPos.z);
+	bitStream.Write(telePos.x);
+	bitStream.Write(telePos.y);
+	bitStream.Write(telePos.z);
+	bitStream.Write(teleRot.w);
+	bitStream.Write(teleRot.x);
+	bitStream.Write(teleRot.y);
+	bitStream.Write(teleRot.z);
 
-	const bool hasDefault = teleRot != NiQuaternion::IDENTITY;
-	bitStream.Write(hasDefault);
-	if (hasDefault) bitStream.Write(teleRot);
-
-	if (sysAddr == UNASSIGNED_SYSTEM_ADDRESS) SEND_PACKET_BROADCAST;
-	SEND_PACKET;
+	// One or the other: falling through to SEND_PACKET after the broadcast sent every notify twice.
+	if (sysAddr == UNASSIGNED_SYSTEM_ADDRESS) { SEND_PACKET_BROADCAST; }
+	else { SEND_PACKET; }
 }
 
 void GameMessages::SendNotifyTamingModelLoadedOnServer(LWOOBJID objectId, const SystemAddress& sysAddr) 
@@ -3796,7 +3805,22 @@ void GameMessages::SendAddPetToPlayer(LWOOBJID objectId, int32_t iElementalType,
 	SEND_PACKET;
 }
 
-void GameMessages::SendRegisterPetID(LWOOBJID objectId, LWOOBJID objID, const SystemAddress& sysAddr) 
+void GameMessages::SendRemovePetFromPlayer(LWOOBJID objectId, LWOOBJID petDBID, const SystemAddress& sysAddr)
+{
+	CBITSTREAM;
+	CMSGHEADER;
+
+	bitStream.Write(objectId);
+	bitStream.Write(GAME_MSG::GAME_MSG_REMOVE_PET_FROM_PLAYER);
+
+	// Alpha RemovePetFromPlayer (618, Ser 0x00b3d880): the pet's DB ID; the client drops that entry from its list.
+	bitStream.Write(petDBID);
+
+	if (sysAddr == UNASSIGNED_SYSTEM_ADDRESS) { SEND_PACKET_BROADCAST; }
+	else { SEND_PACKET; }
+}
+
+void GameMessages::SendRegisterPetID(LWOOBJID objectId, LWOOBJID objID, const SystemAddress& sysAddr)
 {
 	CBITSTREAM;
 	CMSGHEADER;
@@ -3897,10 +3921,34 @@ void GameMessages::SendBouncerActiveStatus(LWOOBJID objectId, bool bActive, cons
 	bitStream.Write(objectId);
 	bitStream.Write(GAME_MSG::GAME_MSG_BOUNCER_ACTIVE_STATUS);
 
+	// Alpha BouncerActiveStatus (857, Ser 0x00b874f0): one bit. LWOBouncerComponent (0x00c5e990) just sets its
+	// active flag, so it only affects players entering the phantom afterwards; see SendRequestClientBounce.
 	bitStream.Write(bActive);
 
-	if (sysAddr == UNASSIGNED_SYSTEM_ADDRESS) SEND_PACKET_BROADCAST;
-	SEND_PACKET;
+	if (sysAddr == UNASSIGNED_SYSTEM_ADDRESS) { SEND_PACKET_BROADCAST; }
+	else { SEND_PACKET; }
+}
+
+void GameMessages::SendRequestClientBounce(LWOOBJID bouncerId, LWOOBJID bounceTargetId, const NiPoint3& targetPos, bool bAllBounced, const SystemAddress& sysAddr)
+{
+	CBITSTREAM;
+	CMSGHEADER;
+
+	bitStream.Write(bouncerId);
+	bitStream.Write(GAME_MSG::GAME_MSG_REQUEST_CLIENT_BOUNCE);
+
+	// Alpha RequestClientBounce (852, Ser 0x00b85dc0): target u64, 3 floats, source u64, bit. The bouncer's handler
+	// (LWOBouncerComponent 0x00c5e910) only acts when the source is the bouncer itself and the target is a human
+	// player, then bounces it with the bouncer's own config; the floats are not used.
+	bitStream.Write(bounceTargetId);
+	bitStream.Write(targetPos.x);
+	bitStream.Write(targetPos.y);
+	bitStream.Write(targetPos.z);
+	bitStream.Write(bouncerId);
+	bitStream.Write(bAllBounced);
+
+	if (sysAddr == UNASSIGNED_SYSTEM_ADDRESS) { SEND_PACKET_BROADCAST; }
+	else { SEND_PACKET; }
 }
 
 
@@ -3912,14 +3960,13 @@ void GameMessages::SendSetPetName(LWOOBJID objectId, std::u16string name, LWOOBJ
 	bitStream.Write(objectId);
 	bitStream.Write(GAME_MSG::GAME_MSG_SET_PET_NAME);
 
+	// Alpha SetPetName (621, Ser 0x00b3e260) is the name alone: u32 length + UTF-16. No pet DB ID; the client names
+	// the pet AddPetToPlayer left pending, else the one its current pet DB ID points at.
 	bitStream.Write(static_cast<uint32_t>(name.size()));
 	for (const auto character : name)
 	{
 		bitStream.Write(character);
 	}
-	
-	bitStream.Write(petDBID != LWOOBJID_EMPTY);
-	if (petDBID != LWOOBJID_EMPTY) bitStream.Write(petDBID);
 
 	if (sysAddr == UNASSIGNED_SYSTEM_ADDRESS) SEND_PACKET_BROADCAST;
 	SEND_PACKET;
@@ -3944,8 +3991,11 @@ void GameMessages::SendSetPetNameModerated(LWOOBJID objectId, LWOOBJID petDBID, 
 }
 
 
-void GameMessages::SendPetNameChanged(LWOOBJID objectId, int32_t moderationStatus, std::u16string name, std::u16string ownerName, const SystemAddress& sysAddr) 
+void GameMessages::SendPetNameChanged(LWOOBJID objectId, int32_t moderationStatus, std::u16string name, std::u16string ownerName, const SystemAddress& sysAddr)
 {
+	// Alpha PetNameChanged (623) has no Serialize/Deserialize: it is client-local, never sent over the wire.
+	return;
+
 	CBITSTREAM;
 	CMSGHEADER;
 
@@ -4295,8 +4345,8 @@ void GameMessages::SendDisplayMessageBox(LWOOBJID objectId, bool bShow, LWOOBJID
 
 	// The 0.179.12 alpha DisplayMessageBox has no userData field (Ser 0x00b0a810 ends after text).
 
-	if (sysAddr == UNASSIGNED_SYSTEM_ADDRESS) SEND_PACKET_BROADCAST;
-	SEND_PACKET;
+	if (sysAddr == UNASSIGNED_SYSTEM_ADDRESS) SEND_PACKET_BROADCAST
+	else SEND_PACKET
 }
 
 void GameMessages::SendDisplayChatBubble(LWOOBJID objectId, const std::u16string& text, const SystemAddress& sysAddr)
@@ -5214,6 +5264,9 @@ void GameMessages::HandleFireEventServerSide(RakNet::BitStream* inStream, Entity
 		});
 	}
 
+	// Alpha client scripts may leave senderID empty (see the launchpad above); the player who sent it is the sender.
+	if (sender == nullptr) sender = player;
+
     entity->OnFireEventServerSide(sender, GeneralUtils::UTF16ToWTF8(args), param1, param2, param3);
 }
 
@@ -5398,7 +5451,34 @@ void GameMessages::HandleSetFlag(RakNet::BitStream* inStream, Entity* entity) {
 		if (!character) return;
 
 		character->SetPlayerFlag(iFlagID, bFlag);
+
+		// The alpha client keeps tooltip flags (minimap = 2) in a local mask and mirrors them as SetFlag with the same
+		// id (LWOCharacterComponent::iSendMessage 0x00c62180, cases 409/410): GetTooltipFlag sends SetFlag(id, true)
+		// when its mask bit is set, while SetTooltipFlag sends SetFlag(id, false) whatever the value (the client copies
+		// the new message's default onto itself). So only a 'true' adds to the remembered mask, and nothing clears it.
+		if (iFlagID >= 0 && iFlagID < 64) {
+			Game::logger->Log("GameMessages", "SetFlag %i = %d from client (tooltip range)\n", iFlagID, bFlag);
+			if (bFlag) character->SetTooltipFlag(iFlagID, true);
+		}
 	}
+}
+
+void GameMessages::HandleSetTooltipFlag(RakNet::BitStream* inStream, Entity* entity) {
+	// Alpha SetTooltipFlag (410, Deserialize 0x00af61c0, verified): bit value, then u32 flag id. The client sets these
+	// when a tooltip/help unlock fires (Help{iHelpID = 2} = minimap available) and only restores them from the
+	// "tooltip_flags" save key at login, so the server has to remember them. The client normally handles 410 locally
+	// and reports it through SetFlag (see HandleSetFlag); this covers it arriving over the wire too.
+	bool bFlag{};
+	uint32_t iFlagID{};
+
+	inStream->Read(bFlag);
+	inStream->Read(iFlagID);
+
+	auto* character = entity->GetCharacter();
+	if (character == nullptr) return;
+
+	Game::logger->Log("GameMessages", "SetTooltipFlag %u = %d for %llu\n", iFlagID, bFlag, entity->GetObjectID());
+	character->SetTooltipFlag(iFlagID, bFlag);
 }
 
 void GameMessages::HandleRespondToMission(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr) {
@@ -5561,13 +5641,13 @@ void GameMessages::HandleHasBeenCollected(RakNet::BitStream* inStream, Entity* e
 
 		// Alpha L_NS_FLAG_COLLECTIBLES.lua (LOT 6726): set flag 'flagNum' and, if mission 482 (Flag Explorer,
 		// SCRIPT task, target 6726 x10) is active, progress it. CDClient task type is 1 (script), not 3.
-		if (entity->GetLOT() == 6726) {
+		// The task is set to the number of flags held rather than +1, so a flag picked up again (they come back
+		// on relog) doesn't count twice and ones taken before the mission still count.
+		if (entity->GetLOT() == NsJonnyFlagMissionServer::FlagLOT) {
 			auto* character = player->GetCharacter();
 			const auto flagNum = entity->GetVarAs<int32_t>(u"flagNum");
 			if (character != nullptr && flagNum > 0) character->SetPlayerFlag(flagNum, true);
-			if (missionComponent->GetMissionState(482) == MissionState::MISSION_STATE_ACTIVE) {
-				missionComponent->Progress(MissionTaskType::MISSION_TASK_TYPE_SCRIPT, entity->GetLOT(), entity->GetObjectID());
-			}
+			NsJonnyFlagMissionServer::SyncFlagMission(player);
 		}
 	}
 }
@@ -5833,6 +5913,9 @@ void GameMessages::HandleExhibitPlacement(Entity* player, Entity* exhibit, LWOOB
 	// opens the normal pedestal placement UI. So the mission completes when the model lands on the pedestal.
 	if (auto* missionComponent = player->GetComponent<MissionComponent>()) {
 		missionComponent->Progress(MissionTaskType::MISSION_TASK_TYPE_SHOWCASE_MODEL, 6662, exhibit->GetObjectID());
+		// Pedestal challenges count as interacting with the pedestal, e.g. GF's 381 "Secret Entrance"
+		// (task type 15, target 6406): placing the idol unlocks the Battle Trench survival entrance.
+		missionComponent->Progress(MissionTaskType::MISSION_TASK_TYPE_NON_MISSION_INTERACTION, exhibit->GetLOT(), exhibit->GetObjectID());
 	}
 
 	// Model list for the exhibit: one candidate, the placed blueprint.

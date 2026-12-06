@@ -41,6 +41,7 @@ std::map<LWOMAPID, PerformanceProfile> PerformanceManager::m_Profiles = {
 
 	// GF
 	{ 1300, BATTLE },
+	{ 1301, BATTLE_INSTANCE },
 	{ 1302, BATTLE_INSTANCE },
 	{ 1303, BATTLE_INSTANCE },
 	{ 1350, PROPERTY },

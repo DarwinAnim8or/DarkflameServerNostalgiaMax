@@ -50,6 +50,12 @@ public:
      */
 	void LookupPetSwitch();
 
+	/**
+	 * Asks the clients of players already standing on the pad to bounce (RequestClientBounce): the alpha client
+	 * only bounces on entering the phantom, so activating the bouncer under them did nothing.
+	 */
+	void BouncePlayersOnPad();
+
 private:
     /**
      * Whether this bouncer needs to be activated by a pet

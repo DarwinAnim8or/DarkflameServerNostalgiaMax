@@ -166,6 +166,11 @@ void GameMessageHandler::HandleMessage(RakNet::BitStream* inStream, const System
             break;
         }
         
+        case GAME_MSG_SET_TOOLTIP_FLAG: {
+            GameMessages::HandleSetTooltipFlag(inStream, entity);
+            break;
+        }
+
         case GAME_MSG_HAS_BEEN_COLLECTED: {
             GameMessages::HandleHasBeenCollected(inStream, entity);
             break;
@@ -174,6 +179,9 @@ void GameMessageHandler::HandleMessage(RakNet::BitStream* inStream, const System
 		case GAME_MSG_PLAYER_LOADED: {
 			GameMessages::SendRestoreToPostLoadStats(entity, sysAddr);
 			entity->SetPlayerReadyForUpdates();
+
+			// The alpha client doesn't restore player flags from its save data; replay them (factions, tutorials, ...).
+			if (auto* character = entity->GetCharacter()) character->SendFlagsToClient();
 			
 			auto* player = dynamic_cast<Player*>(entity);
 			if (player != nullptr)

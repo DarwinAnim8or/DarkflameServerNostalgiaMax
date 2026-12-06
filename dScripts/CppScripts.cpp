@@ -27,6 +27,7 @@
 #include "ActSharkPlayerDeathTrigger.h"
 #include "BaseEnemyMech.h"
 #include "ZoneAgSurvival.h"
+#include "ZoneGfSurvival.h"
 #include "AgBusDoor.h"
 #include "MaestromExtracticatorServer.h"
 #include "NpcWispServer.h"
@@ -74,6 +75,7 @@
 #include "AgStagePlatforms.h"
 #include "NsConcertInstrument.h"
 #include "NsJohnnyMissionServer.h"
+#include "NsJonnyFlagMissionServer.h"
 #include "StinkyFishTarget.h"
 #include "ZoneNsProperty.h"
 #include "ZoneNsMedProperty.h"
@@ -272,6 +274,8 @@
 #include "AgSurvivalStromling.h"
 #include "AgSurvivalMech.h"
 #include "AgSurvivalSpiderling.h"
+#include "GfSurvivalEnemies.h"
+#include "GfReneeServer.h"
 
 //Big bad global bc this is a namespace and not a class:
 InvalidScript* invalidToReturn = new InvalidScript();
@@ -323,6 +327,8 @@ CppScripts::Script* CppScripts::GetScript(Entity* parent, const std::string& scr
 		script = new BaseEnemyMech();
 	else if (scriptName == "scripts\\zone\\AG\\L_ZONE_AG_SURVIVAL.lua")
 		script = new ZoneAgSurvival();
+	else if (scriptName == "scripts\\zone\\GF\\L_ZONE_GF_SURVIVAL_INSTANCE.lua")
+		script = new ZoneGfSurvival();
 	else if (scriptName == "scripts\\02_server\\Objects\\L_BUFF_STATION_SERVER.lua")
 		script = new AgSurvivalBuffStation();
 	else if (scriptName == "scripts\\ai\\AG\\L_AG_BUS_DOOR.lua")
@@ -422,7 +428,7 @@ CppScripts::Script* CppScripts::GetScript(Entity* parent, const std::string& scr
 	else if (scriptName == "scripts\\ai\\NS\\L_NS_CONCERT_INSTRUMENT_QB.lua")
 	    script = new NsConcertInstrument();
 	else if (scriptName == "scripts\\ai\\NS\\L_NS_JONNY_FLAG_MISSION_SERVER.lua")
-	    script = new NsJohnnyMissionServer();
+	    script = new NsJonnyFlagMissionServer(); // alpha mission 482; NsJohnnyMissionServer is 1.10's 773-777
 	else if (scriptName == "scripts\\02_server\\Objects\\L_STINKY_FISH_TARGET.lua")
 	    script = new StinkyFishTarget();
 	else if (scriptName == "scripts\\zone\\PROPERTY\\NS\\L_ZONE_NS_PROPERTY.lua")
@@ -770,6 +776,14 @@ CppScripts::Script* CppScripts::GetScript(Entity* parent, const std::string& scr
 	    script = new AgSurvivalMech();
 	else if (scriptName == "scripts\\02_server\\Enemy\\Survival\\L_AG_SURVIVAL_DARK_SPIDERLING.lua")
 	    script = new AgSurvivalSpiderling();
+	else if (scriptName == "scripts\\ai\\GF\\Survival\\L_GF_SURVIVAL_DARKLING_PIRATE.lua")
+	    script = new GfSurvivalPirate();
+	else if (scriptName == "scripts\\ai\\GF\\Survival\\L_GF_SURVIVAL_DARKLING_CAPTAIN.lua")
+	    script = new GfSurvivalAdmiral();
+	else if (scriptName == "scripts\\ai\\GF\\Survival\\L_GF_SURVIVAL_DARKLING_APE.lua")
+	    script = new GfSurvivalApe();
+	else if (scriptName == "scripts\\ai\\AG\\L_AG_SENTINEL_GUARD.lua")
+	    script = new GfReneeServer(); // shared with the Epsilon NPCs; only acts for Renee
 
 	// Scripted equipment
 	else if (scriptName == "scripts\\EquipmentScripts\\Sunflower.lua")

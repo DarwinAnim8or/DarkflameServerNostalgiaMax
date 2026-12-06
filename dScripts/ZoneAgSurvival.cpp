@@ -125,3 +125,8 @@ std::map<uint32_t, uint32_t> ZoneAgSurvival::GetMissionsToUpdate() {
         { 1865, 180 }
     };
 }
+
+// Alpha L_ZONE_AG_SURVIVAL.lua gConstants returnZone = 1100, returnLoc = { x = 125, y = 376, z = -175 }
+std::pair<LWOMAPID, NiPoint3> ZoneAgSurvival::GetReturnLocation() {
+    return { 1100, NiPoint3(125.0f, 376.0f, -175.0f) };
+}

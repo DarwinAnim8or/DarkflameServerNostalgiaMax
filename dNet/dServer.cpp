@@ -179,6 +179,14 @@ static bool ConvertToAlphaGameMessage(RakNet::BitStream* in, RakNet::BitStream& 
 	uint16_t gameMsgID;
 	memcpy(&gameMsgID, data + headerSize + 8, sizeof(gameMsgID));
 
+	// The alpha client's IDs end at 1209 (UpdateChatMode). Live-only messages are written with GAME_MSG::END
+	// (1210) as a placeholder; they have no alpha counterpart, so never send them.
+	if (gameMsgID > 1209) {
+		droppedID = gameMsgID;
+		dropped = true;
+		return false;
+	}
+
 	// The alpha client has almost no checks when parsing a payload, so a 1.10.64-layout payload crashes
 	// it. Only send payload messages whose writer has been converted (see AlphaGameMessages.h).
 	if (AlphaGameMessages::HasPayload(gameMsgID) && !AlphaGameMessages::IsVerified(gameMsgID)) {

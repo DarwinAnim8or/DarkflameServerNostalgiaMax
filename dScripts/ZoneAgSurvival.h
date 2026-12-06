@@ -7,4 +7,5 @@ class ZoneAgSurvival : public BaseSurvivalServer {
     SpawnerNetworks GetSpawnerNetworks() override;
     MobSets GetMobSets() override;
     std::map<uint32_t, uint32_t> GetMissionsToUpdate() override;
+    std::pair<LWOMAPID, NiPoint3> GetReturnLocation() override;
 };

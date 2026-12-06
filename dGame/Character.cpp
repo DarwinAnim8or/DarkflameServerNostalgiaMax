@@ -16,6 +16,7 @@
 #include "Zone.h"
 #include "ChatPackets.h"
 #include "Inventory.h"
+#include "NsJonnyFlagMissionServer.h"
 
 Character::Character(uint32_t id, User* parentUser) {
 	//First load the name, etc:
@@ -206,6 +207,9 @@ void Character::DoQuickXMLDataParse() {
 		character->QueryAttribute("cc", &m_Coins);
         character->QueryAttribute("gm", &m_GMLevel);
 
+		m_TooltipFlags = 0;
+		character->QueryUnsigned64Attribute("tf", &m_TooltipFlags);
+
 		uint64_t lzidConcat = 0;
 		if (character->FindAttribute("lzid")) {
 			character->QueryAttribute("lzid", &lzidConcat);
@@ -324,6 +328,7 @@ void Character::SaveXMLToDatabase() {
     if (character) {
         character->SetAttribute("gm", m_GMLevel);
 		character->SetAttribute("cc", m_Coins);
+		character->SetAttribute("tf", m_TooltipFlags);
 
 		// lzid garbage, binary concat of zoneID, zoneInstance and zoneClone
 		if (Game::server->GetZoneID() != 0) {
@@ -456,6 +461,29 @@ void Character::SetPlayerFlag(const uint32_t flagId, const bool value) {
     GameMessages::SendNotifyClientFlagChange(m_ObjectID, flagId, value, m_ParentUser->GetSystemAddress());
 }
 
+void Character::SendFlagsToClient() const {
+	if (m_ParentUser == nullptr) return;
+
+	uint32_t sent = 0;
+	for (const auto& chunk : m_PlayerFlags) {
+		for (uint32_t bit = 0; bit < 64; bit++) {
+			if ((chunk.second & (1ULL << bit)) == 0) continue;
+			GameMessages::SendNotifyClientFlagChange(m_ObjectID, chunk.first * 64 + bit, true, m_ParentUser->GetSystemAddress());
+			sent++;
+		}
+	}
+
+	Game::logger->Log("Character", "Sent %u player flags to the client\n", sent);
+}
+
+void Character::SetTooltipFlag(const uint32_t flagId, const bool value) {
+	if (flagId >= 64) return;
+
+	const auto bit = 1ULL << flagId;
+	if (value) m_TooltipFlags |= bit;
+	else m_TooltipFlags &= ~bit;
+}
+
 bool Character::GetPlayerFlag(const uint32_t flagId) const {
 	// Calculate the index first
 	const auto flagIndex = uint32_t(std::floor(flagId / 64));
@@ -541,6 +569,9 @@ void Character::OnZoneLoad()
 			SetPlayerFlag(33, true);
 		}
 	}
+
+	// Repair Flag Explorer (482) for saves that picked flags up before accepting it and got stuck.
+	NsJonnyFlagMissionServer::SyncFlagMission(m_OurEntity);
 
 	const auto maxGMLevel = m_ParentUser->GetMaxGMLevel();
 

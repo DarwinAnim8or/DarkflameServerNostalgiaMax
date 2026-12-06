@@ -420,6 +420,23 @@ public:
 	bool GetPlayerFlag(uint32_t flagId) const;
 
 	/**
+	 * Sends every set player flag to the client as NotifyClientFlagChange. The alpha client keeps its own flag
+	 * store (read by Lua GetFlag and flag preconditions) but has no flag save key, so it starts empty each login.
+	 */
+	void SendFlagsToClient() const;
+
+	/**
+	 * Sets an alpha tooltip flag (SetTooltipFlag, e.g. 2 = minimap available). The alpha client keeps these as a
+	 * 64-bit mask (LWOCharacterComponent +0xc0) restored from the "tooltip_flags" save key; saved as char@tf.
+	 */
+	void SetTooltipFlag(uint32_t flagId, bool value);
+
+	/**
+	 * @return the raw 64-bit tooltip flag mask
+	 */
+	uint64_t GetTooltipFlags() const { return m_TooltipFlags; }
+
+	/**
 	 * Notifies the character that they're now muted
 	 */
 	void SendMuteNotice() const;
@@ -595,6 +612,11 @@ private:
      * The gameplay flags this character has (not just true values)
      */
     std::unordered_map<uint32_t, uint64_t> m_PlayerFlags;
+
+    /**
+     * Alpha tooltip flag mask (bit n = tooltip flag n), persisted as char@tf
+     */
+    uint64_t m_TooltipFlags = 0;
 
     /**
      * The character XML belonging to this character

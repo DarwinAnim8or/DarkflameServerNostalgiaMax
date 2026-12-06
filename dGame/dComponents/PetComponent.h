@@ -14,6 +14,11 @@ enum class PetAbilityType
 };
 
 /**
+ * Alpha "Pet Inventory Item": what a tamed pet is in the backpack, its subkey being the pet's DB ID.
+ */
+const LOT LOT_PET_INVENTORY_ITEM = 3903;
+
+/**
  * Represents an entity that is a pet. This pet can be tamed and consequently follows the tamer around, allowing it
  * to dig for treasure and activate pet bouncers.
  */

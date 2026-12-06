@@ -36,12 +36,10 @@ ScriptedActivityComponent::ScriptedActivityComponent(Entity* parent, int activit
         const auto& transferOverride = parent->GetVar<std::u16string>(u"transferZoneID");
         if (!transferOverride.empty()) {
             m_ActivityInfo.instanceMapID = std::stoi(GeneralUtils::UTF16ToWTF8(transferOverride));
-
-			// TODO: LU devs made me do it (for some reason cannon cove instancer is marked to go to GF survival)
-			// NOTE: 1301 is GF survival
-			if (m_ActivityInfo.instanceMapID == 1301) {
-			    m_ActivityInfo.instanceMapID = 1302;
-			}
+		} else if (parent->GetLOT() == 6708) {
+			// Alpha GF survival instancer shares AG survival's activity 5 (map 1101); its client
+			// script transfers to 1301 and the GF level sets no transferZoneID override.
+			m_ActivityInfo.instanceMapID = 1301;
 		}
 	}
 
@@ -267,7 +265,9 @@ void ScriptedActivityComponent::RemoveLobby(Lobby* lobby) {
 
 bool ScriptedActivityComponent::HasLobby() const {
     // If the player is not in the world he has to be, create a lobby for the transfer
-    return m_ActivityInfo.instanceMapID != UINT_MAX && m_ActivityInfo.instanceMapID != Game::server->GetZoneID();
+    // Alpha rows such as 41 (GF Survival, run by zone 1301's control object) leave instanceMapID NULL, read as 0:
+    // that means "played here", not a transfer to map 0, which drops the player to character select.
+    return m_ActivityInfo.instanceMapID != 0 && m_ActivityInfo.instanceMapID != UINT_MAX && m_ActivityInfo.instanceMapID != Game::server->GetZoneID();
 }
 
 bool ScriptedActivityComponent::IsValidActivity(Entity* player) {

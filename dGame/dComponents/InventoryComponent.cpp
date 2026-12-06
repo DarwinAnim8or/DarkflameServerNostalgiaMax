@@ -600,6 +600,19 @@ void InventoryComponent::LoadXml(tinyxml2::XMLDocument* document)
 		return;
 	}
 
+	struct MisplacedPet
+	{
+		LWOOBJID id;
+		LOT lot;
+		uint32_t count;
+		bool bound;
+		std::vector<LDFBaseData*> config;
+		LWOOBJID parent;
+		LWOOBJID subKey;
+	};
+
+	std::vector<MisplacedPet> misplacedPets;
+
 	bag = items->FirstChildElement();
 
 	while (bag != nullptr)
@@ -657,6 +670,16 @@ void InventoryComponent::LoadXml(tinyxml2::XMLDocument* document)
 				config.push_back(moduleAssembly);
 			}
 			
+			// Pets tamed before pet items moved to the models inventory: place them there once every bag is loaded.
+			if (lot == LOT_PET_INVENTORY_ITEM && inventory->GetType() != MODELS)
+			{
+				misplacedPets.push_back({ id, lot, count, bound, config, parent, subKey });
+
+				itemElement = itemElement->NextSiblingElement();
+
+				continue;
+			}
+
 			const auto* item = new Item(id, lot, inventory, slot, count, bound, config, parent, subKey);
 
 			if (equipped)
@@ -672,6 +695,22 @@ void InventoryComponent::LoadXml(tinyxml2::XMLDocument* document)
 		}
 
 		bag = bag->NextSiblingElement();
+	}
+
+	auto* models = GetInventory(MODELS);
+
+	for (const auto& pet : misplacedPets)
+	{
+		auto slot = models->FindEmptySlot();
+
+		if (slot == -1)
+		{
+			models->SetSize(models->GetSize() + 1);
+
+			slot = models->FindEmptySlot();
+		}
+
+		new Item(pet.id, pet.lot, models, slot, pet.count, pet.bound, pet.config, pet.parent, pet.subKey);
 	}
 
 	for (const auto inventory : m_Inventories)
@@ -1374,6 +1413,9 @@ void InventoryComponent::SpawnPet(Item* item)
 
 	EntityInfo info {};
 	info.lot = item->GetLot();
+	// Alpha pets are held as LOT 3903 "Pet Inventory Item"s; spawn the pet the subkey stands for.
+	const auto& databasePet = GetDatabasePet(item->GetSubKey());
+	if (databasePet.lot != LOT_NULL) info.lot = databasePet.lot;
 	info.pos = m_Parent->GetPosition();
 	info.rot = NiQuaternion::IDENTITY;
 	info.spawnerID = m_Parent->GetObjectID();
@@ -1390,7 +1432,7 @@ void InventoryComponent::SpawnPet(Item* item)
 	EntityManager::Instance()->ConstructEntity(pet);
 }
 
-void InventoryComponent::SetDatabasePet(LWOOBJID id, const DatabasePet& data) 
+void InventoryComponent::SetDatabasePet(LWOOBJID id, const DatabasePet& data)
 {
 	m_Pets.insert_or_assign(id, data);
 }

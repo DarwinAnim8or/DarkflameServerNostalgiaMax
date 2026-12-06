@@ -110,6 +110,8 @@ static std::vector<LDFBaseData*> BuildAlphaSaveData(const std::string& xmlData) 
 		data.push_back(new LDFData<bool>(key("gm"), gmLevel > 0));
 		data.push_back(new LDFData<int32_t>(key("gmlevel"), gmLevel));
 		data.push_back(new LDFData<uint32_t>(key("time"), character->UnsignedAttribute("time")));
+		// "tooltip_flags" (int64 -> +0xc0): tooltip unlocks such as the minimap (flag 2); saved as "tf".
+		data.push_back(new LDFData<uint64_t>(key("tooltip_flags"), character->Unsigned64Attribute("tf")));
 
 		// "player_last_custom_build_parts" (wstring, LoadConfigData -> +0x12c): the last launched rocket, read back with
 		// GetLastCustomBuild by the landing sequence. Saved as "lcbp"; older saves used 1.10's '+' separator.

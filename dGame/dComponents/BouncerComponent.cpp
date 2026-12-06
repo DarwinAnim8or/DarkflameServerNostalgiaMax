@@ -7,6 +7,10 @@
 #include "dLogger.h"
 #include "GameMessages.h"
 #include <BitStream.h>
+#include <set>
+#include "PhantomPhysicsComponent.h"
+#include "Player.h"
+#include "dpEntity.h"
 
 BouncerComponent::BouncerComponent(Entity* parent) : Component(parent) {
 	m_PetEnabled = false;
@@ -52,12 +56,58 @@ void BouncerComponent::SetPetBouncerEnabled(bool value)
 	if (value)
 	{
 		GameMessages::SendPlayFXEffect(m_Parent->GetObjectID(), 1513, u"create", "PetOnSwitch", LWOOBJID_EMPTY, 1, 1, true);
+
+		BouncePlayersOnPad();
 	}
 	else
 	{
 		GameMessages::SendStopFXEffect(m_Parent, true, "PetOnSwitch");
 	}
 	
+}
+
+void BouncerComponent::BouncePlayersOnPad()
+{
+	// The client's LWOBouncerComponent only bounces on phantom *enter* while active (0x00c5e210); activating it
+	// (BouncerActiveStatus) just sets a flag. A player already standing on the pad when the pet steps on the switch
+	// never re-enters, so they had to jump. Ask each such player's client to bounce (RequestClientBounce), as the
+	// server did on live.
+	const auto& padPosition = m_Parent->GetPosition();
+
+	std::set<LWOOBJID> inside;
+
+	auto* phantom = m_Parent->GetComponent<PhantomPhysicsComponent>();
+	if (phantom != nullptr && phantom->GetdpEntity() != nullptr)
+	{
+		for (const auto& pair : phantom->GetdpEntity()->GetCurrentlyCollidingObjects())
+		{
+			inside.insert(pair.first);
+		}
+	}
+
+	for (auto* player : Player::GetAllPlayers())
+	{
+		const auto& position = player->GetPosition();
+		const auto dx = position.x - padPosition.x;
+		const auto dz = position.z - padPosition.z;
+		const auto dy = position.y - padPosition.y;
+
+		// The pad's phantom asset is not loaded server-side (it gets a 2x2x2 placeholder), so also take anyone
+		// standing on or just above the pad.
+		if (dx * dx + dz * dz <= 3.5f * 3.5f && dy >= -1.0f && dy <= 4.0f)
+		{
+			inside.insert(player->GetObjectID());
+		}
+	}
+
+	for (const auto id : inside)
+	{
+		auto* entity = EntityManager::Instance()->GetEntity(id);
+
+		if (entity == nullptr || !entity->IsPlayer()) continue;
+
+		GameMessages::SendRequestClientBounce(m_Parent->GetObjectID(), id, entity->GetPosition(), false, entity->GetSystemAddress());
+	}
 }
 
 bool BouncerComponent::GetPetEnabled() const

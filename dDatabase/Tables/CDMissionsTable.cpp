@@ -59,6 +59,9 @@ CDMissionsTable::CDMissionsTable() {
 		entry.requirement_mission = tableData.getIntField(38, int{});
 		entry.time_limit = tableData.getIntField(39, int{});
 		entry.isMission = tableData.getIntField(40, bool{});
+		// The alpha data marks its achievements (e.g. 381 "Secret Entrance", the survival ones) isMission=1;
+		// they are the rows nobody offers or takes back. Treat those as achievements so they auto-track.
+		if (entry.isMission && entry.offer_objectID <= 0 && entry.target_objectID <= 0) entry.isMission = false;
 		entry.missionIconID = tableData.getIntField(41, int{});
 		this->m_entries.push_back(entry);
 		tableData.nextRow();

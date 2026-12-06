@@ -282,6 +282,7 @@ eInventoryType Inventory::FindInventoryTypeForLot(const LOT lot)
 	case ITEM_TYPE_MODEL:
 	case ITEM_TYPE_VEHICLE:
 	case ITEM_TYPE_LOOT_MODEL:
+	case ITEM_TYPE_PET_INVENTORY_ITEM: // alpha LOT 3903, a tamed pet: lives with the models, as pets do in live
 		return MODELS;
 		
 	case ITEM_TYPE_HAT:
@@ -297,7 +298,6 @@ eInventoryType Inventory::FindInventoryTypeForLot(const LOT lot)
 	case ITEM_TYPE_CHEST:
 	case ITEM_TYPE_EGG:
 	case ITEM_TYPE_PET_FOOD:
-	case ITEM_TYPE_PET_INVENTORY_ITEM:
 	case ITEM_TYPE_PACKAGE:
 	case ITEM_TYPE_CURRENCY:
 		return ITEMS;

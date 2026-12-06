@@ -111,8 +111,8 @@ void MissionOfferComponent::OfferMissions(Entity* entity, const uint32_t specifi
         return;
     }
 
-    // Turn-ins first, and alone: the alpha client handles one offer at a time and showed whichever arrived first, so a
-    // mission ready to complete here (e.g. Wisp Lee's 311 at Epsilon) was hidden behind the NPC's own next mission.
+    // Turn-ins first, and alone: the alpha client handles one offer at a time, so a mission ready to complete here
+    // (e.g. Wisp Lee's 311 at Epsilon) was hidden behind the NPC's own next mission.
     if (specifiedMissionId <= 0)
     {
         for (auto* offeredMission : this->offeredMissions)
@@ -159,9 +159,8 @@ void MissionOfferComponent::OfferMissions(Entity* entity, const uint32_t specifi
             {
                 GameMessages::SendOfferMission(entity->GetObjectID(), entity->GetSystemAddress(), missionId, m_Parent->GetObjectID());
 
-                offered.push_back(missionId);
-
-                continue;
+                // Alpha: one offer per interaction (see the comment at the end of this loop).
+                return;
             }
         }
     	
@@ -260,6 +259,11 @@ void MissionOfferComponent::OfferMissions(Entity* entity, const uint32_t specifi
         else if (std::find(offered.begin(), offered.end(), missionId) == offered.end() && offeredMission->GetOfferMission())
         {
 	        GameMessages::SendOfferMission(entity->GetObjectID(), entity->GetSystemAddress(), missionId, m_Parent->GetObjectID());
+
+            // Alpha: the client has no mission chooser and keeps only the last offer it receives, so sending every
+            // eligible mission showed the NPC's last one (Coalessa offered 506 "Master Pet Tamer" over 110 "Tame a
+            // Pet"). Send only the first, in mission-ID order; the next becomes the offer once this one is done.
+            return;
         }
     }
 }

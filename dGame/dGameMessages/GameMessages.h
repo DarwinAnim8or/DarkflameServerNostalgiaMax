@@ -322,6 +322,8 @@ namespace GameMessages {
 
 	void SendAddPetToPlayer(LWOOBJID objectId, int32_t iElementalType, std::u16string name, LWOOBJID petDBID, LOT petLOT, const SystemAddress& sysAddr);
 
+	void SendRemovePetFromPlayer(LWOOBJID objectId, LWOOBJID petDBID, const SystemAddress& sysAddr);
+
 	void SendRegisterPetID(LWOOBJID objectId, LWOOBJID objID, const SystemAddress& sysAddr);
 
 	void SendRegisterPetDBID(LWOOBJID objectId, LWOOBJID petDBID, const SystemAddress& sysAddr);
@@ -335,6 +337,8 @@ namespace GameMessages {
 	void SendPlayEmote(LWOOBJID objectId, int32_t emoteID, LWOOBJID target, const SystemAddress& sysAddr);
 
 	void SendBouncerActiveStatus(LWOOBJID objectId, bool bActive, const SystemAddress& sysAddr);
+
+	void SendRequestClientBounce(LWOOBJID bouncerId, LWOOBJID bounceTargetId, const NiPoint3& targetPos, bool bAllBounced, const SystemAddress& sysAddr);
 
 	void SendSetPetName(LWOOBJID objectId, std::u16string name, LWOOBJID petDBID, const SystemAddress& sysAddr);
 
@@ -477,6 +481,7 @@ namespace GameMessages {
     void HandlePlayEmote(RakNet::BitStream* inStream, Entity* entity);
 	void HandleModularBuildConvertModel(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);
     void HandleSetFlag(RakNet::BitStream* inStream, Entity* entity);
+    void HandleSetTooltipFlag(RakNet::BitStream* inStream, Entity* entity);
     void HandleRespondToMission(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);
     void HandleMissionDialogOK(RakNet::BitStream* inStream, Entity* entity);
     void HandleRequestLinkedMission(RakNet::BitStream* inStream, Entity* entity);

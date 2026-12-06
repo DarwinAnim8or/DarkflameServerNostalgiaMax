@@ -2,6 +2,8 @@
 #include "GameMessages.h"
 #include "BrickDatabase.h"
 #include "CDClientDatabase.h"
+#include "CDClientManager.h"
+#include "CDComponentsRegistryTable.h"
 #include "ChatPackets.h"
 #include "EntityManager.h"
 #include "Character.h"
@@ -247,11 +249,22 @@ void PetComponent::OnUse(Entity* originator)
 
     m_Parent->SetRotation(NiQuaternion::LookAt(petPosition, originatorPosition));
 
+    // Where the tamer is made to stand. The alpha client only lets bricks be picked while the pet is still the
+    // player's interaction (LWOPlayerPetTamingComponent::SelectPiece is reached through
+    // LWOCharacterComponent::HandleMouseNonInteraction, which asks the interaction target for GetInteraction == 4),
+    // and LWOCharacterComponent::CheckForInteractions (0x00c669a0) ends that interaction every 500 ms once the 3D
+    // distance to the pet exceeds its interaction distance: the object's interaction_distance, else 16. At 15 units,
+    // plus any height difference, the tamer was out of range right after the teleport and no brick could be clicked.
+    // The puzzle sits halfway between player and pet, so standing closer costs nothing.
     float interactionDistance = m_Parent->GetVar<float>(u"interaction_distance");
 
     if (interactionDistance <= 0)
     {
-        interactionDistance = 15;
+        interactionDistance = 10;
+    }
+    else
+    {
+        interactionDistance *= 0.65f;
     }
 
     auto position = originatorPosition;
@@ -282,17 +295,19 @@ void PetComponent::OnUse(Entity* originator)
 
         float y = dpWorld::Instance().GetHeightAtPoint(attempt);
 
-        while (std::abs(y - petPosition.y) > 4 && interactionDistance > 10)
+        // Step in toward the pet while the spot is on a different level. This stepped from the player along the
+        // pet's facing, which could land anywhere, including out of the client's interaction range.
+        while (std::abs(y - petPosition.y) > 4 && interactionDistance > 4)
         {
-            const NiPoint3 forward = m_Parent->GetRotation().GetForwardVector();
-
-            attempt = originatorPosition + forward * interactionDistance;
-        
-            y = dpWorld::Instance().GetHeightAtPoint(attempt);
-
             interactionDistance -= 0.5f;
+
+            attempt = petPosition + forward * interactionDistance;
+
+            y = dpWorld::Instance().GetHeightAtPoint(attempt);
         }
 
+        // attempt.y is still the pet's height (forward has no y); stand the tamer on the navmesh instead.
+        attempt.y = y;
         position = attempt;
     }
     else
@@ -333,6 +348,11 @@ void PetComponent::OnUse(Entity* originator)
 
     m_Tamer = originator->GetObjectID();
     SetStatus(5);
+
+    // m_Timer was the wander countdown until now, and with a tamer set Update treats it as the taming time limit:
+    // left running it failed the minigame a few seconds in. Live set the limit on StartServerPetMinigameTimer, which
+    // the alpha client never sends (it runs its own "UpdateTamingTimer"), so no server limit until one is ported.
+    m_Timer = 0;
 
     currentActivities.insert_or_assign(m_Tamer, m_Parent->GetObjectID());
 
@@ -673,29 +693,51 @@ void PetComponent::NotifyTamingBuildSuccess(NiPoint3 position)
     std::string petName = tamer->GetCharacter()->GetName();
     petName += "'s Pet";
 
+    // Alpha: AddPetToPlayer is what opens the naming dialog (LWOPetControlComponent::iSendMessage 0x00cfa080 case
+    // 0x269 toggles "TogglePetNaming"); the client answers with RequestSetPetName.
     GameMessages::SendAddPetToPlayer(m_Tamer, 0, GeneralUtils::ASCIIToUTF16(petName), petSubKey, m_Parent->GetLOT(), tamer->GetSystemAddress());
-    
+
     GameMessages::SendRegisterPetID(m_Tamer, m_Parent->GetObjectID(), tamer->GetSystemAddress());
 
     GameMessages::SendRegisterPetDBID(m_Tamer, petSubKey, tamer->GetSystemAddress());
-    
-    inventoryComponent->AddItem(m_Parent->GetLOT(), 1, MODELS, {}, LWOOBJID_EMPTY, true, false, petSubKey);
-    auto* item = inventoryComponent->FindItemBySubKey(petSubKey, MODELS);
-    
-    if (item == nullptr)
-    {
-        return;
-    }
 
     DatabasePet databasePet {};
-    
+
     databasePet.lot = m_Parent->GetLOT();
-    databasePet.moderationState = 1;
+    // Approved, so Activate below keeps this name instead of reloading a (missing) moderation entry and sending the
+    // client an empty SetPetName, which would commit the pending pet nameless before the player names it.
+    databasePet.moderationState = 2;
     databasePet.name = petName;
 
     inventoryComponent->SetDatabasePet(petSubKey, databasePet);
 
-    Activate(item, false);
+    // Alpha pet LOTs (e.g. 3054 Cat Pet) have no item component. A tamed pet is instead a LOT 3903 "Pet Inventory
+    // Item" whose subkey is the pet DB ID: LWOInventoryComponent::GetItemDetails (0x00cc5070) special-cases 3903 and
+    // FillinDetailsPet (0x00cc4c40) looks the subkey up in the pet list (GetLotForPetByDBID / GetNameForPetByDBID)
+    // for the pet's name and icon. Using it (Item::UseNonEquip) summons the pet by that subkey.
+    const auto petItemLot = CDClientManager::Instance()->GetTable<CDComponentsRegistryTable>("ComponentsRegistry")->GetByIDAndType(m_Parent->GetLOT(), COMPONENT_TYPE_ITEM, -1) != -1
+        ? m_Parent->GetLOT()
+        : LOT_PET_INVENTORY_ITEM;
+
+    inventoryComponent->AddItem(petItemLot, 1, INVALID, {}, LWOOBJID_EMPTY, true, false, petSubKey);
+    Item* item = inventoryComponent->FindItemBySubKey(petSubKey);
+
+    if (item != nullptr)
+    {
+        Activate(item, false);
+    }
+    else
+    {
+        inventoryComponent->DespawnPet();
+
+        m_Owner = m_Tamer;
+        m_OwnerName = tamer->GetCharacter()->GetName();
+        m_Name = petName;
+        activePets[m_Owner] = m_Parent->GetObjectID();
+        m_Timer = 3;
+
+        EntityManager::Instance()->SerializeEntity(m_Parent);
+    }
 
     m_Timer = 0;
 
@@ -740,11 +782,25 @@ void PetComponent::RequestSetPetName(std::u16string name)
         {
             auto* owner = GetOwner();
 
-            m_ModerationStatus = 1; // Pending
-            m_Name = "";
+            if (owner == nullptr) return;
 
-            //Save our pet's new name to the db:
             SetPetNameForModeration(GeneralUtils::UTF16ToWTF8(name));
+
+            m_ModerationStatus = 2;
+            m_Name = GeneralUtils::UTF16ToWTF8(name);
+            m_Parent->SetVar<std::string>(u"npcName", m_Name);
+
+            auto* ownerInventory = owner->GetComponent<InventoryComponent>();
+            if (ownerInventory != nullptr)
+            {
+                auto databasePet = ownerInventory->GetDatabasePet(m_DatabaseId);
+                if (databasePet.lot != LOT_NULL)
+                {
+                    databasePet.name = m_Name;
+                    databasePet.moderationState = m_ModerationStatus;
+                    ownerInventory->SetDatabasePet(m_DatabaseId, databasePet);
+                }
+            }
 
             GameMessages::SendSetPetName(m_Owner, GeneralUtils::ASCIIToUTF16(m_Name), m_DatabaseId, owner->GetSystemAddress());
             GameMessages::SendSetPetNameModerated(m_Owner, m_DatabaseId, m_ModerationStatus, owner->GetSystemAddress());
@@ -771,16 +827,28 @@ void PetComponent::RequestSetPetName(std::u16string name)
         return;
     }
 
-    m_ModerationStatus = 1; // Pending
-    m_Name = "";
-
-    //Save our pet's new name to the db:
+    // Alpha has no pet name moderation: the name given is used at once (see SetPetNameForModeration).
     SetPetNameForModeration(GeneralUtils::UTF16ToWTF8(name));
+
+    m_ModerationStatus = 2;
+    m_Name = GeneralUtils::UTF16ToWTF8(name);
+
+    // Keep the saved pet in step, so the name comes back with it.
+    auto databasePet = inventoryComponent->GetDatabasePet(m_DatabaseId);
+    if (databasePet.lot != LOT_NULL)
+    {
+        databasePet.name = m_Name;
+        databasePet.moderationState = m_ModerationStatus;
+        inventoryComponent->SetDatabasePet(m_DatabaseId, databasePet);
+    }
+
+    // Only construction carries the object name, so this reaches players who load the pet from now on.
+    m_Parent->SetVar<std::string>(u"npcName", m_Name);
 
     EntityManager::Instance()->SerializeEntity(m_Parent);
 
+    // Alpha SetPetName (621) names the pet AddPetToPlayer left pending; once is enough.
     GameMessages::SendSetPetName(m_Tamer, GeneralUtils::ASCIIToUTF16(m_Name), m_DatabaseId, tamer->GetSystemAddress());
-    GameMessages::SendSetPetName(m_Tamer, GeneralUtils::ASCIIToUTF16(m_Name), LWOOBJID_EMPTY, tamer->GetSystemAddress());
     GameMessages::SendPetNameChanged(m_Parent->GetObjectID(), m_ModerationStatus, GeneralUtils::ASCIIToUTF16(m_Name), GeneralUtils::ASCIIToUTF16(m_OwnerName), UNASSIGNED_SYSTEM_ADDRESS);
     GameMessages::SendSetPetNameModerated(m_Tamer, m_DatabaseId, m_ModerationStatus, tamer->GetSystemAddress());
 
@@ -1000,6 +1068,10 @@ void PetComponent::Activate(Item* item, bool registerPet)
 
     m_OwnerName = owner->GetCharacter()->GetName();
 
+    // The construction packet's name field becomes the object's name on the client (LWOGameObject::LoadDataFromTemplate
+    // 0x009d3d70 prefers the per-object "name" over the template's), so the pet shows its own name, not "Cat Pet".
+    m_Parent->SetVar<std::string>(u"npcName", m_Name);
+
     if (updatedModerationStatus)
     {
         GameMessages::SendSetPetName(m_Owner, GeneralUtils::ASCIIToUTF16(m_Name), m_DatabaseId, owner->GetSystemAddress());
@@ -1018,8 +1090,8 @@ void PetComponent::Activate(Item* item, bool registerPet)
 
     if (registerPet)
     {
-        GameMessages::SendAddPetToPlayer(m_Owner, 0, GeneralUtils::ASCIIToUTF16(m_Name), m_DatabaseId, m_Parent->GetLOT(), owner->GetSystemAddress());
-
+        // No AddPetToPlayer here: in alpha it always opens the naming dialog (LWOPetControlComponent 0x00cfa080,
+        // case 0x269), so it is only sent when a pet is first tamed. RegisterPetID alone makes it the active pet.
         GameMessages::SendRegisterPetID(m_Owner, m_Parent->GetObjectID(), owner->GetSystemAddress());
 
         GameMessages::SendRegisterPetDBID(m_Owner, m_DatabaseId, owner->GetSystemAddress());
@@ -1041,9 +1113,9 @@ void PetComponent::Deactivate()
     auto* owner = GetOwner();
 
     if (owner == nullptr) return;
-    
-    GameMessages::SendAddPetToPlayer(m_Owner, 0, u"", LWOOBJID_EMPTY, LOT_NULL, owner->GetSystemAddress());
 
+    // Live cleared the client's current pet with an empty AddPetToPlayer; in alpha that opens the naming dialog.
+    // Clearing the active pet ID is enough: the pet stays in the client's list, as it stays owned.
     GameMessages::SendRegisterPetID(m_Owner, LWOOBJID_EMPTY, owner->GetSystemAddress());
 
     GameMessages::SendRegisterPetDBID(m_Owner, LWOOBJID_EMPTY, owner->GetSystemAddress());
@@ -1062,11 +1134,15 @@ void PetComponent::Release()
     
     Deactivate();
 
+    // Released for good: drop it from the client's pet list too (alpha RemovePetFromPlayer, 618).
+    GameMessages::SendRemovePetFromPlayer(m_Owner, m_DatabaseId, GetOwner()->GetSystemAddress());
+
     inventoryComponent->RemoveDatabasePet(m_DatabaseId);
 
     auto* item = inventoryComponent->FindItemBySubKey(m_DatabaseId);
 
-    item->SetCount(0, false, false);
+    // Alpha pets tamed without an item component have none.
+    if (item != nullptr) item->SetCount(0, false, false);
 }
 
 void PetComponent::Command(NiPoint3 position, LWOOBJID source, int32_t commandType, int32_t typeId, bool overrideObey) 
@@ -1195,12 +1271,9 @@ PetComponent::~PetComponent()
 }
 
 void PetComponent::SetPetNameForModeration(const std::string& petName) {
-    int approved = 1; //default, in mod
-
-    //Make sure that the name isn't already auto-approved:
-    if (Game::chatFilter->IsSentenceOkay(petName, 0)) {
-        approved = 2; //approved
-    }
+    // Alpha has no pet name moderation (no SetPetNameModerated) and the chat filter is a whitelist that refuses any
+    // made-up name, so a pending name would never be approved: the name given is the name.
+    const int approved = 2;
 
     auto deleteStmt = Database::CreatePreppedStmt("DELETE FROM pet_names WHERE id = ? LIMIT 1;");
     deleteStmt->setUInt64(1, m_DatabaseId);
@@ -1224,12 +1297,9 @@ void PetComponent::LoadPetNameFromModeration() {
 
     auto res = stmt->executeQuery();
     while (res->next()) {
-        m_ModerationStatus = res->getInt(2);
-
-        if (m_ModerationStatus == 2)
-        {
-            m_Name = res->getString(1);
-        }
+        // Names left pending by older builds were never going to be approved (see SetPetNameForModeration).
+        m_ModerationStatus = 2;
+        m_Name = res->getString(1);
     }
 
     delete res;

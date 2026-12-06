@@ -89,6 +89,8 @@ protected:
     virtual MobSets GetMobSets() { return MobSets(); };
     virtual SpawnerNetworks GetSpawnerNetworks() { return SpawnerNetworks(); };
     virtual std::map<uint32_t, uint32_t> GetMissionsToUpdate() { return {}; };
+    // Alpha gConstants returnZone / returnLoc: where the exit puts the player. Zone 0 = no fixed spot.
+    virtual std::pair<LWOMAPID, NiPoint3> GetReturnLocation() { return { 0, NiPoint3::ZERO }; };
     GameState state {};
 
     // Mob set default names
