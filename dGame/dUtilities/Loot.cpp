@@ -1,6 +1,9 @@
 #include <algorithm>
 
 #include "Loot.h"
+#include "ChestComponent.h"
+#include "CDObjectsTable.h"
+
 
 #include "CDComponentsRegistryTable.h"
 #include "CDItemComponentTable.h"
@@ -13,6 +16,15 @@
 #include "GeneralUtils.h"
 #include "InventoryComponent.h"
 #include "MissionComponent.h"
+#include "CDClientManager.h"
+
+namespace {
+    bool IsPowerupLot(LOT lot) {
+        auto* objectsTable = CDClientManager::Instance()->GetTable<CDObjectsTable>("Objects");
+        const auto& object = objectsTable->GetByID(lot);
+        return object.id != 0 && object.type == "Powerup";
+    }
+}
 
 LootGenerator::LootGenerator() {
     CDLootTableTable* lootTableTable = CDClientManager::Instance()->GetTable<CDLootTableTable>("LootTable");
@@ -348,7 +360,13 @@ void LootGenerator::DropLoot(Entity* player, Entity* killedObject, std::unordere
 
     const auto source = killedObject->GetObjectID();
 
+    // Alpha 0.179: items go into a loot chest owned by the player (LWOChestComponent + LootSelection.gfx), as in the
+    // CES 2010 demo; only powerups and coins land on the floor. worldconfig loot_chests=0 restores floor drops.
+    const bool chest = killedObject != player && ChestComponent::LootChestsEnabled()
+        && ChestComponent::SpawnLootChest(player, killedObject, result);
+
     for (const auto& pair : result) {
+        if (chest && !IsPowerupLot(pair.first)) continue;
         for (int i = 0; i < pair.second; ++i) {
             GameMessages::SendDropClientLoot(player, source, pair.first, 0, spawnPosition, 1);
         }

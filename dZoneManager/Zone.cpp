@@ -568,6 +568,11 @@ void Zone::LoadPath(std::ifstream & file) {
 					value.push_back(character);
 				}
 				LDFBaseData* ldfConfig = LDFBaseData::DataFromString(parameter + "=" + value);
+				// Movement path waypoint actions are untyped in the alpha .luz ("pathspeed" = ".75", "delay" = "3",
+				// "emote" = "inspect"), which DataFromString can't parse. Keep them as plain strings for the path walkers.
+				if (ldfConfig == nullptr && path.pathType == PathType::Movement && !parameter.empty()) {
+					ldfConfig = new LDFData<std::string>(GeneralUtils::ASCIIToUTF16(parameter), value);
+				}
 				waypoint.config.push_back(ldfConfig);
 			}
 		}

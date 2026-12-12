@@ -16,6 +16,7 @@
 #include "PossessorComponent.h"
 #include "VehiclePhysicsComponent.h"
 #include "GameMessages.h"
+#include "Database.h"
 
 CharacterComponent::CharacterComponent(Entity* parent, Character* character) : Component(parent) {
 	m_Character = character;
@@ -29,6 +30,8 @@ CharacterComponent::CharacterComponent(Entity* parent, Character* character) : C
 	m_DirtyCurrentActivity = false;
 	m_DirtyGMInfo = false;
 	m_DirtySocialInfo = false;
+	m_GuildID = LWOOBJID_EMPTY;
+	LoadGuildFromDatabase();
 
 	m_PvpEnabled = false;
 	m_GMLevel = character->GetGMLevel();
@@ -138,12 +141,16 @@ void CharacterComponent::Serialize(RakNet::BitStream* outBitStream, bool bIsInit
     if (m_DirtyCurrentActivity)
         outBitStream->Write(m_CurrentActivity);
 
-    outBitStream->Write(m_DirtySocialInfo);
-    if (m_DirtySocialInfo) {
+    // Only send the guild block when there is something to say: on the initial update a guildless
+    // player keeps the old behaviour (flag 0), which is what the client saw before guilds existed.
+    const bool writeSocial = m_DirtySocialInfo || (bIsInitialUpdate && m_GuildID != LWOOBJID_EMPTY);
+    outBitStream->Write(writeSocial);
+    if (writeSocial) {
         outBitStream->Write(m_GuildID);
-        outBitStream->Write<unsigned char>(static_cast<unsigned char>(m_GuildName.size()));
-        if (!m_GuildName.empty())
-            outBitStream->WriteBits(reinterpret_cast<const unsigned char*>(m_GuildName.c_str()), static_cast<unsigned char>(m_GuildName.size()) * sizeof(wchar_t) * 8);
+        const auto length = static_cast<unsigned char>(std::min<size_t>(m_GuildName.size(), 0xFF));
+        outBitStream->Write<unsigned char>(length);
+        for (unsigned char i = 0; i < length; i++) outBitStream->Write<uint16_t>(static_cast<uint16_t>(m_GuildName[i]));
+        m_DirtySocialInfo = false;
     }
 }
 
@@ -218,6 +225,31 @@ void CharacterComponent::SetGMLevel(int gmlevel) {
 	if (gmlevel > 0) m_IsGM = true;
 	else m_IsGM = false;
 	m_GMLevel = gmlevel;
+}
+
+void CharacterComponent::SetGuild(LWOOBJID guildID, const std::u16string& guildName) {
+	m_GuildID = guildName.empty() ? LWOOBJID_EMPTY : guildID;
+	m_GuildName = guildName;
+	m_DirtySocialInfo = true;
+}
+
+void CharacterComponent::LoadGuildFromDatabase() {
+	if (!m_Character) return;
+
+	try {
+		auto* stmt = Database::CreatePreppedStmt(
+			"SELECT g.id, g.name FROM guild_members m JOIN guilds g ON g.id = m.guild_id WHERE m.character_id = ? LIMIT 1");
+		stmt->setInt64(1, static_cast<int64_t>(m_Character->GetID()));
+		auto* res = stmt->executeQuery();
+		if (res->next()) {
+			SetGuild(res->getInt64(1), GeneralUtils::ASCIIToUTF16(std::string(res->getString(2).c_str())));
+		}
+		delete res;
+		delete stmt;
+	} catch (sql::SQLException& ex) {
+		// Tables missing until the 3_guilds migration has run; carry on without a guild.
+		Game::logger->Log("CharacterComponent", "Could not load guild: %s\n", ex.what());
+	}
 }
 
 void CharacterComponent::LoadFromXML() {
@@ -296,19 +328,8 @@ void CharacterComponent::LoadFromXML() {
 		m_EditorEnabled = false; //We're not currently in HF if we're loading in
 	}
 
-	//Annoying guild bs:
-	const tinyxml2::XMLAttribute *guildName = character->FindAttribute("gn");
-	if (guildName) {
-		const char* gn = guildName->Value();
-		int64_t gid = 0;
-		character->QueryInt64Attribute("gid", &gid);
-		if (gid != 0) {
-			std::string guildname(gn);
-			m_GuildName = GeneralUtils::ASCIIToUTF16(guildname);
-			m_GuildID = gid;
-			m_DirtySocialInfo = true;
-		}
-	}
+	// Guild membership lives in the guilds/guild_members tables (owned by the chat server), not in the
+	// char XML; see LoadGuildFromDatabase.
 
 	tinyxml2::XMLElement* level = doc->FirstChildElement("obj")->FirstChildElement("lvl");
 	if (!level) {

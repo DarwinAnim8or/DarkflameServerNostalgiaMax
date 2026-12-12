@@ -612,6 +612,36 @@ void MovingPlatformComponent::WarpToWaypoint(size_t index)
     EntityManager::Instance()->SerializeEntity(m_Parent);
 }
 
+NiPoint3 MovingPlatformComponent::GetSimulatedPosition()
+{
+    AdvanceSimulation();
+
+    auto* mover = static_cast<MoverSubComponent*>(m_MoverSubComponent);
+    if (m_Path == nullptr || m_Path->pathWaypoints.empty() || mover == nullptr) return m_Parent->GetPosition();
+
+    const auto count = m_Path->pathWaypoints.size();
+    const auto cur = std::min<size_t>(mover->mCurrentWaypointIndex, count - 1);
+    const auto next = std::min<size_t>(mover->mNextWaypointIndex, count - 1);
+    const auto& a = m_Path->pathWaypoints[cur].position;
+    if (cur == next || mover->mPercentBetweenPoints <= 1e-5f) return a;
+
+    const auto& b = m_Path->pathWaypoints[next].position;
+    const auto t = mover->mPercentBetweenPoints;
+    return NiPoint3(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t);
+}
+
+float MovingPlatformComponent::GetTimeToLastWaypoint() const
+{
+    const auto* mover = static_cast<const MoverSubComponent*>(m_MoverSubComponent);
+    if (m_Path == nullptr || m_Path->pathWaypoints.size() < 2 || mover == nullptr) return 0.0f;
+
+    float total = 0.0f;
+    for (uint32_t i = mover->mCurrentWaypointIndex; i + 1 < m_Path->pathWaypoints.size(); i++) {
+        total += GetTravelTime(i, i + 1);
+    }
+    return total;
+}
+
 size_t MovingPlatformComponent::GetLastWaypointIndex() const
 {
     return m_Path->pathWaypoints.size() - 1;

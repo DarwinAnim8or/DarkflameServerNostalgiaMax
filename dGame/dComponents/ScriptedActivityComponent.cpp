@@ -20,6 +20,13 @@
 
 ScriptedActivityComponent::ScriptedActivityComponent(Entity* parent, int activityID) : Component(parent)
 {
+	// Alpha registry rows for component 39 often carry id 0 (e.g. Rusty, LOT 6011); the real activity comes from
+	// the level's "activityID" LDF (Rusty: activityID=1:1, "AG Obstacle course").
+	if (activityID <= 0 && parent->HasVar(u"activityID")) {
+		const auto ldfActivityID = parent->GetVar<int32_t>(u"activityID");
+		if (ldfActivityID > 0) activityID = ldfActivityID;
+	}
+
 	CDActivitiesTable* activitiesTable = CDClientManager::Instance()->GetTable<CDActivitiesTable>("Activities");
 	std::vector<CDActivities> activities = activitiesTable->Query([=](CDActivities entry) {return (entry.ActivityID == activityID); });
 
@@ -147,6 +154,8 @@ void ScriptedActivityComponent::PlayerJoinLobby(Entity* player) {
                 PlayerReady(entity, joinedPlayer->ready);
                 GameMessages::SendMatchUpdate(entity, entity->GetSystemAddress(), matchUpdateJoined, eMatchUpdate::MATCH_UPDATE_PLAYER_JOINED);
             }
+
+            break; // one lobby per player; without this the same LobbyPlayer was pushed into every lobby with room
         }
     }
 
@@ -183,7 +192,18 @@ void ScriptedActivityComponent::PlayerLeave(LWOOBJID playerID) {
 				delete lobby->players[i];
 				lobby->players[i] = nullptr;
 				lobby->players.erase(lobby->players.begin() + i);
-				
+
+				// An empty lobby used to stay queued: being vacuously "all ready" its timer dropped to startDelay, so the
+				// next player to join (e.g. back from a survival game) was sent into the instance after ~1-3s instead of
+				// getting the 60s countdown. Drop empty lobbies; restart the countdown when below the minimum again.
+				if (lobby->players.empty()) {
+					RemoveLobby(lobby);
+					delete lobby;
+				} else if (!(m_ActivityInfo.maxTeamSize != 1 && lobby->players.size() >= m_ActivityInfo.minTeamSize
+					|| m_ActivityInfo.maxTeamSize == 1 && lobby->players.size() >= m_ActivityInfo.minTeams)) {
+					lobby->timer = m_ActivityInfo.waitTime / 1000;
+				}
+
 				return;
 			}
 		}
@@ -220,7 +240,7 @@ void ScriptedActivityComponent::Update(float deltaTime) {
 			lobby->timer -= deltaTime;
 		}
 
-		bool lobbyReady = true;
+		bool lobbyReady = !lobby->players.empty();
 		for (LobbyPlayer* player : lobby->players) {
 			if (player->ready) continue;
 			lobbyReady = false;
@@ -250,6 +270,7 @@ void ScriptedActivityComponent::Update(float deltaTime) {
 			LoadPlayersIntoInstance(instance, lobby->players);
 			RemoveLobby(lobby);
 			instance->StartZone();
+			return; // m_Queue changed under the range-for; the remaining lobbies tick next frame
 		}
 	}
 }
@@ -520,6 +541,7 @@ void ActivityInstance::StartZone() {
 				player->GetCharacter()->SetZoneClone(zoneClone);
 			}
 
+			GameMessages::StopAll2DAmbientSounds(player); // otherwise trigger ambience keeps playing in the next world
 			WorldPackets::SendTransferToWorld(player->GetSystemAddress(), serverIP, serverPort, mythranShift);
 			return;
 		});

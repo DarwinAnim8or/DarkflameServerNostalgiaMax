@@ -20,6 +20,9 @@
 #include "ControllablePhysicsComponent.h"
 #include "dZoneManager.h"
 #include "Player.h"
+#include "ChoiceBuildComponent.h"
+#include "ChestComponent.h"
+#include "RebuildComponent.h"
 #include "CharacterComponent.h"
 #include <algorithm>
 #include "CppScripts.h"
@@ -29,6 +32,9 @@
 #include "CDSkillBehaviorTable.h"
 #include "SkillComponent.h"
 #include "RacingControlComponent.h"
+#include "dConfig.h"
+#include "ChatPackets.h"
+#include "GeneralUtils.h"
 
 using namespace std;
 
@@ -160,6 +166,82 @@ void GameMessageHandler::HandleMessage(RakNet::BitStream* inStream, const System
             GameMessages::HandleRequestUse(inStream, entity, sysAddr);
             break;
         }
+
+		case GAME_MSG_CHOICE_BUILD_SELECTION_CONFIRMED: {
+			// Alpha ChoiceBuildSelectionConfirmed (915, Deserialize 0x00b96540): u32 index (0-based), u64 builder.
+			// Sent to the choice build object by LWOChoiceBuildComponent (0x00c74790).
+			uint32_t index = 0;
+			LWOOBJID builderId = LWOOBJID_EMPTY;
+			inStream->Read(index);
+			inStream->Read(builderId);
+
+			auto* player = Player::GetPlayer(sysAddr);
+			auto* choiceBuild = entity->GetComponent<ChoiceBuildComponent>();
+			if (choiceBuild != nullptr) choiceBuild->HandleSelectionConfirmed(player, index);
+			break;
+		}
+
+		case GAME_MSG_TERMINATE_INTERACTION: {
+			// Alpha TerminateInteraction (339, Deserialize 0x00adf890): u64 obj, u32 terminator type. The choice build
+			// window sends it when it closes (DisplayChoiceWindow 0x00c74c10).
+			LWOOBJID obj = LWOOBJID_EMPTY;
+			uint32_t type = 0;
+			inStream->Read(obj);
+			inStream->Read(type);
+
+			auto* player = Player::GetPlayer(sysAddr);
+			auto* choiceBuild = entity->GetComponent<ChoiceBuildComponent>();
+			if (choiceBuild == nullptr) {
+				auto* other = EntityManager::Instance()->GetEntity(obj);
+				if (other != nullptr) choiceBuild = other->GetComponent<ChoiceBuildComponent>();
+			}
+			if (choiceBuild != nullptr) choiceBuild->HandleTerminateInteraction(player);
+
+			if (player != nullptr) {
+				auto* chest = entity->GetComponent<ChestComponent>();
+				if (chest == nullptr) chest = ChestComponent::GetOpenChest(player->GetObjectID());
+				if (chest != nullptr) chest->HandleWindowClosed(player);
+			}
+			break;
+		}
+
+		case GAME_MSG_TAKE_LOOT_CHEST_ITEM: {
+			// Alpha TakeLootChestItem (456, Deserialize 0x00b02b70): u32 position in the chest's list. Sent by
+			// NS_UIScene_LootSelection::SelectLootItem (0x00931890) to the object the player is interacting with.
+			uint32_t index = 0;
+			inStream->Read(index);
+
+			auto* player = Player::GetPlayer(sysAddr);
+			if (player == nullptr) break;
+			auto* chest = entity->GetComponent<ChestComponent>();
+			if (chest == nullptr) chest = ChestComponent::GetOpenChest(player->GetObjectID());
+			if (chest != nullptr) chest->HandleTakeItem(player, index);
+			break;
+		}
+
+		case GAME_MSG_LOOT_TAKE_ALL: {
+			// Alpha LootTakeAll (559), no payload: the window's "take all".
+			auto* player = Player::GetPlayer(sysAddr);
+			if (player == nullptr) break;
+			auto* chest = entity->GetComponent<ChestComponent>();
+			if (chest == nullptr) chest = ChestComponent::GetOpenChest(player->GetObjectID());
+			if (chest != nullptr) chest->HandleTakeAll(player);
+			break;
+		}
+
+		case GAME_MSG_REBUILD_START: {
+			// Alpha RebuildStart (185, Deserialize 0x00ab1a60): f32, u64 user. A choice build's client sends it to the
+			// build it chose once that renders (msgChildRenderReady 0x00c74960); the build has no activator to use.
+			float unknown = 0.0f;
+			LWOOBJID userId = LWOOBJID_EMPTY;
+			inStream->Read(unknown);
+			inStream->Read(userId);
+
+			auto* player = Player::GetPlayer(sysAddr);
+			auto* rebuild = entity->GetComponent<RebuildComponent>();
+			if (player != nullptr && rebuild != nullptr && player->GetObjectID() == userId) rebuild->OnUse(player);
+			break;
+		}
         
         case GAME_MSG_SET_FLAG: {
             GameMessages::HandleSetFlag(inStream, entity);
@@ -182,7 +264,46 @@ void GameMessageHandler::HandleMessage(RakNet::BitStream* inStream, const System
 
 			// The alpha client doesn't restore player flags from its save data; replay them (factions, tutorials, ...).
 			if (auto* character = entity->GetCharacter()) character->SendFlagsToClient();
-			
+
+			// Repair missions stuck active with every task done (old double accept of repeatables), so they can be handed in.
+			if (auto* missionComponent = entity->GetComponent<MissionComponent>()) missionComponent->FixStuckReadyMissions();
+
+			// Message of the day (worldconfig "motd", empty = off), as a system chat message. Delayed so the HUD's chat
+			// box exists.
+			{
+				const auto motd = Game::config->GetValue("motd");
+				if (!motd.empty()) {
+					const auto addr = sysAddr;
+					entity->AddCallbackTimer(3.0f, [addr, motd]() {
+						ChatPackets::SendSystemMessage(addr, GeneralUtils::ASCIIToUTF16(motd));
+					});
+				}
+			}
+
+			// The alpha client reads "guildid" from its save data but never asks for the roster itself. Ask the chat
+			// server on its behalf: GUILD_DATA makes the client post POPULATE_GUILD, which shows the chatbox's guild
+			// button. Delayed like the motd so the chat box exists.
+			if (auto* charComp = entity->GetComponent<CharacterComponent>()) {
+				if (charComp->GetGuildID() != LWOOBJID_EMPTY) {
+					const auto playerID = entity->GetObjectID();
+					entity->AddCallbackTimer(3.0f, [playerID]() {
+						CBITSTREAM;
+						PacketUtils::WriteHeader(bitStream, CHAT, MSG_CHAT_GUILD_GET_ALL);
+						bitStream.Write(playerID);
+						Game::chatServer->Send(&bitStream, SYSTEM_PRIORITY, RELIABLE_ORDERED, 0, Game::chatSysAddr, false);
+					});
+				}
+			}
+
+			// Per-zone background music from a custom FMOD bank (worldconfig "zone_music_<mapID>" = event GUID, e.g.
+			// zone_music_1200 for Nimbus Station), after a short delay so the client's audio system is up.
+			if (!GameMessages::GetZoneMusicGUID().empty()) {
+				const auto playerID = entity->GetObjectID();
+				entity->AddCallbackTimer(1.0f, [playerID]() {
+					GameMessages::StartZoneMusic(EntityManager::Instance()->GetEntity(playerID));
+				});
+			}
+
 			auto* player = dynamic_cast<Player*>(entity);
 			if (player != nullptr)
 			{
@@ -247,6 +368,10 @@ void GameMessageHandler::HandleMessage(RakNet::BitStream* inStream, const System
 
 			if (character != nullptr) {
 				character->OnZoneLoad();
+
+				// Remember the last world (map ID ending in 00) for /back and the instance exit scripts.
+				const auto mapID = dZoneManager::Instance()->GetZone()->GetZoneID().GetMapID();
+				if (mapID % 100 == 0) character->SetLastNonInstanceZoneID(mapID);
 			}
 
 			Game::logger->Log("GameMessageHandler", "Player %s (%llu) loaded.\n", entity->GetCharacter()->GetName().c_str(), entity->GetObjectID());
@@ -341,6 +466,14 @@ void GameMessageHandler::HandleMessage(RakNet::BitStream* inStream, const System
 	        auto message = GameMessages::RequestServerProjectileImpact();
 
 			message.Deserialize(inStream);
+
+			{
+				std::string hex;
+				char buf[4];
+				for (unsigned char ch : message.sBitStream) { snprintf(buf, sizeof(buf), "%02x ", ch); hex += buf; }
+				Game::logger->Log("GameMessageHandler", "ProjectileImpact: local %llu, target %llu, blob %u bytes: %s\n",
+					message.i64LocalID, message.i64TargetID, (uint32_t)message.sBitStream.size(), hex.c_str());
+			}
 
 			auto* skill_component = entity->GetComponent<SkillComponent>();
 
@@ -534,6 +667,9 @@ void GameMessageHandler::HandleMessage(RakNet::BitStream* inStream, const System
 		case GAME_MSG_CLIENT_TRADE_REQUEST:
 			GameMessages::HandleClientTradeRequest(inStream, entity, sysAddr);
 			break;
+		case GAME_MSG_CLIENT_TRADE_REPLY:
+			GameMessages::HandleClientTradeReply(inStream, entity, sysAddr);
+			break;
 		case GAME_MSG_CLIENT_TRADE_CANCEL:
 			GameMessages::HandleClientTradeCancel(inStream, entity, sysAddr);
 			break;
@@ -707,6 +843,10 @@ void GameMessageHandler::HandleMessage(RakNet::BitStream* inStream, const System
 		// SG
 		case GAME_MSG_UPDATE_SHOOTING_GALLERY_ROTATION:
 			GameMessages::HandleUpdateShootingGalleryRotation(inStream, entity, sysAddr);
+			break;
+
+		case GAME_MSG_SHOOTING_GALLERY_FIRE:
+			GameMessages::HandleShootingGalleryFire(inStream, entity, sysAddr);
 			break;
 
 		case GAME_MSG_TOGGLE_GHOST_REFERENCE_OVERRIDE:

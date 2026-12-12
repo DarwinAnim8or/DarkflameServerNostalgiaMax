@@ -151,6 +151,11 @@ void MovementAIComponent::Update(const float deltaTime) {
 			// We have reached our final waypoint
 			Stop();
 
+			if (m_PathFinishedCallback) {
+				const auto callback = m_PathFinishedCallback;
+				callback();
+			}
+
 			return;
 		}
 	}

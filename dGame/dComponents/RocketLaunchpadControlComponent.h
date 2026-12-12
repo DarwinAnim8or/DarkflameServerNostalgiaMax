@@ -120,6 +120,11 @@ private:
      */
 	std::string m_TargetScene;
 
+	/**
+	 * Minimum GM level to launch to the target zone (level-object LDF "GMLevel", e.g. 9 on the NS -> FV pad)
+	 */
+	int32_t m_RequiredGMLevel = 0;
+
     /**
      * Alternative landing scene that plays if the alternative precondition is met
      */

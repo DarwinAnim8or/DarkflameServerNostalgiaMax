@@ -31,7 +31,9 @@ void dZoneManager::Initialize(const LWOZONEID& zoneID) {
 		auto zone = zoneTable->Query(zoneID.GetMapID());
 
 		if (zone != nullptr) {
-			zoneControlTemplate = zone->zoneControlTemplate != -1 ? zone->zoneControlTemplate : 2365;
+			// The alpha ZoneTable leaves zoneControlTemplate NULL for most zones, read as 0, and LOT 0 is a GF crate
+			// that never gets the zone script (ZoneTable.scriptID, only attached to LOT 2365): fall back to 2365.
+			zoneControlTemplate = zone->zoneControlTemplate > 0 ? zone->zoneControlTemplate : 2365;
 			const auto min = 10.0f; //no idea? wasn't present in alpha; update this if needed.
 			const auto max = zone->ghostdistance != -1.0f ? zone->ghostdistance : 100;
 			EntityManager::Instance()->SetGhostDistanceMax(max + min);

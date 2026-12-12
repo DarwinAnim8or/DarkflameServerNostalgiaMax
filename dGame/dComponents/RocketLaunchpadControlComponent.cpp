@@ -23,6 +23,8 @@ RocketLaunchpadControlComponent::RocketLaunchpadControlComponent(Entity* parent,
 	m_TargetZone = static_cast<LWOMAPID>(parent->GetVarAs<int32_t>(u"targetZone"));
 	m_DefaultZone = m_TargetZone;
 	m_TargetScene = parent->GetVarAsString(u"targetScene");
+	// LWORocketLaunchComponent reads "GMLevel" (0..9) too: the client refuses the pad below it, the server must as well.
+	m_RequiredGMLevel = parent->GetVarAs<int32_t>(u"GMLevel");
 	m_AltPrecondition = nullptr;
 }
 
@@ -50,6 +52,14 @@ void RocketLaunchpadControlComponent::Launch(Entity* originator, LWOOBJID option
 		return;
 	}
 	
+	// Only honor the pad's GMLevel for 1400, whose level is broken; every other GM-gated pad is open to all.
+	if (zone == m_TargetZone && zone == 1400 && m_RequiredGMLevel > 0 && originator->GetGMLevel() < m_RequiredGMLevel)
+	{
+		Game::logger->Log("RocketLaunchpadControlComponent", "Refusing launch to %i for %llu: needs GM level %i\n", zone, originator->GetObjectID(), m_RequiredGMLevel);
+
+		return;
+	}
+
 	TellMasterToPrepZone(zone);
 
 	// This also gets triggered by a proximity monitor + item equip, I will set that up when havok is ready
@@ -121,7 +131,29 @@ void RocketLaunchpadControlComponent::Launch(Entity* originator, LWOOBJID option
 	character->SaveXMLToDatabase();
 
 	SetSelectedMapId(originator->GetObjectID(), zone);
-	
+
+	// Pick the clone this launch lands in (ZonePlayer reads it back). A property entrance passes an explicit clone;
+	// a plain launchpad into a property map (alpha AG pad -> 1250) must send the player to their own property clone,
+	// otherwise everyone shares clone 0 and the first claimer owns it for good, so nobody else can claim.
+	auto selectedClone = cloneId;
+	if (selectedClone == LWOCLONEID_INVALID)
+	{
+		selectedClone = 0;
+
+		auto propertyTemplate = CDClientDatabase::ExecuteQuery("SELECT id FROM PropertyTemplate WHERE mapID = " + std::to_string(zone) + ";");
+
+		if (!propertyTemplate.eof())
+		{
+			selectedClone = character->GetPropertyCloneID();
+
+			Game::logger->Log("RocketLaunchpadControlComponent", "Launch to property map %i: using property clone %u of %llu\n", zone, selectedClone, originator->GetObjectID());
+		}
+
+		propertyTemplate.finalize();
+	}
+
+	SetSelectedCloneId(originator->GetObjectID(), selectedClone);
+
 	GameMessages::SendFireEventClientSide(m_Parent->GetObjectID(), originator->GetSystemAddress(), u"RocketEquipped", rocket->GetId(), cloneId, -1, originator->GetObjectID());
 
 	rocket->Equip(true);

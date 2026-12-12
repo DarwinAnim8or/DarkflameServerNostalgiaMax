@@ -187,6 +187,19 @@ public:
 	void SetGMLevel(int gmlevel);
 
     /**
+     * Sets the guild shown over the player's head (alpha replica "guild block"); an empty name clears it.
+     * Marks the social info dirty; the caller serializes the entity.
+     */
+	void SetGuild(LWOOBJID guildID, const std::u16string& guildName);
+
+	LWOOBJID GetGuildID() const { return m_GuildID; }
+
+    /**
+     * Reads the character's guild from the guild_members/guilds tables.
+     */
+	void LoadGuildFromDatabase();
+
+    /**
      * Initializes the player statistics from the string stored in the XML
      * @param statisticsString the string to parse
      */

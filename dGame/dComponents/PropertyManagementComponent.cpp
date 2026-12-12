@@ -19,7 +19,10 @@
 #include "PropertyEntranceComponent.h"
 
 #include <vector>
+#include <set>
 #include "CppScripts.h"
+#include "InventoryComponent.h"
+#include "BehaviorSlot.h"
 
 PropertyManagementComponent* PropertyManagementComponent::instance = nullptr;
 
@@ -285,6 +288,71 @@ void PropertyManagementComponent::OnFinishBuilding()
 	UpdateApprovedStatus(false);
 }
 
+// Players for whom BeginPropertyEdit sent the hat's skill directly because they own no Thinking Hat.
+static std::set<LWOOBJID> s_StandInPlaceSkill;
+static constexpr uint32_t THINKING_HAT_PLACE_SKILL = 187; // ObjectSkills of 6086/7009/7010, behavior 1664 (ModularBuild)
+
+void PropertyManagementComponent::BeginPropertyEdit(Entity* player)
+{
+	if (player == nullptr || player->GetCharacter() == nullptr) return;
+	if (player->GetCharacter()->GetBuildMode()) return;
+
+	// Build mode first: InventoryComponent::EquipItem refuses the Thinking Hat outside build mode.
+	player->GetCharacter()->SetBuildMode(true);
+	GameMessages::SendPropertyEditorBegin(player->GetObjectID(), m_Parent->GetObjectID(), player->GetSystemAddress());
+
+	// In the alpha a click while carrying a model runs the hat's ModularBuild behavior, whose dropModel sends
+	// PlacePropertyModel (1037). The editor's Exit button takes off whatever is in the "hair" slot.
+	auto* inventory = player->GetComponent<InventoryComponent>();
+	if (inventory != nullptr) {
+		for (const auto hatLot : { 6086, 7009, 7010 }) {
+			auto* hat = inventory->FindItemByLot(hatLot);
+			if (hat == nullptr) continue;
+			if (!hat->IsEquipped()) hat->Equip();
+			EntityManager::Instance()->SerializeEntity(player);
+			return;
+		}
+	}
+
+	// No hat owned: give the place skill on the head slot directly so placing still works.
+	Game::logger->Log("PropertyManagementComponent", "%llu has no Thinking Hat; sending place skill %u directly\n", player->GetObjectID(), THINKING_HAT_PLACE_SKILL);
+	GameMessages::SendAddSkill(player, THINKING_HAT_PLACE_SKILL, static_cast<int>(BehaviorSlot::Head));
+	s_StandInPlaceSkill.insert(player->GetObjectID());
+}
+
+void PropertyManagementComponent::EndPropertyEdit(Entity* player)
+{
+	if (player == nullptr || player->GetCharacter() == nullptr) return;
+	if (!player->GetCharacter()->GetBuildMode()) return;
+
+	player->GetCharacter()->SetBuildMode(false);
+	GameMessages::SendPropertyEditorEnd(player->GetObjectID(), player->GetSystemAddress());
+	OnFinishBuilding();
+
+	auto* inventory = player->GetComponent<InventoryComponent>();
+	if (inventory != nullptr) {
+		for (const auto hatLot : { 6086, 7009, 7010 }) {
+			auto* hat = inventory->FindItemByLot(hatLot);
+			if (hat != nullptr && hat->IsEquipped()) hat->UnEquip();
+		}
+		// Put the carried model back in the bag.
+		auto* models = inventory->GetInventory(eInventoryType::MODELS);
+		if (models != nullptr) {
+			std::vector<Item*> equipped;
+			for (const auto& pair : models->GetItems()) {
+				if (pair.second != nullptr && pair.second->IsEquipped()) equipped.push_back(pair.second);
+			}
+			for (auto* item : equipped) item->UnEquip();
+		}
+	}
+
+	if (s_StandInPlaceSkill.erase(player->GetObjectID()) > 0) {
+		GameMessages::SendRemoveSkill(player, THINKING_HAT_PLACE_SKILL);
+	}
+
+	EntityManager::Instance()->SerializeEntity(player);
+}
+
 void PropertyManagementComponent::UpdateModelPosition(const LWOOBJID id, const NiPoint3 position, NiQuaternion rotation)
 {
 	Game::logger->Log("PropertyManagementComponent", "Placing model <%f, %f, %f>\n", position.x, position.y, position.z);
@@ -322,6 +390,10 @@ void PropertyManagementComponent::UpdateModelPosition(const LWOOBJID id, const N
 	if (item == nullptr)
 	{
 		Game::logger->Log("PropertyManagementComponent", "Failed to find item with id %llu\n", id);
+
+		// The alpha client keeps a placement-pending flag set until a PlaceModelResponse arrives; an error code
+		// clears it (and shows a tooltip) so the player can try again instead of being stuck.
+		GameMessages::SendPlaceModelResponse(entity->GetObjectID(), entity->GetSystemAddress(), position, m_Parent->GetObjectID(), 6, rotation); // Model_Is_Corrupted
 
 		return;
 	}
@@ -810,11 +882,10 @@ void PropertyManagementComponent::Save()
 		remove->execute();
 	}
 
-	auto* removeUGC = Database::CreatePreppedStmt("DELETE FROM ugc WHERE id NOT IN (SELECT ugc_id FROM properties_contents);");
+	// Stock DLU ran "DELETE FROM ugc WHERE id NOT IN (SELECT ugc_id FROM properties_contents)" here, which wiped every
+	// blueprint not currently placed on a property (inventory models, showcase exhibits) on each property save.
+	// ugc rows are dropped where a blueprint really dies instead: trashing the model, deleting the character.
 
-	removeUGC->execute();
-
-	delete removeUGC;
 	delete insertion;
 	delete update;
 	delete lookup;

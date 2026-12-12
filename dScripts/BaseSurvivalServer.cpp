@@ -51,12 +51,13 @@ void BaseSurvivalServer::BasePlayerLoaded(Entity* self, Entity* player) {
 
         // A new player joined while others had already accepted: restart the accept countdown
         if (state.players.size() > state.waitingPlayers.size()) {
-            if (!self->GetVar<bool>(AcceptedDelayStartedVariable)) {
-                self->SetVar<bool>(AcceptedDelayStartedVariable, true);
-                ActivityTimerStart(self, AcceptedDelayTimer, 1.0f, constants.acceptedDelay);
-            } else {
-                ActivityTimerReset(self, AcceptedDelayTimer);
-            }
+            // Everyone else already accepted (a solo accept before a teammate finished loading): don't let that
+            // pending start pull the newcomer straight into the waves, give them the accept countdown instead.
+            // (Restart rather than reset: PlayerAccepted's StopAllTimers can leave AcceptedDelayStarted set with no timer.)
+            ActivityTimerStop(self, AllAcceptedDelayTimer);
+            ActivityTimerStop(self, AcceptedDelayTimer);
+            self->SetVar<bool>(AcceptedDelayStartedVariable, true);
+            ActivityTimerStart(self, AcceptedDelayTimer, 1.0f, constants.acceptedDelay);
         }
     } else {
         UpdatePlayer(self, player->GetObjectID());
@@ -436,7 +437,8 @@ void BaseSurvivalServer::GameOver(Entity *self) {
                     && (mission->GetMissionState() == MissionState::MISSION_STATE_ACTIVE
                     || mission->GetMissionState() == MissionState::MISSION_STATE_COMPLETE_ACTIVE)) {
 
-                    mission->Progress(MissionTaskType::MISSION_TASK_TYPE_SCRIPT, self->GetLOT());
+                    const auto targetLOT = GetMissionTargetLOT();
+                    mission->Progress(MissionTaskType::MISSION_TASK_TYPE_SCRIPT, targetLOT != 0 ? targetLOT : self->GetLOT());
                 }
             }
         }

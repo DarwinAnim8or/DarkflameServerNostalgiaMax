@@ -188,6 +188,17 @@ public:
     void AdvanceSimulation();
 
     /**
+     * Advances the simulation and returns where the client should be drawing the platform right now (the server
+     * never moves the entity itself). Falls back to the entity position without a path.
+     */
+    NiPoint3 GetSimulatedPosition();
+
+    /**
+     * Seconds from the current waypoint to the path's last waypoint, waits included (forward travel only).
+     */
+    float GetTimeToLastWaypoint() const;
+
+    /**
      * Alpha: marks the platform stopped during entity construction (e.g. unbuilt quickbuilds)
      * without broadcasting a serialization packet yet.
      */

@@ -195,6 +195,12 @@ public:
      */
 	bool UseNonEquip();
 
+	/**
+	 * Casts this item's consumable (castOnType 3) skills on its owner.
+	 * @return true if any skill was cast
+	 */
+	bool CastConsumableSkills();
+
     /**
      * Disassembles the part LOTs of this item back into the inventory, if it has any
      * @param inventoryType the inventory to dissassemble into

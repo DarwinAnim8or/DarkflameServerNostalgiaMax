@@ -310,7 +310,7 @@ bool PreconditionExpression::Check(Entity* player, bool evaluateCosts) const
 	{
 		return true;
 	}
-	
+
 	const auto a = Preconditions::Check(player, condition, evaluateCosts);
 
 	if (!a)

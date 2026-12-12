@@ -70,7 +70,7 @@ std::map<uint32_t, uint32_t> ZoneGfSurvival::GetMissionsToUpdate() {
     return {};
 }
 
-// gConstants returnZone = 1300, returnLoc = { x = -431.59, y = 315.01, z = 53.03 }: beside the IdolShowcase pedestal
+// gConstants returnZone = 1300, returnLoc = { x = -431.59, y = 315.01, z = 53.03 }: beside the IdolShowcase pedestal (y lowered from 315.01: the terrain there is ~307.7-308.2, 315 left players standing on a mesh)
 std::pair<LWOMAPID, NiPoint3> ZoneGfSurvival::GetReturnLocation() {
-    return { 1300, NiPoint3(-431.59f, 315.01f, 53.03f) };
+    return { 1300, NiPoint3(-431.59f, 308.5f, 53.03f) };
 }

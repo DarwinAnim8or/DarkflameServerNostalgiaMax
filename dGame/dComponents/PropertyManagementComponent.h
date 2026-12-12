@@ -114,6 +114,19 @@ public:
      */
 	void OnFinishBuilding();
 
+	/**
+	 * Puts the owner in alpha Property Edit Mode: build mode on, PropertyEditorBegin, and a Thinking Hat on their head.
+	 * The hat's skill (187, ModularBuild behavior) is what turns a click into PlacePropertyModel; without it a click
+	 * is the basic attack. Does nothing if already in edit mode.
+	 */
+	void BeginPropertyEdit(Entity* player);
+
+	/**
+	 * Leaves Property Edit Mode: build mode off, PropertyEditorEnd, OnFinishBuilding, and takes off the hat (or the
+	 * stand-in skill) put on by BeginPropertyEdit. Does nothing if not in edit mode.
+	 */
+	void EndPropertyEdit(Entity* player);
+
     /**
      * Updates the position of a model on the property
      * @param id the ID of the model to reposition

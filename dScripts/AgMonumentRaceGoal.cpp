@@ -11,7 +11,12 @@ void AgMonumentRaceGoal::OnProximityUpdate(Entity* self, Entity* entering, std::
 {
     if (name == "RaceGoal" && entering->IsPlayer() && status == "ENTER")
     {
-        auto managers = EntityManager::Instance()->GetEntitiesInGroup("race_manager");
+        // Alpha L_AG_SCENE_2_INCLUDE GetCourseManager: group "race", LOT 6011 (Rusty). Live used "race_manager".
+        std::vector<Entity*> managers;
+        for (auto* entity : EntityManager::Instance()->GetEntitiesInGroup("race")) {
+            if (entity != nullptr && entity->GetLOT() == 6011) managers.push_back(entity);
+        }
+        if (managers.empty()) managers = EntityManager::Instance()->GetEntitiesInGroup("race_manager");
         if (managers.empty()) {
             // No course starter in this zone to record the time, so complete the course mission directly.
             // Alpha mission 286 "Get Fit!" (Complete the Obstacle Course) is a script task; live DLU used 1884,

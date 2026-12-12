@@ -14,6 +14,7 @@
 #include "dLogger.h"
 #include "Component.h"
 #include <vector>
+#include <functional>
 
 class ControllablePhysicsComponent;
 class BaseCombatAIComponent;
@@ -209,6 +210,12 @@ public:
      */
 	void SetPath(std::vector<NiPoint3> path);
 
+	/**
+	 * Called once when the entity reaches the last waypoint of its path (not when it stops early).
+	 * The callback may destroy the entity: deletion is deferred to the end of the frame.
+	 */
+	void SetPathFinishedCallback(std::function<void()> callback) { m_PathFinishedCallback = std::move(callback); }
+
     /**
      * Returns the base speed from the DB for a given LOT
      * @param lot the lot to check for
@@ -270,6 +277,8 @@ private:
      * If the entity has reached it last waypoint
      */
 	bool m_Done;
+
+	std::function<void()> m_PathFinishedCallback;
 
     /**
      * The speed the entity is currently moving at

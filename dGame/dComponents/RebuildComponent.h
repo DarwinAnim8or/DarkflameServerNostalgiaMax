@@ -123,6 +123,13 @@ public:
     void SetSelfActivator(bool value);
 
     /**
+     * Never spawn a separate activator object (LOT 6604), even when an activator position is set. Choice builds use
+     * this: the choice build is the activator, but the client still needs its position to place the builder.
+     * @param value whether to suppress the activator object
+     */
+    void SetNoActivatorObject(bool value) { m_NoActivatorObject = value; }
+
+    /**
      * Currently unused
      */
 	std::vector<int> GetCustomModules();
@@ -291,6 +298,11 @@ private:
      * Whether or not this rebuild entity also has an activator attached. If not a new one will be spawned
      */
 	bool m_SelfActivator = false;
+
+    /**
+     * Whether SpawnActivator never creates an activator object
+     */
+	bool m_NoActivatorObject = false;
 
     /**
      * Currently unused

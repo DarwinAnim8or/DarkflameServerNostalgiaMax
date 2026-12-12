@@ -11,6 +11,7 @@
 #include "dLogger.h"
 #include "EntityManager.h"
 #include "RenderComponent.h"
+#include "SkillComponent.h"
 
 class Inventory;
 
@@ -300,6 +301,45 @@ bool Item::Consume()
 	return success;
 }
 
+bool Item::CastConsumableSkills()
+{
+	auto* player = inventory->GetComponent()->GetParent();
+	auto* skillComponent = player->GetComponent<SkillComponent>();
+
+	if (skillComponent == nullptr)
+	{
+		return false;
+	}
+
+	auto* skillsTable = CDClientManager::Instance()->GetTable<CDObjectSkillsTable>("ObjectSkills");
+	auto* behaviorTable = CDClientManager::Instance()->GetTable<CDSkillBehaviorTable>("SkillBehavior");
+
+	const auto skills = skillsTable->Query([=](const CDObjectSkills& entry)
+	{
+		return entry.objectTemplate == static_cast<uint32_t>(lot) && entry.castOnType == 3;
+	});
+
+	auto cast = false;
+
+	for (const auto& skill : skills)
+	{
+		const auto behaviorId = behaviorTable->GetSkillByID(skill.skillID).behaviorID;
+
+		if (behaviorId == 0)
+		{
+			continue;
+		}
+
+		Game::logger->Log("Item", "Consumable (%i) casts skill %u (behavior %u)\n", lot, skill.skillID, behaviorId);
+
+		skillComponent->CalculateBehavior(skill.skillID, behaviorId, player->GetObjectID(), true);
+
+		cast = true;
+	}
+
+	return cast;
+}
+
 bool Item::UseNonEquip()
 {
 	auto* compRegistryTable = CDClientManager::Instance()->GetTable<CDComponentsRegistryTable>("ComponentsRegistry");
@@ -324,6 +364,15 @@ bool Item::UseNonEquip()
 
 			return true;
 		}
+	}
+
+	// Alpha consumables (food, potions, the Quicksicle) arrive here as UseNonEquipmentItem and the client casts
+	// nothing itself, so cast their castOnType 3 skills on the server. The EchoStartSkill plays the effects.
+	if (!success && CastConsumableSkills())
+	{
+		inventory->GetComponent()->RemoveItem(lot, 1);
+
+		return true;
 	}
 
 	if (success)

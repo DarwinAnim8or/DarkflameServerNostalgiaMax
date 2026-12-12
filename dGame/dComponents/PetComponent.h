@@ -40,6 +40,14 @@ public:
     void OnUse(Entity* originator) override;
 
     /**
+     * Whether the player has learned pet taming from Coalessa (tame-pet emote, or her "Tame a Pet" mission taken)
+     */
+    static bool CanTame(Entity* originator);
+
+    static const int32_t TAME_PET_EMOTE = 115;
+    static const uint32_t TAME_A_PET_MISSION = 110;
+
+    /**
      * Attempts to complete the pet minigame by passing a list of bricks to build the minigame model.
      * @param bricks the bricks to try to complete the minigame with
      * @param clientFailed unused

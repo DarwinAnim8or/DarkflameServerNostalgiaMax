@@ -249,7 +249,9 @@ void Level::ReadSceneObjectDataChunk(std::ifstream & file, Header & header) {
 						}
 						else if (data->GetValueType() == eLDFType::LDF_TYPE_U32) // Ints are in ms?
 						{
-							spawnInfo.respawnTime = std::stoi(data->GetValueAsString()) / 1000;
+							// Read the u32 directly: values like 0xFFFFFFFF ("never respawn", used in the
+							// Spider Queen cave, 1102) overflow std::stoi and threw out_of_range on load.
+							spawnInfo.respawnTime = static_cast<float>(static_cast<LDFData<uint32_t>*>(data)->GetValue()) / 1000.0f;
 						}
 					}
 					if (data->GetKey() == u"spawnsGroupOnSmash") {

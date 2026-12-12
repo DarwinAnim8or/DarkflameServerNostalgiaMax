@@ -1,4 +1,5 @@
 #include "PetComponent.h"
+#include <algorithm>
 #include "GameMessages.h"
 #include "BrickDatabase.h"
 #include "CDClientDatabase.h"
@@ -117,7 +118,37 @@ void PetComponent::Serialize(RakNet::BitStream* outBitStream, bool bIsInitialUpd
     }
 }
 
-void PetComponent::OnUse(Entity* originator) 
+bool PetComponent::CanTame(Entity* originator)
+{
+    // Pet taming is learned from Coalessa at the Pet Ranch: accepting her "Tame a Pet" (110) unlocks the
+    // tame-pet emote (115, locked by default). Characters that took 110 before this gate existed get it here.
+    auto* character = originator->GetCharacter();
+
+    if (character == nullptr)
+    {
+        return false;
+    }
+
+    const auto& emotes = character->GetUnlockedEmotes();
+
+    if (std::find(emotes.begin(), emotes.end(), TAME_PET_EMOTE) != emotes.end())
+    {
+        return true;
+    }
+
+    auto* missionComponent = originator->GetComponent<MissionComponent>();
+
+    if (missionComponent == nullptr || missionComponent->GetMission(TAME_A_PET_MISSION) == nullptr) // never accepted
+    {
+        return false;
+    }
+
+    character->UnlockEmote(TAME_PET_EMOTE);
+
+    return true;
+}
+
+void PetComponent::OnUse(Entity* originator)
 {
     if (m_Owner != LWOOBJID_EMPTY)
     {
@@ -144,6 +175,12 @@ void PetComponent::OnUse(Entity* originator)
     }
 
     if (m_Preconditions != nullptr && !m_Preconditions->Check(originator, true)) {
+        return;
+    }
+
+    if (!CanTame(originator)) {
+        ChatPackets::SendSystemMessage(originator->GetSystemAddress(), u"You haven't learned to tame pets yet. Visit Coalessa at the Pet Ranch first!");
+
         return;
     }
 

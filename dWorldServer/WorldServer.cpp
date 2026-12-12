@@ -819,6 +819,34 @@ void HandlePacketChat(Packet* packet) {
 				break;
 			}
 
+			case MSG_CHAT_INTERNAL_GUILD_UPDATE: {
+				CINSTREAM;
+				LWOOBJID playerID = LWOOBJID_EMPTY;
+				int64_t guildID = 0;
+				uint16_t nameLength = 0;
+				inStream.Read(playerID); // header
+				inStream.Read(playerID);
+				inStream.Read(guildID);
+				inStream.Read(nameLength);
+
+				std::u16string guildName;
+				for (uint16_t i = 0; i < nameLength; i++) {
+					uint16_t c = 0;
+					if (!inStream.Read(c)) break;
+					guildName.push_back(static_cast<char16_t>(c));
+				}
+
+				auto* entity = EntityManager::Instance()->GetEntity(playerID);
+				if (entity == nullptr) break;
+
+				auto* character = entity->GetComponent<CharacterComponent>();
+				if (character == nullptr) break;
+
+				character->SetGuild(static_cast<LWOOBJID>(guildID), guildName);
+				EntityManager::Instance()->SerializeEntity(entity);
+				break;
+			}
+
 			default:
 				Game::logger->Log("WorldServer", "Received an unknown chat internal: %i\n", int(packet->data[3]));
 			}
@@ -1289,15 +1317,34 @@ void HandlePacket(Packet* packet) {
                     std::u16string username = GeneralUtils::ASCIIToUTF16(c->GetName());
 					auto saveData = BuildAlphaSaveData(c->GetXMLData());
 
+					// LWOCharacterComponent::LoadConfigData (0x00c699a0) reads "guildid" (int64 -> +0x98) and "guildname"
+					// (wstring -> +0x104). With a guild id the client asks for the roster, and POPULATE_GUILD then shows
+					// the chatbox's guild button ("PlayerInGuild").
+					try {
+						auto* stmt = Database::CreatePreppedStmt(
+							"SELECT g.id, g.name FROM guild_members m JOIN guilds g ON g.id = m.guild_id WHERE m.character_id = ? LIMIT 1");
+						stmt->setUInt(1, c->GetID());
+						auto* res = stmt->executeQuery();
+						if (res->next()) {
+							saveData.push_back(new LDFData<uint64_t>(u"guildid", static_cast<uint64_t>(res->getInt64(1))));
+							saveData.push_back(new LDFData<std::u16string>(u"guildname", GeneralUtils::ASCIIToUTF16(std::string(res->getString(2).c_str()))));
+						}
+						delete res;
+						delete stmt;
+					} catch (std::exception& ex) {
+						Game::logger->Log("WorldServer", "Could not load guild for character %u: %s\n", c->GetID(), ex.what());
+					}
+
 					// Must match where the player entity is placed: the arrival point when coming from another zone,
 					// otherwise the saved position (or the zone spawn point if there is none).
 					NiPoint3 startPos = dZoneManager::Instance()->GetZone()->GetSpawnPos();
-					NiQuaternion startRot;
+					NiQuaternion startRot = dZoneManager::Instance()->GetZone()->GetSpawnRot();
 					if (!c->GetArrivalPoint(startPos, startRot) && c->GetOriginalPos() != NiPoint3::ZERO) {
 						startPos = c->GetOriginalPos();
+						startRot = c->GetOriginalRot();
 					}
 
-					WorldPackets::SendCreateCharacter(packet->systemAddress, c->GetObjectID(), c->GetXMLData(), username, c->GetGMLevel(), saveData, startPos);
+					WorldPackets::SendCreateCharacter(packet->systemAddress, c->GetObjectID(), c->GetXMLData(), username, c->GetGMLevel(), saveData, startPos, startRot);
 					for (auto* entry : saveData) delete entry;
 						
                     WorldPackets::SendServerState(packet->systemAddress);
@@ -1622,6 +1669,28 @@ void HandlePacket(Packet* packet) {
 				const uint32_t copyLen = std::min<uint32_t>(size, packet->length - 23);
 				bitStream.Write(reinterpret_cast<const char*>(data + 23), copyLen);
 			}
+
+			Game::chatServer->Send(&bitStream, SYSTEM_PRIORITY, RELIABLE_ORDERED, 0, Game::chatSysAddr, false);
+			break;
+		}
+
+		case MSG_WORLD_CLIENT_TMP_GUILD_CREATE: {
+			// The alpha guild-create window (NS_UIScene_GuildCreate::CreateGuild @ 0x0091ae30) and /gcreate send
+			// this straight to the world, not as a routed chat packet: 7-byte header, then wchar name[31].
+			// Guilds live on the chat server, so re-wrap it there as CHAT GUILD_CREATE (+ the sender's id).
+			auto user = UserManager::Instance()->GetUser(packet->systemAddress);
+			if (!user || !user->GetLastUsedChar()) break;
+
+			constexpr uint32_t nameOffset = 8;
+			constexpr uint32_t nameBytes = 31 * 2;
+			if (packet->length < nameOffset + 2) break;
+
+			CBITSTREAM;
+			PacketUtils::WriteHeader(bitStream, CHAT, MSG_CHAT_GUILD_CREATE);
+			bitStream.Write(user->GetLastUsedChar()->GetObjectID());
+			const uint32_t copyLen = std::min<uint32_t>(nameBytes, packet->length - nameOffset);
+			bitStream.Write(reinterpret_cast<const char*>(packet->data + nameOffset), copyLen);
+			for (uint32_t i = copyLen; i < nameBytes + 2; i++) bitStream.Write<uint8_t>(0); // keep it terminated
 
 			Game::chatServer->Send(&bitStream, SYSTEM_PRIORITY, RELIABLE_ORDERED, 0, Game::chatSysAddr, false);
 			break;

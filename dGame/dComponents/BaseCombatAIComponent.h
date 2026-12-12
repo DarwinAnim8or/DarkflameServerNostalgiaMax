@@ -180,8 +180,10 @@ public:
     /**
      * Stuns the entity for a certain amount of time, will not work if the entity is stun immune
      * @param time the time to stun the entity, if stunnable
+     * @param self true when a skill stuns its own caster (stun_caster). The alpha has no "npc skill time", so this
+     *             self-stun is what stops the next skill from starting mid-animation; stun immunity must not cancel it.
      */
-	void Stun(float time);
+	void Stun(float time, bool self = false);
 
     /**
      * Gets the radius that will cause this entity to get aggro'd, causing a target chase

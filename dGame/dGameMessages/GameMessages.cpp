@@ -502,6 +502,7 @@ void GameMessages::SendNotifyMission(Entity* entity, const SystemAddress& sysAdd
 
 	bitStream.Write(entity->GetObjectID());
 	bitStream.Write(uint16_t(GAME_MSG_NOTIFY_MISSION));
+	Game::logger->Log("GameMessages", "NotifyMission %i state %i rewards %i\n", missionID, missionState, sendingRewards);
 	bitStream.Write(missionID);
 	bitStream.Write(missionState);
 	bitStream.Write(sendingRewards);
@@ -627,6 +628,22 @@ void GameMessages::SendStopFXEffect(Entity* entity, bool killImmediate, std::str
 	SEND_PACKET_BROADCAST
 }
 
+// Alpha SetSkillRunSpeed (491) Serialize 0x00b12560: u64 caster, then the absolute run speed as a 32-bit int
+// (500 = normal; SpeedBehavior::cast/uncast 0x00a37e90/0x00a38300 send run_speed and 500). The client keeps it
+// in ControllablePhys +0x1b4 and derives its speed scale from it.
+void GameMessages::SendSetSkillRunSpeed(LWOOBJID objectId, int32_t speed, LWOOBJID caster) {
+	CBITSTREAM
+	CMSGHEADER
+
+	bitStream.Write(objectId);
+	bitStream.Write(GAME_MSG::GAME_MSG_SET_SKILL_RUN_SPEED);
+
+	bitStream.Write(caster);
+	bitStream.Write(speed);
+
+	SEND_PACKET_BROADCAST
+}
+
 void GameMessages::SendBroadcastTextToChatbox(Entity* entity, const SystemAddress& sysAddr, const std::u16string& attrs, const std::u16string& wsText) {
 	CBITSTREAM
 	CMSGHEADER
@@ -666,7 +683,22 @@ void GameMessages::SendSetCurrency(Entity* entity, int64_t currency, int lootTyp
 	bitStream.Write(0.0f);
 	bitStream.Write(0.0f);
 	bitStream.Write(0.0f);
-	bitStream.Write<int32_t>(lootType);
+
+	// The loot type is the alpha's own source enum (LWOCharacterComponent::setCurrency 0x00c67bb0 turns it into the
+	// "source" string of the SetCurrency UI message via 0x00d84f20): none, chest, mission, mail, currency, achievement,
+	// trade, quickbuild, deletion, activity, pickup, brick. It has no vendor entry, so from vendor on it is one lower
+	// than eLootSourceType. Scoreboardinfo.gfx only queues currency with source "activity" for the shooting gallery
+	// summary; with nothing queued, ScoreSummary.startRewards finishes before setAchievementsComplete sets its flag,
+	// StartModelVisualization is never sent and the score window never opens.
+	int32_t alphaLootType;
+	if (sourceType <= LOOT_SOURCE_DELETION) {
+		alphaLootType = static_cast<int32_t>(sourceType);
+	} else if (sourceType >= LOOT_SOURCE_ACTIVITY && sourceType <= LOOT_SOURCE_BRICK) {
+		alphaLootType = static_cast<int32_t>(sourceType) - 1;
+	} else {
+		alphaLootType = lootType;
+	}
+	bitStream.Write<int32_t>(alphaLootType);
 
 	SystemAddress sysAddr = entity->GetSystemAddress();
 	SEND_PACKET
@@ -708,6 +740,75 @@ void GameMessages::SendEnableRebuild(Entity* entity, bool enable, bool fail, boo
 	SEND_PACKET_BROADCAST
 }
 
+void GameMessages::SendEnableActivity(const LWOOBJID& objectID, bool enable, bool flag2, const SystemAddress& sysAddr) {
+	CBITSTREAM
+	CMSGHEADER
+
+	bitStream.Write(objectID);
+	bitStream.Write((uint16_t)GAME_MSG_ENABLE_ACTIVITY);
+
+	// Alpha EnableActivity (345, Deserialize 0x00ae1800): bool fEnable, bool fFlag2. LWOChoiceBuildComponent
+	// (0x00c74ac0) shows its window when fEnable is set and hides it otherwise.
+	bitStream.Write(enable);
+	bitStream.Write(flag2);
+
+	if (sysAddr == UNASSIGNED_SYSTEM_ADDRESS) SEND_PACKET_BROADCAST
+	SEND_PACKET
+}
+
+void GameMessages::SendLootSelectionUpdate(const LWOOBJID& chestID, const std::vector<LootSelectionItem>& items, const SystemAddress& sysAddr) {
+	// Alpha LootSelectionUpdate (455, Serialize 0x00b02750): u32 count, then per item a u64 key and the raw 0x48-byte
+	// item record, as in VendorStatusUpdate. LWOChestComponent (case 0x1c7) replaces its loot map with it; the window
+	// lists the map in key order and TakeLootChestItem answers with the position. A count of 0 fails to parse, so an
+	// emptied chest is closed with LootCloseWindow instead.
+	if (items.empty()) return;
+
+	CBITSTREAM
+	CMSGHEADER
+
+	bitStream.Write(chestID);
+	bitStream.Write((uint16_t)GAME_MSG_LOOT_SELECTION_UPDATE);
+
+	bitStream.Write(static_cast<uint32_t>(items.size()));
+
+	uint16_t slot = 0;
+	for (const auto& item : items) {
+		bitStream.Write(item.key);
+
+		uint32_t record[18] = {};
+		record[0] = static_cast<uint32_t>(item.key & 0xFFFFFFFF);
+		record[1] = static_cast<uint32_t>(static_cast<uint64_t>(item.key) >> 32);
+		record[2] = static_cast<uint32_t>(item.lot);
+		record[6] = static_cast<uint32_t>(item.count); // stack size
+		record[7] = slot++;                             // u16 slot (low half of the dword)
+		bitStream.WriteAlignedBytes(reinterpret_cast<const unsigned char*>(record), sizeof(record));
+	}
+
+	SEND_PACKET
+}
+
+void GameMessages::SendLootOpenWindow(const LWOOBJID& chestID, const SystemAddress& sysAddr) {
+	// Alpha LootOpenWindow (454), no payload: the chest opens LootSelection.gfx over its loot map (case 0x1c6).
+	CBITSTREAM
+	CMSGHEADER
+
+	bitStream.Write(chestID);
+	bitStream.Write((uint16_t)GAME_MSG_LOOT_OPEN_WINDOW);
+
+	SEND_PACKET
+}
+
+void GameMessages::SendLootCloseWindow(const LWOOBJID& chestID, const SystemAddress& sysAddr) {
+	// Alpha LootCloseWindow (571), no payload: the chest closes its window (CloseUI 0x00c73140).
+	CBITSTREAM
+	CMSGHEADER
+
+	bitStream.Write(chestID);
+	bitStream.Write((uint16_t)GAME_MSG_LOOT_CLOSE_WINDOW);
+
+	SEND_PACKET
+}
+
 void GameMessages::SendTerminateInteraction(const LWOOBJID& objectID, eTerminateType type, const LWOOBJID& terminator) {
 	CBITSTREAM
 	CMSGHEADER
@@ -719,6 +820,22 @@ void GameMessages::SendTerminateInteraction(const LWOOBJID& objectID, eTerminate
 	bitStream.Write(type);
 
 	SEND_PACKET_BROADCAST
+}
+
+void GameMessages::SendDisplayGuildCreateBox(Entity* player, bool show) {
+	// Alpha DisplayGuildCreateBox (561): one bit, bShow. LWOGuildComponent (on the player) opens the
+	// guild-create window on it without looking at the bit.
+	if (player == nullptr) return;
+
+	CBITSTREAM
+	CMSGHEADER
+
+	bitStream.Write(player->GetObjectID());
+	bitStream.Write((uint16_t)GAME_MSG_DISPLAY_GUILD_CREATE_BOX);
+	bitStream.Write(show);
+
+	auto sysAddr = player->GetSystemAddress();
+	SEND_PACKET
 }
 
 void GameMessages::SendDieNoImplCode(Entity* entity, const LWOOBJID& killerID, const LWOOBJID& lootOwnerID, eKillType killType, std::u16string deathType, float directionRelative_AngleY, float directionRelative_AngleXZ, float directionRelative_Force, bool bClientDeath, bool bSpawnLoot)
@@ -870,6 +987,9 @@ void GameMessages::SendResurrect(Entity* entity) {
 		respawnPos = dZoneManager::Instance()->GetZone()->GetSpawnPos();
 		respawnRot = dZoneManager::Instance()->GetZone()->GetSpawnRot();
 	}
+	if (entity->GetLOT() == 1) {
+		Game::logger->Log("GameMessages", "Respawning %llu at (%f, %f, %f)\n", entity->GetObjectID(), respawnPos.x, respawnPos.y, respawnPos.z);
+	}
 
 	auto cont = static_cast<ControllablePhysicsComponent*>(entity->GetComponent(COMPONENT_TYPE_CONTROLLABLE_PHYSICS));
 	if (cont && entity->GetLOT() == 1) {
@@ -893,6 +1013,13 @@ void GameMessages::SendResurrect(Entity* entity) {
 	// respawn point as well.
 	if (entity->GetLOT() == 1) {
 		GameMessages::SendTeleport(entity->GetObjectID(), respawnPos, respawnRot, entity->GetSystemAddress(), true);
+
+		// While it resurrects, the alpha client puts the player on the highest collision above the respawn point.
+		// In caves (the GF trench, where an hkx roof is over the ground) that is the roof. Send the point again
+		// once the client has finished, so the player ends up at the respawn height and falls to the ground.
+		entity->AddCallbackTimer(1.0f, [entity, respawnPos, respawnRot]() {
+			GameMessages::SendTeleport(entity->GetObjectID(), respawnPos, respawnRot, entity->GetSystemAddress(), true);
+		});
 	}
 }
 
@@ -946,7 +1073,16 @@ void GameMessages::SendFlashNDAudioMusicCue(Entity* entity, const SystemAddress&
 	SEND_PACKET
 }
 
-void GameMessages::SendStop2DAmbientSound(Entity* entity, bool force, std::string audioGUID, bool result)
+// 2D ambient sounds a player has been told to play, with how many Play messages are outstanding per GUID.
+// Zone triggers (play2DAmbientSound OnEnter / stop2DAmbientSound OnExit) often put several adjacent volumes on the
+// same GUID (GF battle area: 8 volumes, GF/NS paths: 3-5), so enters and exits interleave. The alpha client keeps a
+// per-GUID reference count (LWOSoundRepeaterComponent::OnPlay2DAmbientSound 0x00d6c010 / OnStop 0x00d6c240), and the
+// 2D sounds are not tied to the world: anything still referenced when the player transfers keeps playing in the next
+// zone. So send one Play per GUID, a forced Stop when the last volume is left, and force-stop the rest before a
+// world transfer (StopAll2DAmbientSounds).
+static std::map<LWOOBJID, std::map<std::string, int32_t>> s_Active2DAmbientSounds;
+
+static void WriteStop2DAmbientSound(Entity* entity, bool force, const std::string& audioGUID, bool result)
 {
 	CBITSTREAM
 	CMSGHEADER
@@ -971,7 +1107,92 @@ void GameMessages::SendStop2DAmbientSound(Entity* entity, bool force, std::strin
 	SEND_PACKET
 }
 
+void GameMessages::SendStop2DAmbientSound(Entity* entity, bool force, std::string audioGUID, bool result)
+{
+	if (entity == nullptr) return;
+
+	auto playerIt = s_Active2DAmbientSounds.find(entity->GetObjectID());
+	if (playerIt != s_Active2DAmbientSounds.end()) {
+		auto soundIt = playerIt->second.find(audioGUID);
+		if (soundIt != playerIt->second.end()) {
+			// Still inside another volume with the same sound: keep it playing.
+			if (!force && --soundIt->second > 0) return;
+			playerIt->second.erase(soundIt);
+			if (playerIt->second.empty()) s_Active2DAmbientSounds.erase(playerIt);
+			force = true; // clear the client's reference count too, in case it drifted
+		}
+	}
+
+	WriteStop2DAmbientSound(entity, force, audioGUID, result);
+}
+
+void GameMessages::StopAll2DAmbientSounds(Entity* entity)
+{
+	if (entity == nullptr) return;
+
+	auto playerIt = s_Active2DAmbientSounds.find(entity->GetObjectID());
+	if (playerIt == s_Active2DAmbientSounds.end()) return;
+
+	const auto sounds = playerIt->second;
+	s_Active2DAmbientSounds.erase(playerIt);
+
+	for (const auto& sound : sounds) {
+		WriteStop2DAmbientSound(entity, true, sound.first, false);
+	}
+}
+
+// Zone background music (worldconfig zone_music_<mapID> = FMOD event GUID), played as a 2D ambient sound so it
+// is stopped before world transfers with the rest. Areas with their own music cue (NS concert: trigger
+// activateMusicCue Concert_Break_Beat on enter, deactivateMusicCue on exit) pause it; per player, the cues
+// currently pausing it.
+static std::map<LWOOBJID, std::set<std::string>> s_ZoneMusicPausedBy;
+
+std::string GameMessages::GetZoneMusicGUID()
+{
+	const auto mapID = dZoneManager::Instance()->GetZoneID().GetMapID();
+	return Game::config->GetValue("zone_music_" + std::to_string(mapID));
+}
+
+void GameMessages::StartZoneMusic(Entity* player)
+{
+	if (player == nullptr) return;
+	const auto guid = GetZoneMusicGUID();
+	if (guid.empty()) return;
+
+	s_ZoneMusicPausedBy.erase(player->GetObjectID());
+	Game::logger->Log("GameMessages", "Zone music %s -> %llu\n", guid.c_str(), player->GetObjectID());
+	SendPlay2DAmbientSound(player, guid);
+}
+
+void GameMessages::OnZoneMusicCue(Entity* player, const std::string& cueName, bool active)
+{
+	if (player == nullptr) return;
+	const auto guid = GetZoneMusicGUID();
+	if (guid.empty()) return;
+
+	auto& pausedBy = s_ZoneMusicPausedBy[player->GetObjectID()];
+	if (active) {
+		const bool wasPlaying = pausedBy.empty();
+		pausedBy.insert(cueName);
+		if (wasPlaying) SendStop2DAmbientSound(player, true, guid);
+	} else if (pausedBy.erase(cueName) > 0 && pausedBy.empty()) {
+		s_ZoneMusicPausedBy.erase(player->GetObjectID());
+		SendPlay2DAmbientSound(player, guid);
+	}
+}
+
+void GameMessages::Forget2DAmbientSounds(LWOOBJID playerID)
+{
+	s_Active2DAmbientSounds.erase(playerID);
+	s_ZoneMusicPausedBy.erase(playerID);
+}
+
 void GameMessages::SendPlay2DAmbientSound(Entity* entity, std::string audioGUID, bool result) {
+	if (entity == nullptr) return;
+
+	// Already playing for this player (overlapping/adjacent trigger volumes): only count it.
+	if (s_Active2DAmbientSounds[entity->GetObjectID()][audioGUID]++ > 0) return;
+
 	CBITSTREAM
 	CMSGHEADER
 
@@ -1695,6 +1916,21 @@ void GameMessages::HandleUpdateShootingGalleryRotation(RakNet::BitStream* inStre
 	inStream->Read(muzzlePos);
 }
 
+// Alpha 357 ShootingGalleryFire (Deserialize 0x00ae69a0): targetPos x/y/z, then four floats (rotation w and the
+// x/y/z the reference docs call velocity). The alpha client never casts the cannon skill for the NS duck gallery,
+// so this is the only notice the server gets of a shot.
+void GameMessages::HandleShootingGalleryFire(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr)
+{
+	NiPoint3 targetPos = NiPoint3::ZERO;
+	float rotation[4] = {};
+	if (!inStream->Read(targetPos.x) || !inStream->Read(targetPos.y) || !inStream->Read(targetPos.z)) return;
+	for (auto& value : rotation) inStream->Read(value);
+
+	for (CppScripts::Script* script : CppScripts::GetEntityScripts(entity)) {
+		script->OnShootingGalleryFire(entity, targetPos);
+	}
+}
+
 
 void GameMessages::HandleActivitySummaryLeaderboardData(RakNet::BitStream* instream, Entity* entity,
                                                         const SystemAddress& sysAddr) {
@@ -1711,16 +1947,15 @@ void GameMessages::SendActivitySummaryLeaderboardData(const LWOOBJID& objectID, 
     bitStream.Write(leaderboard->GetGameID());
     bitStream.Write(leaderboard->GetInfoType());
 
-    // Leaderboard is written back as LDF string
+    // Alpha 588 (Serialize 0x00b349d0): u32 gameID, u32 infoType, then the LWONameValue as "key=type:value" lines
+    // (FUN_00638ec0): u32 length in wchars, and only when non-empty the wchars plus a NUL. No trailing flag bits.
     const auto leaderboardString = leaderboard->ToString();
+    Game::logger->Log("GameMessages", "Leaderboard 588 to %llu: %s\n", objectID, GeneralUtils::UTF16ToWTF8(leaderboardString).c_str());
     bitStream.Write<uint32_t>(leaderboardString.size());
     for (const auto c : leaderboardString) {
         bitStream.Write<uint16_t>(c);
     }
     if (!leaderboardString.empty()) bitStream.Write(uint16_t(0));
-
-    bitStream.Write0();
-    bitStream.Write0();
 
     SEND_PACKET
 }
@@ -2491,6 +2726,10 @@ void GameMessages::HandleUpdateProperty(RakNet::BitStream* inStream, Entity* ent
 	auto* propertyManager = PropertyManagementComponent::Instance();
 	if (propertyManager == nullptr) return;
 
+	// Only the owner may rename the property (the plaque UI opens for visitors too).
+	auto* sender = Player::GetPlayer(sysAddr);
+	if (sender == nullptr || sender->GetObjectID() != propertyManager->GetOwnerId()) return;
+
 	propertyManager->SetPrivacyOption(static_cast<PropertyPrivacyOption>(privacy));
 	propertyManager->UpdatePropertyDetails(name, description);
 }
@@ -2705,12 +2944,24 @@ void GameMessages::HandlePropertyModelEquipped(RakNet::BitStream* inStream, Enti
 
 void GameMessages::HandlePlacePropertyModel(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr)
 {
-	LWOOBJID model;
-
+	// Alpha client sends PlacePropertyModel (1037) when the player clicks to drop the carried model. Its payload is
+	// always 0. The server approves by sending PlacePropertyModel back; the client's onPlacePropertyModel then sends
+	// CreateModelFromClient (724) with the carried model's id, position and rotation (HandleUpdatePropertyModel).
+	LWOOBJID model = LWOOBJID_EMPTY;
 	inStream->Read(model);
 
-	if (PropertyManagementComponent::Instance() == nullptr) return;
-	PropertyManagementComponent::Instance()->UpdateModelPosition(model, NiPoint3::ZERO, NiQuaternion::IDENTITY);
+	auto* propertyManager = PropertyManagementComponent::Instance();
+	if (propertyManager == nullptr) return;
+
+	auto* player = Player::GetPlayer(sysAddr);
+	if (player == nullptr) return;
+
+	if (propertyManager->GetOwnerId() != player->GetObjectID()) {
+		SendPlaceModelResponse(player->GetObjectID(), sysAddr, NiPoint3::ZERO, LWOOBJID_EMPTY, 0x11, NiQuaternion::IDENTITY); // NOT_YOUR_PROPERTY
+		return;
+	}
+
+	SendPlacePropertyModel(player->GetObjectID(), model, sysAddr);
 }
 
 void GameMessages::HandleUpdatePropertyModel(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr)
@@ -3471,7 +3722,9 @@ void GameMessages::SendServerTradeAccept(LWOOBJID objectId, bool bFirst, const S
 	bitStream.Write(objectId);
 	bitStream.Write(GAME_MSG::GAME_MSG_SERVER_TRADE_ACCEPT);
 
-	bitStream.Write(bFirst);
+	// Alpha ServerTradeAccept (807, Serialize 0x00b79b30) has no payload. LWOTradeComponent::iSendMessage
+	// (0x00d76f70) treats it as "partner accepted": sets confirmed and closes the trade if we accepted too.
+	(void)bFirst;
 
 	if (sysAddr == UNASSIGNED_SYSTEM_ADDRESS) SEND_PACKET_BROADCAST;
 	SEND_PACKET;
@@ -3497,23 +3750,24 @@ void GameMessages::SendServerTradeUpdate(LWOOBJID objectId, uint64_t coins, cons
 	bitStream.Write(objectId);
 	bitStream.Write(GAME_MSG::GAME_MSG_SERVER_TRADE_UPDATE);
 
-	bitStream.Write(false);
-	bitStream.Write(coins);
+	// Alpha ServerTradeUpdate (801, Serialize 0x00b79230): u64 currency, u32 count, then per item a u64 key and the
+	// raw 0x48-byte item record (same record as InventorySynch). The client feeds the record to GetItemDetails
+	// (0x00cc5070): dwords [0..1] object id, [2] LOT, [6] stack count, [7] (u16) slot.
+	bitStream.Write<uint64_t>(coins);
 	bitStream.Write(static_cast<uint32_t>(items.size()));
 
+	uint16_t slot = 0;
 	for (const auto& item : items)
 	{
 		bitStream.Write(item.itemId);
-		bitStream.Write(item.itemId);
 
-		bitStream.Write(item.itemLot);
-		bitStream.Write0();
-		bitStream.Write1();
-		bitStream.Write(item.itemCount);
-		bitStream.Write0();
-		bitStream.Write0();
-		bitStream.Write0();
-		bitStream.Write0();
+		uint32_t record[18] = {};
+		record[0] = static_cast<uint32_t>(static_cast<uint64_t>(item.itemId) & 0xFFFFFFFF);
+		record[1] = static_cast<uint32_t>(static_cast<uint64_t>(item.itemId) >> 32);
+		record[2] = static_cast<uint32_t>(item.itemLot);
+		record[6] = item.itemCount;
+		record[7] = slot++;
+		bitStream.WriteAlignedBytes(reinterpret_cast<const unsigned char*>(record), sizeof(record));
 	}
 
 	if (sysAddr == UNASSIGNED_SYSTEM_ADDRESS) SEND_PACKET_BROADCAST;
@@ -3558,24 +3812,58 @@ void GameMessages::HandleClientTradeRequest(RakNet::BitStream* inStream, Entity*
 			return;
 		}
 
-		Game::logger->Log("GameMessages", "Trade request to (%llu)\n", i64Invitee);
+		Game::logger->Log("GameMessages", "Trade request to (%llu), popup (%d)\n", i64Invitee, bNeedInvitePopUp);
 
+		const auto inviteeName = GeneralUtils::ASCIIToUTF16(invitee->GetCharacter()->GetName());
+
+		// Alpha flow (LWOTradeComponent 0x00d76f70): "RequestTrade" (0x00d77950) sends this with the flag set to
+		// invite the selected player; "StartTrade" (0x00d77900) sends it with the flag clear to the stored partner
+		// once the invitee accepts, so the requester gets a popup-less ServerTradeInvite that opens its window.
 		auto* trade = TradingManager::Instance()->GetPlayerTrade(entity->GetObjectID());
+
+		if (!bNeedInvitePopUp && trade != nullptr && trade->IsParticipant(i64Invitee))
+		{
+			if (!trade->IsInviteAccepted())
+			{
+				trade->SetInviteAccepted();
+
+				SendServerTradeInvite(
+					i64Invitee,
+					false,
+					entity->GetObjectID(),
+					GeneralUtils::ASCIIToUTF16(entity->GetCharacter()->GetName()),
+					invitee->GetSystemAddress()
+				);
+			}
+
+			return;
+		}
+
+		auto* inviteeTrade = TradingManager::Instance()->GetPlayerTrade(i64Invitee);
+
+		// Drop a stale trade whose partner left the zone.
+		if (inviteeTrade != nullptr && !inviteeTrade->IsParticipant(entity->GetObjectID()) &&
+			EntityManager::Instance()->GetEntity(inviteeTrade->GetOther(i64Invitee)) == nullptr)
+		{
+			TradingManager::Instance()->CancelTrade(inviteeTrade->GetTradeId());
+			inviteeTrade = nullptr;
+		}
+
+		if (inviteeTrade != nullptr && !inviteeTrade->IsParticipant(entity->GetObjectID()))
+		{
+			// 3 = "Player already trading."
+			SendServerTradeInitialReply(entity->GetObjectID(), i64Invitee, 3, inviteeName, sysAddr);
+
+			return;
+		}
 
 		if (trade != nullptr)
 		{
-			if (!trade->IsParticipant(i64Invitee))
-			{
-				TradingManager::Instance()->CancelTrade(trade->GetTradeId());
+			TradingManager::Instance()->CancelTrade(trade->GetTradeId());
+		}
 
-				TradingManager::Instance()->NewTrade(entity->GetObjectID(), i64Invitee);
-			}
-		}
-		else
-		{
-			TradingManager::Instance()->NewTrade(entity->GetObjectID(), i64Invitee);
-		}
-		
+		TradingManager::Instance()->NewTrade(entity->GetObjectID(), i64Invitee);
+
 		SendServerTradeInvite(
 			i64Invitee,
 			bNeedInvitePopUp,
@@ -3583,6 +3871,63 @@ void GameMessages::HandleClientTradeRequest(RakNet::BitStream* inStream, Entity*
 			GeneralUtils::ASCIIToUTF16(entity->GetCharacter()->GetName()),
 			invitee->GetSystemAddress()
 		);
+
+		if (bNeedInvitePopUp)
+		{
+			// 1 = "Trade invitation sent."
+			SendServerTradeInitialReply(entity->GetObjectID(), i64Invitee, 1, inviteeName, sysAddr);
+		}
+	}
+	else
+	{
+		// 0 = "User not in zone."
+		SendServerTradeInitialReply(entity->GetObjectID(), i64Invitee, 0, u"", sysAddr);
+	}
+}
+
+void GameMessages::HandleClientTradeReply(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr)
+{
+	// Alpha ClientTradeReply (795, Deserialize 0x00b76480): bit bResult, u32 name length, wchar name. Sent by the
+	// invitee from the "Trade_Invite" message box result (LWOTradeComponent::iSendMessage case 472).
+	const bool bResult = inStream->ReadBit();
+	uint32_t nameLength = 0;
+	inStream->Read(nameLength);
+	if (nameLength > 512) nameLength = 512;
+	for (uint32_t i = 0; i < nameLength; ++i)
+	{
+		uint16_t character = 0;
+		inStream->Read(character);
+	}
+
+	Game::logger->Log("GameMessages", "Trade reply from (%llu) -> (%d)\n", entity->GetObjectID(), bResult);
+
+	auto* trade = TradingManager::Instance()->GetPlayerTrade(entity->GetObjectID());
+
+	if (trade == nullptr) return;
+
+	const auto requesterId = trade->GetOther(entity->GetObjectID());
+	auto* requester = EntityManager::Instance()->GetEntity(requesterId);
+	const auto name = entity->GetCharacter() != nullptr ? GeneralUtils::ASCIIToUTF16(entity->GetCharacter()->GetName()) : u"";
+
+	if (requester != nullptr)
+	{
+		// ServerTradeFinalReply (798): bResult 0 -> "User declined trade." and the requester's trade closes.
+		SendServerTradeFinalReply(requesterId, bResult, entity->GetObjectID(), name, requester->GetSystemAddress());
+	}
+
+	if (!bResult)
+	{
+		TradingManager::Instance()->CancelTrade(trade->GetTradeId());
+
+		return;
+	}
+
+	// Open the requester's trade window (popup-less invite sets its partner id), unless StartTrade already did.
+	if (requester != nullptr && !trade->IsInviteAccepted())
+	{
+		trade->SetInviteAccepted();
+
+		SendServerTradeInvite(requesterId, false, entity->GetObjectID(), name, requester->GetSystemAddress());
 	}
 }
 
@@ -3594,20 +3939,29 @@ void GameMessages::HandleClientTradeCancel(RakNet::BitStream* inStream, Entity* 
 	
 	if (trade == nullptr) return;
 
+	// Alpha ClientTradeCancel (802) has no payload. The canceller closed its own window already
+	// ("We canceled the trade.", 0x00d77b70); tell the partner with ServerTradeCancel (806).
+	const auto otherId = trade->GetOther(entity->GetObjectID());
+	auto* other = EntityManager::Instance()->GetEntity(otherId);
+
+	if (other != nullptr)
+	{
+		SendServerTradeCancel(otherId, other->GetSystemAddress());
+	}
+
 	TradingManager::Instance()->CancelTrade(trade->GetTradeId());
 }
 
 void GameMessages::HandleClientTradeAccept(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr)
 {
-	bool bFirst = inStream->ReadBit();
+	// Alpha ClientTradeAccept (803, Deserialize 0x00b79620) has no payload (no bFirst like live).
+	Game::logger->Log("GameMessages", "Trade accepted from (%llu)\n", entity->GetObjectID());
 
-	Game::logger->Log("GameMessages", "Trade accepted from (%llu) -> (%d)\n", entity->GetObjectID(), bFirst);
-	
 	auto* trade = TradingManager::Instance()->GetPlayerTrade(entity->GetObjectID());
-	
+
 	if (trade == nullptr) return;
 
-	trade->SetAccepted(entity->GetObjectID(), bFirst);
+	trade->SetAccepted(entity->GetObjectID(), true);
 }
 
 void GameMessages::HandleClientTradeUpdate(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr)
@@ -3620,66 +3974,58 @@ void GameMessages::HandleClientTradeUpdate(RakNet::BitStream* inStream, Entity* 
 
 	Game::logger->Log("GameMessages", "Trade update from (%llu) -> (%llu), (%i)\n", entity->GetObjectID(), currency, itemCount);
 
+	// Alpha ClientTradeUpdate (799, Deserialize 0x00b787a0): u64 currency, u32 count, then per item a u64 key and a
+	// raw 0x48-byte item record. The client (SetTradeItems 0x00d77ce0) only fills the record's object id
+	// (dwords 0..1), stack count (dword 6, always 1) and slot (dword 7); the LOT stays -1, so look items up by id.
 	std::vector<TradeItem> items {};
 
-	for (size_t i = 0; i < itemCount; i++)
+	auto* inventoryComponent = entity->GetComponent<InventoryComponent>();
+
+	if (itemCount > 512) itemCount = 512;
+
+	for (uint32_t i = 0; i < itemCount; i++)
 	{
-		LWOOBJID itemId;
-		LWOOBJID itemId2;
+		LWOOBJID itemId = LWOOBJID_EMPTY;
+		uint32_t record[18] = {};
 
-		inStream->Read(itemId);
-		inStream->Read(itemId2);
+		if (!inStream->Read(itemId)) break;
+		if (!inStream->Read(reinterpret_cast<char*>(record), sizeof(record))) break;
 
-		LOT lot = 0;
-		LWOOBJID unknown1 = 0;
-		uint32_t unknown2 = 0;
-		uint16_t slot = 0;
-		uint32_t unknown3 = 0;
-		uint32_t ldfSize = 0;
-		bool unknown4;
+		const LWOOBJID recordId = static_cast<LWOOBJID>((static_cast<uint64_t>(record[1]) << 32) | record[0]);
+		const uint32_t requested = record[6];
 
-		inStream->Read(lot);
-		if (inStream->ReadBit())
-		{
-			inStream->Read(unknown1);
-		}
-		if (inStream->ReadBit())
-		{
-			inStream->Read(unknown2);
-		}
-		if (inStream->ReadBit())
-		{
-			inStream->Read(slot);
-		}
-		if (inStream->ReadBit())
-		{
-			inStream->Read(unknown3);
-		}
-		if (inStream->ReadBit()) // No
-		{
-			inStream->Read(ldfSize);
-			bool compressed = inStream->ReadBit();
-			if (compressed)
-			{
-				uint32_t ldfCompressedSize = 0;
-				inStream->Read(ldfCompressedSize);
-				inStream->IgnoreBytes(ldfCompressedSize);
-			}
-			else
-			{
-				inStream->IgnoreBytes(ldfSize);
-			}
-		}
-		unknown4 = inStream->ReadBit();
+		auto* item = inventoryComponent != nullptr ? inventoryComponent->FindItemById(itemId) : nullptr;
 
-		items.push_back({itemId, lot, unknown2});
+		if (item == nullptr && recordId != itemId && inventoryComponent != nullptr)
+		{
+			item = inventoryComponent->FindItemById(recordId);
+		}
 
-		Game::logger->Log("GameMessages", "Trade item from (%llu) -> (%llu)/(%llu), (%i), (%llu), (%i), (%i)\n", entity->GetObjectID(), itemId, itemId2, lot, unknown1, unknown2, unknown3);
+		if (item == nullptr || item->GetBound())
+		{
+			Game::logger->Log("GameMessages", "Trade item (%llu) from (%llu) not found or bound, ignoring\n", itemId, entity->GetObjectID());
+
+			continue;
+		}
+
+		uint32_t count = requested;
+		if (count == 0) count = 1;
+		if (count > item->GetCount()) count = item->GetCount();
+
+		items.push_back({item->GetId(), item->GetLot(), count});
+
+		Game::logger->Log("GameMessages", "Trade item from (%llu) -> (%llu), lot (%i), count (%u)\n", entity->GetObjectID(), item->GetId(), item->GetLot(), count);
 	}
 	
 	auto* trade = TradingManager::Instance()->GetPlayerTrade(entity->GetObjectID());
 	
 	if (trade == nullptr) return;
+
+	auto* tradeCharacter = entity->GetCharacter();
+	if (tradeCharacter != nullptr && tradeCharacter->GetCoins() >= 0 && currency > static_cast<uint64_t>(tradeCharacter->GetCoins()))
+	{
+		currency = static_cast<uint64_t>(tradeCharacter->GetCoins());
+	}
 
 	trade->SetCoins(entity->GetObjectID(), currency);
 	trade->SetItems(entity->GetObjectID(), items);
@@ -5250,6 +5596,8 @@ void GameMessages::HandleFireEventServerSide(RakNet::BitStream* inStream, Entity
 			return;
 		}
 
+		const auto transferPlayerID = player->GetObjectID();
+
 		ZoneInstanceManager::Instance()->RequestZoneTransfer(Game::server, mapId, cloneId, false, [=](bool mythranShift, uint32_t zoneID, uint32_t zoneInstance, uint32_t zoneClone, std::string serverIP, uint16_t serverPort) {
 			Game::logger->Log("UserManager", "Transferring %s to Zone %i (Instance %i | Clone %i | Mythran Shift: %s) with IP %s and Port %i\n", character->GetName().c_str(), zoneID, zoneInstance, zoneClone, mythranShift == true ? "true" : "false", serverIP.c_str(), serverPort);
 			
@@ -5258,6 +5606,9 @@ void GameMessages::HandleFireEventServerSide(RakNet::BitStream* inStream, Entity
 				character->SetZoneInstance(zoneInstance);
 				character->SetZoneClone(zoneClone);
 			}
+
+			// 2D ambient sounds from zone triggers otherwise keep playing in the next world.
+			GameMessages::StopAll2DAmbientSounds(EntityManager::Instance()->GetEntity(transferPlayerID));
 
 			WorldPackets::SendTransferToWorld(sysAddr, serverIP, serverPort, mythranShift);
 			return;
@@ -5751,18 +6102,23 @@ void GameMessages::HandleEquipItem(RakNet::BitStream* inStream, Entity* entity) 
 	if (!item) return;
 
 	// Equipping a model from the Models bag while on your own claimed property enters Property Edit Mode
-	// (PropertyEditorBegin, 658) and tells LWOPropertyEditorComponent to start placing it (PlacePropertyModel, 1037).
+	// (PropertyEditorBegin, 658). The equipped model is then attached to the player (AttachItem), which is how
+	// LWOPropertyEditorComponent::onAttachItem learns which model is being carried (+0x70).
+	// Do NOT send PlacePropertyModel here: the client's onPlacePropertyModel (0x00d269a0) is the "commit placement"
+	// step. It ignores the payload, sets its placement-pending flag (+0xf2) and sends CreateModelFromClient with the
+	// carried model id. Sent before the attach, that was model 0, the server failed it without a response, and the
+	// pending flag stayed set, so every later click was ignored. The client asks for it with a click instead
+	// (see HandlePlacePropertyModel).
+	// Rockets (LOT 6416) and other vehicles also live in the Models bag; equipping one must not enter edit mode.
 	auto* propertyManager = PropertyManagementComponent::Instance();
-	const bool isPropertyModel = item->GetInventory() != nullptr && item->GetInventory()->GetType() == eInventoryType::MODELS;
+	const auto itemType = static_cast<eItemType>(item->GetInfo().itemType);
+	const bool isPropertyModel = item->GetInventory() != nullptr && item->GetInventory()->GetType() == eInventoryType::MODELS
+		&& item->GetLot() != 6416 && itemType != ITEM_TYPE_VEHICLE;
 	if (isPropertyModel && propertyManager != nullptr && propertyManager->GetOwnerId() == entity->GetObjectID()) {
-		if (entity->GetCharacter() != nullptr && !entity->GetCharacter()->GetBuildMode()) {
-			entity->GetCharacter()->SetBuildMode(true);
-			SendPropertyEditorBegin(entity->GetObjectID(), propertyManager->GetParent()->GetObjectID(), entity->GetSystemAddress());
-		}
+		propertyManager->BeginPropertyEdit(entity); // also puts the Thinking Hat on (its skill places the model)
 
 		item->Equip();
 		EntityManager::Instance()->SerializeEntity(entity);
-		SendPlacePropertyModel(entity->GetObjectID(), item->GetId(), entity->GetSystemAddress());
 		return;
 	}
 
@@ -6231,7 +6587,16 @@ void GameMessages::HandleUnequipItem(RakNet::BitStream* inStream, Entity* entity
 
 	// The build panel's X (CancelModBuild 0x00ce9510) only resets the parts client-side and sends nothing; the alpha
 	// client stays in build mode until the server sends SetBuildMode(false). Taking off the Thinking Hat ends the build.
-	if (ModularBuildComponent::IsThinkingHat(item->GetLot())) ModularBuildComponent::EndBuild(entity);
+	if (ModularBuildComponent::IsThinkingHat(item->GetLot())) {
+		ModularBuildComponent::EndBuild(entity);
+
+		// The property editor's Exit button (onPropertyEditorExitFromUI 0x00d24eb0) only takes off the item in the
+		// "hair" slot; the server has to end Property Edit Mode (PropertyEditorEnd) in response.
+		auto* propertyManager = PropertyManagementComponent::Instance();
+		if (propertyManager != nullptr && propertyManager->GetOwnerId() == entity->GetObjectID()) {
+			propertyManager->EndPropertyEdit(entity);
+		}
+	}
 
 	EntityManager::Instance()->SerializeEntity(entity);
 }

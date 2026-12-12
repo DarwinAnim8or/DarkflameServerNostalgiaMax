@@ -1,5 +1,6 @@
 ﻿#include "Mission.h"
 
+#include <algorithm>
 #include <ctime>
 
 #include "CDClientManager.h"
@@ -271,6 +272,20 @@ void Mission::Accept() {
     SetMissionTypeState(MissionLockState::MISSION_LOCK_NEW, info->defined_type, info->defined_subtype);
 
     SetMissionState(m_Completions > 0 ? MissionState::MISSION_STATE_COMPLETE_ACTIVE : MissionState::MISSION_STATE_ACTIVE);
+
+    // Coalessa's "Tame a Pet" teaches pet taming: unlock the tame-pet emote (see PetComponent::CanTame).
+    if (info->id == 110) {
+        auto* entity = GetAssociate();
+        auto* character = entity != nullptr ? entity->GetCharacter() : nullptr;
+
+        if (character != nullptr) {
+            const auto& emotes = character->GetUnlockedEmotes();
+
+            if (std::find(emotes.begin(), emotes.end(), 115) == emotes.end()) {
+                character->UnlockEmote(115);
+            }
+        }
+    }
 
     Catchup();
 }

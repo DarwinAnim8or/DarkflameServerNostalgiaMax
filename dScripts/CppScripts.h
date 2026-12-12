@@ -280,6 +280,13 @@ namespace CppScripts {
 		 * Equivalent to 'function onWaypointReached(self, msg)'
 		 */
 		virtual void OnWaypointReached(Entity* self, uint32_t waypointIndex) {};
+
+		/**
+		 * Invoked when the player in a shooting gallery cannon (self) fires at targetPos.
+		 *
+		 * Equivalent to 'function onShootingGalleryFire(self, msg)'
+		 */
+		virtual void OnShootingGalleryFire(Entity* self, const NiPoint3& targetPos) {};
 		
 		/**
 		 * Invoked when a player fired a skill event on self.

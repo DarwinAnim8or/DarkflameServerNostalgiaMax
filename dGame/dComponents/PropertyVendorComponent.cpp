@@ -42,6 +42,13 @@ void PropertyVendorComponent::OnBuyFromVendor(Entity* originator, const bool con
 	auto* propertyManager = PropertyManagementComponent::Instance();
 	if (propertyManager == nullptr) return;
 
+	if (propertyManager->GetOwnerId() != LWOOBJID_EMPTY)
+	{
+		Game::logger->Log("PropertyVendorComponent", "%llu tried to claim property already owned by %llu\n", originator->GetObjectID(), propertyManager->GetOwnerId());
+
+		return;
+	}
+
 	propertyManager->Claim(originator->GetObjectID());
 	propertyManager->SetOwner(originator);
 

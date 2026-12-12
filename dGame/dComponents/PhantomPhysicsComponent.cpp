@@ -155,11 +155,18 @@ PhantomPhysicsComponent::PhantomPhysicsComponent(Entity* parent) : Component(par
 
 		//temp test
 		if (info->physics_asset == "miscellaneous\\misc_phys_10x1x5.hkx") {
-			m_dpEntity = new dpEntity(m_Parent->GetObjectID(), 10.0f, 5.0f, 1.0f);
+			// The HKX is an hkpConvexVerticesShape: vertices x -5.264..4.736, y 0.005..5.005, z -0.501..0.499 with a
+			// convex radius of 0.05 that scales with the object. The radius matters on the big kill planes: the VE ship
+			// plane (Trigger Wall, scale 85) only reaches the bottom deck (y 555) through its 4.25 unit radius.
+			// dpShapeBox spans x/z centred and y from 0 up, so grow it by the radius and shift it to the HKX centre.
+			constexpr float convexRadius = 0.05f;
+			m_dpEntity = new dpEntity(m_Parent->GetObjectID(), 10.0f + 2 * convexRadius, 5.0f + 2 * convexRadius, 1.0f + 2 * convexRadius);
+
+			NiPoint3 localOffset = NiPoint3(-0.2644f, 0.005f - convexRadius, -0.0011f) * m_Scale;
 
 			m_dpEntity->SetScale(m_Scale);
 			m_dpEntity->SetRotation(m_Rotation);
-			m_dpEntity->SetPosition(m_Position);
+			m_dpEntity->SetPosition(m_Position + localOffset.RotateByQuaternion(m_Rotation));
 
 			dpWorld::Instance().AddEntity(m_dpEntity);
 		}

@@ -77,6 +77,23 @@ void SkillComponent::SyncPlayerProjectile(const LWOOBJID projectileId, RakNet::B
 		}
 	}
 	
+	// The alpha client never tells us its projectile ids (see ProjectileAttackBehavior::Handle), so take the oldest
+	// projectile it launched that has not hit yet.
+	if (index == -1)
+	{
+		for (auto i = 0u; i < this->m_managedProjectiles.size(); ++i)
+		{
+			const auto& projectile = this->m_managedProjectiles.at(i);
+
+			if (!projectile.calculation && projectile.id == LWOOBJID_EMPTY)
+			{
+				index = i;
+
+				break;
+			}
+		}
+	}
+
 	if (index == -1)
 	{
 		Game::logger->Log("SkillComponent", "Failed to find projectile id (%llu)!\n", projectileId);

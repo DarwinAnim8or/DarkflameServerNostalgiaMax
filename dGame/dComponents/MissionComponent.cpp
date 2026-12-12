@@ -17,6 +17,8 @@
 #include "dZoneManager.h"
 #include "Mail.h"
 #include "MissionPrerequisites.h"
+#include "EntityManager.h"
+#include "ScriptedActivityComponent.h"
 
 // MARK: Mission Component
 
@@ -81,7 +83,13 @@ void MissionComponent::AcceptMission(const uint32_t missionId, const bool skipCh
     auto* mission = this->GetMission(missionId);
 
     if (mission != nullptr) {
-        if (mission->GetClientInfo().repeatable) {
+        // Alpha: the check mark sends RespondToMission (which accepts) and then MissionDialogueOK with state
+        // AVAILABLE (which accepts again). Re-accepting an already active or ready repeatable put it back to ACTIVE,
+        // and Catchup could not raise it again (its tasks were already complete), so it could never be handed in.
+        const auto state = mission->GetMissionState();
+        const bool inProgress = state == MissionState::MISSION_STATE_ACTIVE || state == MissionState::MISSION_STATE_COMPLETE_ACTIVE || mission->IsReadyToComplete();
+
+        if (mission->GetClientInfo().repeatable && !inProgress) {
             mission->Accept();
         }
 
@@ -284,10 +292,32 @@ bool MissionComponent::LookForAchievements(MissionTaskType type, int32_t value, 
 
     bool any = false;
 
+    // Minigame tasks target an activity ID, while the progress value is a score or streak. The generic
+    // match above compares target against value, so a streak of 5 accepted every Survival (activity 5)
+    // achievement after a shooting gallery game; the alpha client then queued them as achievement
+    // popups that never finish, which blocks the end-of-game score window. Match on the game ID instead.
+    int32_t minigameID = -1;
+    if (type == MissionTaskType::MISSION_TASK_TYPE_MINIGAME) {
+        auto* minigameManager = EntityManager::Instance()->GetEntity(associate);
+        if (minigameManager != nullptr) {
+            minigameID = minigameManager->GetLOT();
+            auto* sac = minigameManager->GetComponent<ScriptedActivityComponent>();
+            if (sac != nullptr) minigameID = sac->GetActivityID();
+        }
+    }
+
     for (const uint32_t missionID : result) {
         // Check if we already have this achievement
         if (GetMission(missionID) != nullptr) {
             continue;
+        }
+
+        if (type == MissionTaskType::MISSION_TASK_TYPE_MINIGAME) {
+            auto* missionTasksTable = CDClientManager::Instance()->GetTable<CDMissionTasksTable>("MissionTasks");
+            const auto tasks = missionTasksTable->Query([=](const CDMissionTasks& entry) {
+                return entry.id == missionID && entry.taskType == static_cast<unsigned>(type) && static_cast<int32_t>(entry.target) == minigameID;
+            });
+            if (tasks.empty()) continue;
         }
 
         // Check if we can accept this achievement
@@ -497,6 +527,28 @@ bool MissionComponent::RequiresItem(const LOT lot) {
     return required;
 }
 
+
+void MissionComponent::FixStuckReadyMissions() {
+    for (const auto& pair : m_Missions) {
+        auto* mission = pair.second;
+        if (mission == nullptr || mission->IsAchievement()) continue;
+
+        const auto state = mission->GetMissionState();
+        if (state != MissionState::MISSION_STATE_ACTIVE && state != MissionState::MISSION_STATE_COMPLETE_ACTIVE) continue;
+
+        const auto tasks = mission->GetTasks();
+        if (tasks.empty()) continue;
+
+        bool allComplete = true;
+        for (auto* task : tasks) {
+            if (!task->IsComplete()) { allComplete = false; break; }
+        }
+        if (!allComplete) continue;
+
+        Game::logger->Log("MissionComponent", "Mission %u was active with all tasks complete; making it ready to complete\n", pair.first);
+        mission->MakeReadyToComplete();
+    }
+}
 
 void MissionComponent::LoadFromXml(tinyxml2::XMLDocument* doc) {
     if (doc == nullptr) return;

@@ -33,6 +33,12 @@ public:
     void UpdateXml(tinyxml2::XMLDocument* doc);
 
     /**
+     * Moves missions that are active but have every task complete to ready-to-complete and tells the client.
+     * Repairs saves left in that state by the old double accept of repeatable missions.
+     */
+    void FixStuckReadyMissions();
+
+    /**
      * Returns all the missions for this entity, mapped by mission ID
      * @return the missions for this entity, mapped by mission ID
      */

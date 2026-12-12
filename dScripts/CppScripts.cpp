@@ -52,11 +52,13 @@
 #include "NpcCowboyServer.h"
 #include "ZoneAgMedProperty.h"
 #include "AgStromlingProperty.h"
+#include "YrkNpcOnTimer.h"
 #include "AgDarkSpiderling.h"
 #include "PropertyFXDamage.h"
 #include "AgPropguards.h"
 #include "NpcPirateServer.h"
 #include "AgPicnicBlanket.h"
+#include "FvGuildCreate.h"
 #include "AgMonumentRaceCancel.h"
 #include "VeBricksampleServer.h"
 #include "PropertyBankInteract.h"
@@ -112,6 +114,8 @@
 #include "GfJailkeepMission.h"
 #include "TriggerAmbush.h"
 #include "GfCaptainsCannon.h"
+#include "ActCannonInstance.h"
+#include "ZoneGfServer.h"
 #include "MastTeleport.h"
 #include "GfJailWalls.h"
 #include "QbEnemyStunner.h"
@@ -373,8 +377,8 @@ CppScripts::Script* CppScripts::GetScript(Entity* parent, const std::string& scr
 		script = new AgPropGuard();
 	else if (scriptName == "scripts\\02_server\\Map\\AG\\L_AG_BUGSPRAYER.lua")
 		script = new AgBugsprayer();
-	else if (scriptName == "scripts\\02_server\\Map\\AG\\L_NPC_AG_COURSE_STARTER.lua")
-		script = new NpcAgCourseStarter();
+	else if (scriptName == "scripts\\02_server\\Map\\AG\\L_NPC_AG_COURSE_STARTER.lua" || scriptName == "scripts\\ai\\AG\\L_NPC_AG_COURSE_STARTER.lua")
+		script = new NpcAgCourseStarter(); // alpha: Rusty (LOT 6011, ScriptComponent 847) uses the scripts\ai path
 	else if (scriptName == "scripts\\02_server\\Map\\AG\\L__AG_MONUMENT_RACE_GOAL.lua")
 		script = new AgMonumentRaceGoal();
     else if (scriptName == "scripts\\02_server\\Map\\AG\\L__AG_MONUMENT_RACE_CANCEL.lua")
@@ -389,6 +393,8 @@ CppScripts::Script* CppScripts::GetScript(Entity* parent, const std::string& scr
 	    script = new ZoneAgMedProperty();
 	else if (scriptName == "scripts\\ai\\AG\\L_AG_STROMBIE_PROPERTY.lua")
 	    script = new AgStromlingProperty();
+	else if (scriptName == "scripts\\ai\\YRK\\L_YRK_NPC_ON_TIMER.lua")
+	    script = new YrkNpcOnTimer();
 	else if (scriptName == "scripts\\ai\\AG\\L_AG_DARKLING_MECH.lua")
 	    script = new BaseEnemyMech();
 	else if (scriptName == "scripts\\ai\\AG\\L_AG_DARK_SPIDERLING.lua")
@@ -401,6 +407,8 @@ CppScripts::Script* CppScripts::GetScript(Entity* parent, const std::string& scr
 	    script = new NpcPirateServer();
 	else if (scriptName == "scripts\\ai\\AG\\L_AG_PICNIC_BLANKET.lua")
 	    script = new AgPicnicBlanket();
+	else if (scriptName == "scripts\\ai\\FV\\L_GUILD_CREATE.lua")
+	    script = new FvGuildCreate();
 	else if (scriptName == "scripts\\02_server\\Map\\Property\\L_PROPERTY_BANK_INTERACT_SERVER.lua")
 	    script = new PropertyBankInteract();
     else if (scriptName == "scripts\\02_server\\Enemy\\VE\\L_VE_MECH.lua")
@@ -475,6 +483,14 @@ CppScripts::Script* CppScripts::GetScript(Entity* parent, const std::string& scr
 		script = new GfJailkeepMission();
 	else if (scriptName == "scripts\\ai\\GF\\L_TRIGGER_AMBUSH.lua")
 		script = new TriggerAmbush();
+	else if (scriptName == "scripts\\ai\\ACT\\L_ACT_CANNON_INSTANCE.lua") // alpha GF SG entry cannon, LOT 4860
+		script = new ActCannonInstance();
+	else if (scriptName == "scripts\\02_server\\DLU\\L_NS_DUCK_SG_ENTRY.lua") // NS Duck Showcaser 6637, set in Entity.cpp
+		script = new ActCannonInstance();
+	else if (scriptName == "scripts\\ai\\GF\\L_ZONE_GF.lua") // alpha GF zone script: "PlaySG" -> zone 1302
+		script = new ZoneGfServer();
+	else if (scriptName == "scripts\\zone\\NS\\L_ZONE_NS.lua") // alpha NS zone script: "PlaySG" from the Duck Showcaser -> zone 1202
+		script = new ZoneGfServer();
 	else if (scriptName == "scripts\\02_server\\Map\\GF\\L_GF_CAPTAINS_CANNON.lua")
 		script = new GfCaptainsCannon();
 	else if (scriptName == "scripts\\02_server\\Map\\GF\\L_MAST_TELEPORT.lua")
@@ -497,7 +513,8 @@ CppScripts::Script* CppScripts::GetScript(Entity* parent, const std::string& scr
 	// SG
 	else if (scriptName == "scripts\\ai\\MINIGAME\\SG_GF\\SERVER\\SG_CANNON.lua")
 	    script = new SGCannon();
-	else if (scriptName == "scripts\\ai\\MINIGAME\\SG_GF\\L_ZONE_SG_SERVER.lua")
+	else if (scriptName == "scripts\\ai\\MINIGAME\\SG_GF\\L_ZONE_SG_SERVER.lua"
+	         || scriptName == "scripts\\ai\\MINIGAME\\SG_NS\\L_ZONE_SG_NS_SERVER.lua") // NS duck gallery, zone 1202
 	    script = new ZoneSGServer();
 
 	//PR:

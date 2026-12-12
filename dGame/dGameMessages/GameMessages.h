@@ -84,6 +84,7 @@ namespace GameMessages {
 	void SendPlayFXEffect(Entity* entity, int32_t effectID, const std::u16string& effectType, const std::string& name, LWOOBJID secondary, float priority = 1, float scale = 1, bool serialize = true);
 	void SendPlayFXEffect(const LWOOBJID& entity, int32_t effectID, const std::u16string& effectType, const std::string& name, LWOOBJID secondary = LWOOBJID_EMPTY, float priority = 1, float scale = 1, bool serialize = true);
 	void SendStopFXEffect(Entity* entity, bool killImmediate, std::string name);
+	void SendSetSkillRunSpeed(LWOOBJID objectId, int32_t speed, LWOOBJID caster);
 	void SendBroadcastTextToChatbox(Entity* entity, const SystemAddress& sysAddr, const std::u16string& attrs, const std::u16string& wsText);
 	void SendSetCurrency(Entity* entity, int64_t currency, int lootType, const LWOOBJID& sourceID, const LOT& sourceLOT, int sourceTradeID, bool overrideCurrent, eLootSourceType sourceType);
 
@@ -91,6 +92,19 @@ namespace GameMessages {
 	void SendEnableRebuild(Entity* entity, bool enable, bool fail, bool success, int failReason, float duration, const LWOOBJID& playerID);
 	void AddActivityOwner(Entity* entity, LWOOBJID& ownerID);
 	void SendTerminateInteraction(const LWOOBJID& objectID, eTerminateType type, const LWOOBJID& terminator);
+	// Alpha EnableActivity (345): opens/closes a choice build's window on that player's client.
+	void SendEnableActivity(const LWOOBJID& objectID, bool enable, bool flag2, const SystemAddress& sysAddr);
+
+	// Alpha loot chests (LWOChestComponent).
+	struct LootSelectionItem {
+		LWOOBJID key;
+		LOT lot;
+		int32_t count;
+	};
+	void SendLootSelectionUpdate(const LWOOBJID& chestID, const std::vector<LootSelectionItem>& items, const SystemAddress& sysAddr);
+	void SendLootOpenWindow(const LWOOBJID& chestID, const SystemAddress& sysAddr);
+	void SendLootCloseWindow(const LWOOBJID& chestID, const SystemAddress& sysAddr);
+	void SendDisplayGuildCreateBox(Entity* player, bool show = true);
 
 	void SendDieNoImplCode(Entity* entity, const LWOOBJID& killerID, const LWOOBJID& lootOwnerID, eKillType killType, std::u16string deathType, float directionRelative_AngleY, float directionRelative_AngleXZ, float directionRelative_Force, bool bClientDeath, bool bSpawnLoot);
 	void SendDie(Entity* entity, const LWOOBJID& killerID, const LWOOBJID& lootOwnerID, bool bDieAccepted, eKillType killType, std::u16string deathType, float directionRelative_AngleY, float directionRelative_AngleXZ, float directionRelative_Force, bool bClientDeath, bool bSpawnLoot, float coinSpawnTime);
@@ -102,6 +116,13 @@ namespace GameMessages {
 	void SendResurrect(Entity* entity);
 	void SendStop2DAmbientSound(Entity* entity, bool force, std::string audioGUID, bool result = false);
 	void SendPlay2DAmbientSound(Entity* entity, std::string audioGUID, bool result = false);
+	// Force-stops every 2D ambient sound this player was told to play (call before a world transfer).
+	void StopAll2DAmbientSounds(Entity* entity);
+	// Drops the play tracking for a player that is leaving the world.
+	void Forget2DAmbientSounds(LWOOBJID playerID);
+	std::string GetZoneMusicGUID();
+	void StartZoneMusic(Entity* player);
+	void OnZoneMusicCue(Entity* player, const std::string& cueName, bool active);
 	void SendSetNetworkScriptVar(Entity* entity, const SystemAddress& sysAddr, std::string data);
 	void SendDropClientLoot(Entity* entity, const LWOOBJID& sourceID, LOT item, int currency, NiPoint3 spawnPos = NiPoint3::ZERO, int count = 1);
 
@@ -303,6 +324,8 @@ namespace GameMessages {
 
 	void HandleClientTradeRequest(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);
 
+	void HandleClientTradeReply(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);
+
 	void HandleClientTradeCancel(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);
 
 	void HandleClientTradeAccept(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);
@@ -439,6 +462,7 @@ namespace GameMessages {
 	);
 
 	void HandleUpdateShootingGalleryRotation(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);
+	void HandleShootingGalleryFire(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);
 
     // Leaderboards
     void SendActivitySummaryLeaderboardData(const LWOOBJID& objectID, const Leaderboard* leaderboard,
@@ -663,14 +687,15 @@ namespace GameMessages {
 				~RequestServerProjectileImpact() { 
 				}
 			
+				// Alpha RequestServerProjectileImpact (1015, client reader 0x00bb10a0 / writer 0x00bb11d0): plain
+				// u64 local projectile id, u64 target id, u32 length, then the skill bytes. There are no
+				// "is default" flag bits; reading them misaligned the length, and the byte loop below then ran
+				// for hundreds of millions of iterations and froze the server for seconds.
 				void Serialize(RakNet::BitStream* stream) {
 					stream->Write((unsigned short)MsgID);
 
-					stream->Write(i64LocalID != LWOOBJID_EMPTY);
-					if (i64LocalID != LWOOBJID_EMPTY) stream->Write(i64LocalID);
-
-					stream->Write(i64TargetID != LWOOBJID_EMPTY);
-					if (i64TargetID != LWOOBJID_EMPTY) stream->Write(i64TargetID);
+					stream->Write(i64LocalID);
+					stream->Write(i64TargetID);
 
 					uint32_t sBitStreamLength = sBitStream.length();
 					stream->Write(sBitStreamLength);
@@ -679,24 +704,24 @@ namespace GameMessages {
 					}
 
 				}
-			
-				bool Deserialize(RakNet::BitStream* stream) {
-					bool i64LocalIDIsDefault{};
-					stream->Read(i64LocalIDIsDefault);
-					if (i64LocalIDIsDefault != 0) stream->Read(i64LocalID);
 
-					bool i64TargetIDIsDefault{};
-					stream->Read(i64TargetIDIsDefault);
-					if (i64TargetIDIsDefault != 0) stream->Read(i64TargetID);
+				bool Deserialize(RakNet::BitStream* stream) {
+					if (!stream->Read(i64LocalID)) return false;
+					if (!stream->Read(i64TargetID)) return false;
 
 					uint32_t sBitStreamLength{};
-					stream->Read(sBitStreamLength);
+					if (!stream->Read(sBitStreamLength)) return false;
+
+					// Never trust the length past what is actually in the packet.
+					const uint32_t available = BITS_TO_BYTES(stream->GetNumberOfUnreadBits());
+					if (sBitStreamLength > available) sBitStreamLength = available;
+
+					sBitStream.reserve(sBitStreamLength);
 					for (unsigned int k = 0; k < sBitStreamLength; k++) {
 						unsigned char character;
-						stream->Read(character);
+						if (!stream->Read(character)) break;
 						sBitStream.push_back(character);
 					}
-
 
 					return true;
 				}

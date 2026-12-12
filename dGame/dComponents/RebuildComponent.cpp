@@ -226,6 +226,8 @@ void RebuildComponent::OnUse(Entity* originator) {
 }
 
 void RebuildComponent::SpawnActivator() {
+	if (m_NoActivatorObject) return;
+
 	if (!m_SelfActivator || m_ActivatorPosition != NiPoint3::ZERO) {
 		if (!m_Activator) {
 			EntityInfo info;

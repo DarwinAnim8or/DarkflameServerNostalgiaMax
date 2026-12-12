@@ -35,6 +35,13 @@ std::u16string Leaderboard::ToString() const {
         // Only these minigames have a points system
         if (leaderboardType == Survival || leaderboardType == ShootingGallery) {
             leaderboard += "Result[0].Row[" + std::to_string(index) + "].Points=1:" + std::to_string(entry.score) + "\n";
+            // The alpha SG_CANNON_CLIENT.lua reads Row[i].Score (and name) for its leaderboard / next-goal UI;
+            // as type 1 (s32) it showed up as NaN, so send it as a float.
+            leaderboard += "Result[0].Row[" + std::to_string(index) + "].Score=3:" + std::to_string(entry.score) + "\n";
+            // The alpha client's native LWOCharacterComponent::UpdateLeaderboardUIInformation builds the end-of-game
+            // score window table from Row[i].name, .score (float/double/s64 only) and .timestamp (s64).
+            leaderboard += "Result[0].Row[" + std::to_string(index) + "].score=3:" + std::to_string(entry.score) + "\n";
+            leaderboard += "Result[0].Row[" + std::to_string(index) + "].timestamp=8:" + std::to_string(entry.lastPlayed) + "\n";
         } else if (leaderboardType == SurvivalNS) {
             leaderboard += "Result[0].Row[" + std::to_string(index) + "].Wave=1:" + std::to_string(entry.score) + "\n";
         }
@@ -42,6 +49,9 @@ std::u16string Leaderboard::ToString() const {
         leaderboard += "Result[0].Row[" + std::to_string(index) + "].name=0:" + entry.playerName + "\n";
         index++;
     }
+
+    // The client's formatter drops the separator after the last entry.
+    if (!leaderboard.empty() && leaderboard.back() == '\n') leaderboard.pop_back();
 
     return GeneralUtils::ASCIIToUTF16(leaderboard);
 }
@@ -208,7 +218,14 @@ void LeaderboardManager::SendLeaderboard(uint32_t gameID, InfoType infoType, boo
 }
 
 LeaderboardType LeaderboardManager::GetLeaderboardType(uint32_t gameID) {
-    return LeaderboardType::None; //bc alpha
+    // The alpha Activities table has no leaderboardType column, so map the known activities by ID.
+    switch (gameID) {
+        case 1864: // GF Shooting Gallery
+        case 7583: // NS (Duck) Shooting Gallery
+            return LeaderboardType::ShootingGallery;
+        default:
+            return LeaderboardType::None; //bc alpha
+    }
 }
 
 const std::string LeaderboardManager::topPlayersQuery =

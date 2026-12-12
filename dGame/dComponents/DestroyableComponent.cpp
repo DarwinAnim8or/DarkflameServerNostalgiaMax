@@ -364,25 +364,43 @@ void DestroyableComponent::AddFaction(const int32_t factionID, const bool ignore
 
 	std::stringstream query;
 
-	//alpha appears to just use the factionList with a toggle for if it's list is friendly or not
-	query << "SELECT factionList FROM Factions WHERE factionListFriendly = 0 AND faction = " << std::to_string(factionID);
+	// Alpha Factions rows have factionList plus factionListFriendly. A hostile list (0) names the enemy factions; a
+	// friendly list (1) names the factions it is NOT hostile to, so its enemies are every other faction in the table.
+	// Friendly lists used to be skipped, which left e.g. the player-aligned turret (777, the AG mech quickbuild
+	// turrets) with no enemies, so their combat AI never found the darklings (4) to shoot at.
+	query << "SELECT factionList, factionListFriendly FROM Factions WHERE faction = " << std::to_string(factionID);
 
 	auto result = CDClientDatabase::ExecuteQuery(query.str());
 
 	if (result.eof()) return;
 
-	if (result.fieldIsNull(0)) return;
+	const bool friendlyList = !result.fieldIsNull(1) && result.getIntField(1) != 0;
 
-	const auto* list_string = result.getStringField(0);
+	std::vector<int32_t> listed;
+	if (!result.fieldIsNull(0)) {
+		std::stringstream ss(result.getStringField(0));
+		std::string token;
+		while (std::getline(ss, token, ',')) {
+			try { if (!token.empty()) listed.push_back(std::stoi(token)); } catch (...) {}
+		}
+	}
 
-	std::stringstream ss(list_string);
-	std::string token;
-	
-	while (std::getline(ss, token, ',')) {
-		if (token.empty()) continue;
-		
-		auto id = std::stoi(token);
+	result.finalize();
 
+	std::vector<int32_t> enemies;
+	if (friendlyList) {
+		auto all = CDClientDatabase::ExecuteQuery("SELECT faction FROM Factions");
+		while (!all.eof()) {
+			const auto id = all.getIntField(0);
+			if (id != factionID && std::find(listed.begin(), listed.end(), id) == listed.end()) enemies.push_back(id);
+			all.nextRow();
+		}
+		all.finalize();
+	} else {
+		enemies = listed;
+	}
+
+	for (const auto id : enemies) {
 		auto exclude = std::find(m_FactionIDs.begin(), m_FactionIDs.end(), id) != m_FactionIDs.end();
 
 		if (!exclude)
@@ -397,8 +415,6 @@ void DestroyableComponent::AddFaction(const int32_t factionID, const bool ignore
 		
 		AddEnemyFaction(id);
 	}
-
-	result.finalize();
 }
 
 bool DestroyableComponent::IsEnemy (const Entity* other) const {

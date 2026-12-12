@@ -1,5 +1,8 @@
 #pragma once
 #include <regex>
+#include <chrono>
+#include <map>
+#include <memory>
 #include "ActivityManager.h"
 
 struct SGEnemy {
@@ -56,6 +59,15 @@ struct SGConstants {
     uint32_t scoreLootMatrix5;
     float_t firstWaveStartTime;
     float_t inBetweenWavePause;
+    // Points lost when a scoring target reaches the end of its path (NS duck gallery only, L_ZONE_SG_NS_SERVER.lua).
+    int32_t targetEscapedPenalty;
+    // The alpha client never casts the cannon's skill (no StartSkill arrives), so the server resolves each shot: the ball flies
+    // projectileSpeed (skill 397's ProjectileAttack) to the aim point and blasts impactRadius / maxImpactTargets
+    // there (skill 396's AoE).
+    bool serverSideHits;
+    float_t projectileSpeed;
+    float_t impactRadius;
+    uint32_t maxImpactTargets;
 };
 
 class SGCannon : public ActivityManager {
@@ -69,9 +81,21 @@ public:
                                    const std::u16string& userData) override;
     void OnActivityTimerDone(Entity *self, const std::string &name) override;
     void OnActivityTimerUpdate(Entity *self, const std::string &name, float_t timeRemaining, float_t elapsedTime) override;
+    void OnShootingGalleryFire(Entity* self, const NiPoint3& targetPos) override;
+    void OnPlayerExit(Entity* self, Entity* player) override;
 private:
-    static std::vector<std::vector<SGEnemy>> GetWaves();
-    static SGConstants GetConstants();
+    // The GF (1864) and NS duck (7583) cannons share SG_CANNON.lua; their data comes from the zone scripts
+    // L_ZONE_SG_SERVER.lua / L_ZONE_SG_NS_SERVER.lua, keyed here by the cannon LOT.
+    static std::vector<std::vector<SGEnemy>> GetWaves(LOT cannonLot);
+    static std::vector<std::vector<SGEnemy>> GetDuckWaves();
+    static SGConstants GetConstants(LOT cannonLot);
+    static SGConstants GetDuckConstants();
+    void OnTargetFinishedPath(Entity* self, Entity* target, const std::string& timerName);
+    void ResolveShot(Entity* self, const NiPoint3& impactPos, bool superCharged);
+    void EchoCannonShot(Entity* self, const NiPoint3& targetPos, bool superCharged);
+    NiPoint3 GetTargetPosition(Entity* target);
+    void MoveShipSegment(Entity* self, LWOOBJID shipID, std::shared_ptr<std::vector<NiPoint3>> waypoints, size_t index,
+        float_t speed, const std::string& timerName);
     void ResetVars(Entity* self);
     void StartGame(Entity* self);
     void DoGameStartup(Entity* self);
@@ -82,7 +106,9 @@ private:
     void ToggleSuperCharge(Entity* self, bool enable);
     void RecordPlayerScore(Entity* self);
     void PlaySceneAnimation(Entity* self, const std::u16string& animationName, bool onCannon, bool onPlayer, float_t priority);
-    static void RemovePlayer(LWOOBJID playerID);
+    static void RemovePlayer(Entity* self, LWOOBJID playerID);
+    void StartSummaryIdleKick(Entity* self, LWOOBJID playerID);
+    static void CancelSummaryIdleKick(Entity* self);
     void PauseChargeCannon(Entity* self);
     void StopGame(Entity* self, bool cancel = false);
     void RegisterHit(Entity* self, Entity* target, const std::string& timerName);
@@ -94,7 +120,15 @@ private:
     static void NotifyCannon(Entity* self, const std::u16string& name, int32_t param1 = 0, const std::string& paramStr = "");
     float_t GetCurrentBonus(Entity* self);
 
-    LOT m_CannonLot = 1864;
+    uint32_t m_ShotHandle = 0;
+    struct ShipMotion {
+        NiPoint3 start;
+        NiPoint3 velocity;
+        std::chrono::steady_clock::time_point started;
+        float_t duration;
+    };
+    std::map<LWOOBJID, ShipMotion> m_ShipMotion;
+    // Straight-line motion of the ship targets (non-platform), for hit checks.
     std::u16string PlayerIDVariable = u"PlayerID";
     std::u16string HideScoreBoardVariable = u"HideScoreBoard";
     std::u16string ReSetSuperChargeVariable = u"ReSetSuperCharge";
