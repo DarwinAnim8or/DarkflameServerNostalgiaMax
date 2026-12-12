@@ -4863,9 +4863,13 @@ bool RakPeer::RunUpdateCycle( void )
 			while ( bitSize > 0 )
 			{
 				// These types are for internal use and should never arrive from a network packet
+				// A remote peer can forge these in a reliable datagram. Drop the message and fetch the next one:
+				// a bare continue here never advanced bitSize/data, so the loop spun forever (remote DoS) and leaked data.
+				// No RakAssert either, since that would let a remote peer abort debug builds.
 				if (data[0]==ID_CONNECTION_ATTEMPT_FAILED || data[0]==ID_MODIFIED_PACKET)
 				{
-					RakAssert(0);
+					rakFree(data);
+					bitSize = remoteSystem->reliabilityLayer.Receive( &data );
 					continue;
 				}
 
