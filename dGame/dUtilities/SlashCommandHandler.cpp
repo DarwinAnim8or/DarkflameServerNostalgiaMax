@@ -302,6 +302,27 @@ void SlashCommandHandler::HandleChatCommand(const std::u16string& command, Entit
 		return;
 	}
 
+	// /back: from any instance (map ID not ending in 00) back to the last world you were in. Works from chat when
+	// an alpha UI gets stuck, such as a shooting gallery Start button that ignores clicks.
+	if (chatCommand == "back") {
+		const auto currentZone = dZoneManager::Instance()->GetZone()->GetZoneID().GetMapID();
+
+		if (currentZone % 100 == 0) {
+			ChatPackets::SendSystemMessage(sysAddr, u"You are not in an instance.");
+			return;
+		}
+
+		auto* character = entity->GetCharacter();
+		uint32_t target = character != nullptr ? character->GetLastNonInstanceZoneID() : 0;
+		if (target == 0 || target == currentZone) target = (currentZone / 100) * 100;
+		if (!CheckIfAccessibleZone(target)) target = 1100;
+
+		ChatPackets::SendSystemMessage(sysAddr, u"Returning to zone " + GeneralUtils::to_u16string(target) + u"...");
+		Game::logger->Log("SlashCommandHandler", "/back: sending %llu from %u to %u\n", entity->GetObjectID(), currentZone, target);
+		static_cast<Player*>(entity)->SendToZone(target);
+		return;
+	}
+
 	if ((chatCommand == "leave-zone")) {
 		const auto currentZone = dZoneManager::Instance()->GetZone()->GetZoneID().GetMapID();
 
@@ -339,6 +360,7 @@ void SlashCommandHandler::HandleChatCommand(const std::u16string& command, Entit
 
 				entity->GetCharacter()->SaveXMLToDatabase();
 
+				GameMessages::StopAll2DAmbientSounds(entity);
 				WorldPackets::SendTransferToWorld(sysAddr, serverIP, serverPort, mythranShift);
 			});
 	}
@@ -359,6 +381,7 @@ void SlashCommandHandler::HandleChatCommand(const std::u16string& command, Entit
 
 				entity->GetCharacter()->SaveXMLToDatabase();
 
+				GameMessages::StopAll2DAmbientSounds(entity);
 				WorldPackets::SendTransferToWorld(sysAddr, serverIP, serverPort, mythranShift);
 			});
 	}
@@ -468,6 +491,21 @@ void SlashCommandHandler::HandleChatCommand(const std::u16string& command, Entit
 		}
 
 		entity->GetCharacter()->UnlockEmote(emoteID);
+	}
+
+	// Audio test: /playaudio <event GUID> [2d]. Default sends PlayNDAudioEmitter on yourself, "2d" sends
+	// Play2DAmbientSound instead. /stopaudio <event GUID> stops a 2D ambient sound started this way.
+	if (chatCommand == "playaudio" && !args.empty() && entity->GetGMLevel() >= GAME_MASTER_LEVEL_DEVELOPER) {
+		const auto& guid = args[0];
+		const bool as2D = args.size() > 1 && args[1] == "2d";
+		Game::logger->Log("SlashCommandHandler", "playaudio %s (%s)\n", guid.c_str(), as2D ? "2D ambient" : "emitter");
+		if (as2D) GameMessages::SendPlay2DAmbientSound(entity, guid);
+		else GameMessages::SendPlayNDAudioEmitter(entity, sysAddr, guid);
+		ChatPackets::SendSystemMessage(sysAddr, GeneralUtils::ASCIIToUTF16(std::string("Sent ") + (as2D ? "2D ambient " : "emitter ") + guid));
+	}
+
+	if (chatCommand == "stopaudio" && !args.empty() && entity->GetGMLevel() >= GAME_MASTER_LEVEL_DEVELOPER) {
+		GameMessages::SendStop2DAmbientSound(entity, true, args[0]);
 	}
 
 	if (chatCommand == "force-save" && entity->GetGMLevel() >= GAME_MASTER_LEVEL_DEVELOPER) {
@@ -1323,12 +1361,10 @@ void SlashCommandHandler::HandleChatCommand(const std::u16string& command, Entit
 			ChatPackets::SendSystemMessage(sysAddr, u"You do not own this property.");
 			return;
 		}
-		const bool entering = !entity->GetCharacter()->GetBuildMode();
-		entity->GetCharacter()->SetBuildMode(entering);
-		if (entering) {
-			GameMessages::SendPropertyEditorBegin(entity->GetObjectID(), propertyManager->GetParent()->GetObjectID(), sysAddr);
+		if (!entity->GetCharacter()->GetBuildMode()) {
+			propertyManager->BeginPropertyEdit(entity);
 		} else {
-			GameMessages::SendPropertyEditorEnd(entity->GetObjectID(), sysAddr);
+			propertyManager->EndPropertyEdit(entity);
 		}
 		return;
 	}
@@ -1506,6 +1542,7 @@ void SlashCommandHandler::HandleChatCommand(const std::u16string& command, Entit
 
 					entity->GetCharacter()->SaveXMLToDatabase();
 
+					GameMessages::StopAll2DAmbientSounds(entity);
 					WorldPackets::SendTransferToWorld(sysAddr, serverIP, serverPort, mythranShift);
 				});
 				
