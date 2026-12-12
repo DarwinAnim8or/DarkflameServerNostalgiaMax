@@ -200,9 +200,16 @@ void PropertyManagementComponent::Claim(const LWOOBJID playerId)
 
 	const auto& worldId = zone->GetZoneID();
 	const auto zoneId = worldId.GetMapID();
-	const auto cloneId = worldId.GetCloneID();
+	auto cloneId = worldId.GetCloneID();
 
 	auto* entity = EntityManager::Instance()->GetEntity(playerId);
+
+	// properties.clone_id is a foreign key to charinfo.prop_clone_id (enforced on MariaDB), and no character has clone 0.
+	// Claiming on clone 0 (GM teleport, old pads) files the property under the owner's own clone instead, the same
+	// fix-up 4_property_owner_clone_ids.sql applies to old rows, so the insert below cannot fail the constraint.
+	if (cloneId == 0 && entity != nullptr && entity->GetCharacter() != nullptr) {
+		cloneId = entity->GetCharacter()->GetPropertyCloneID();
+	}
 
 	auto* user = entity->GetParentUser();
 
