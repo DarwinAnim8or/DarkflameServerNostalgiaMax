@@ -50,6 +50,8 @@
 #include <sstream>
 #include <iomanip>
 #include "ZCompression.h"
+#include "S3Upload.h"
+#include <ctime>
 
 #ifndef _WIN32
 #include <spawn.h>
@@ -352,6 +354,215 @@ static void StartUgcHttpServer() {
 	}).detach();
 }
 
+// Pushes user-made blueprints to an S3 bucket for clients whose PATCHSERVERIP is that bucket. The alpha client builds
+// its UGC download URL as http://<PATCHSERVERIP>/ + lwoclient/UserBrickModels/BrickModels/UserMade/%03u/%020llu.<ext>.sd0
+// (FUN_008092f0 reads PATCHSERVERIP; FUN_009bb5b0 builds the BrickModels part from the blueprint subkey), so the
+// built-in HTTP server above is never asked. The main loop polls `ugc` (the DB connection is not thread-safe) and hands
+// changed rows to one worker thread, which converts them (UgcConvert) and uploads .lxfml/.nif/.hkx, sd0-wrapped.
+// <cache>/<id>.s3 remembers the MD5 of the blob last uploaded plus the ACL it was sent with, so each blueprint is
+// uploaded once per save, and again when ugc_s3_acl changes (a private object 403s for the client).
+namespace UgcS3 {
+	struct Job { uint64_t id; std::string blob; std::string md5; bool verifyOnly = false; };
+
+	static std::mutex mtx;
+	static std::condition_variable cv;
+	static std::vector<Job> queue;
+	static std::set<uint64_t> pending;                                   // queued or uploading
+	static std::map<uint64_t, std::chrono::steady_clock::time_point> retryAfter;
+	// Ids whose objects were seen in the bucket recently. The local marker alone is not trusted:
+	// objects can disappear from the bucket (e.g. a patch re-sync that deletes unknown keys).
+	static std::map<uint64_t, std::chrono::steady_clock::time_point> verifiedUntil;
+	static bool started = false;
+
+	static std::string Cfg(const char* key, const char* def = "") {
+		std::string v = Game::config->GetValue(key);
+		return v.empty() ? def : v;
+	}
+
+	static bool Enabled() {
+		return Cfg("ugc_s3", "0") == "1" && !Cfg("ugc_s3_bucket").empty() && !Cfg("ugc_s3_access_key").empty() && !Cfg("ugc_s3_secret_key").empty();
+	}
+
+	static std::filesystem::path MarkerPath(uint64_t id) {
+		return std::filesystem::absolute(Cfg("ugc_cache_dir", "ugc_cache")) / (std::to_string(id) + ".s3");
+	}
+
+	static std::string MarkerValue(const std::string& md5) {
+		return md5 + ":" + Cfg("ugc_s3_acl", "public-read");
+	}
+
+	// Object key without the leading '/', e.g. lwoclient/UserBrickModels/BrickModels/UserMade/142/01152921510806741142.nif.sd0
+	static std::string ObjectKey(uint64_t ugcId, const char* ext) {
+		// ugc.id is the blueprint subkey without the OBJECT_BIT_PERSISTENT (32) / OBJECT_BIT_CHARACTER (60) bits.
+		const uint64_t subKey = ugcId | (1ULL << 32) | (1ULL << 60);
+		char name[96];
+		std::snprintf(name, sizeof(name), "BrickModels/UserMade/%03u/%020llu.%s.sd0",
+			static_cast<unsigned>(subKey % 1000), static_cast<unsigned long long>(subKey), ext);
+		return Cfg("ugc_s3_prefix", "lwoclient/UserBrickModels/") + name;
+	}
+
+	static bool Put(const std::string& key, const std::string& body) {
+		const std::string bucket = Cfg("ugc_s3_bucket");
+		const std::string region = Cfg("ugc_s3_region", "fr-par");
+		const std::string host = bucket + "." + Cfg("ugc_s3_endpoint", "s3.fr-par.scw.cloud");
+		const std::string acl = Cfg("ugc_s3_acl", "public-read");
+
+		char amzDate[17];
+		const std::time_t now = std::time(nullptr);
+		std::tm utc{};
+#ifdef _WIN32
+		gmtime_s(&utc, &now);
+#else
+		gmtime_r(&now, &utc);
+#endif
+		std::strftime(amzDate, sizeof(amzDate), "%Y%m%dT%H%M%SZ", &utc);
+
+		const std::string payloadHash = S3Upload::Hex(S3Upload::Sha256Raw(body));
+		std::map<std::string, std::string> signedHeaders = {
+			{ "host", host }, { "x-amz-content-sha256", payloadHash }, { "x-amz-date", amzDate } };
+		if (acl != "none") signedHeaders["x-amz-acl"] = acl;
+
+		const std::string uri = "/" + key; // keys are [A-Za-z0-9/._], nothing to encode
+		const std::string auth = S3Upload::AuthorizationV4("PUT", uri, "", signedHeaders, payloadHash, region, "s3",
+			Cfg("ugc_s3_access_key"), Cfg("ugc_s3_secret_key"));
+
+		httplib::Headers headers;
+		for (const auto& kv : signedHeaders) headers.emplace(kv.first, kv.second);
+		headers.emplace("Authorization", auth);
+
+		httplib::Client cli(host, 80);
+		cli.set_connection_timeout(15);
+		cli.set_write_timeout(60);
+		cli.set_read_timeout(60);
+		auto res = cli.Put(uri.c_str(), headers, body, "application/octet-stream");
+		if (!res || res->status != 200) {
+			Game::logger->Log("UgcS3", "PUT %s failed: %s\n", key.c_str(),
+				res ? ("HTTP " + std::to_string(res->status) + " " + res->body.substr(0, 300)).c_str() : "no response");
+			return false;
+		}
+		return true;
+	}
+
+	// Anonymous HEAD, exactly what the client will be able to fetch.
+	static bool PubliclyReadable(const std::string& key) {
+		httplib::Client cli(Cfg("ugc_s3_bucket") + "." + Cfg("ugc_s3_endpoint", "s3.fr-par.scw.cloud"), 80);
+		cli.set_connection_timeout(15);
+		cli.set_read_timeout(30);
+		auto res = cli.Head(("/" + key).c_str());
+		return res && res->status == 200;
+	}
+
+	static bool Upload(const Job& job) {
+		// lxfml first: it is the blueprint itself and does not depend on the converter.
+		const std::string lxfml = Sd0::IsSd0(job.blob) ? job.blob : Sd0::Encode(job.blob);
+		if (lxfml.empty() || !Put(ObjectKey(job.id, "lxfml"), lxfml)) return false;
+
+		std::filesystem::path nifPath, hkxPath;
+		if (!UgcConvert::Ensure(job.id, job.blob, nifPath, hkxPath)) {
+			Game::logger->Log("UgcS3", "ugc %llu: no .nif/.hkx (converter disabled or failed; see ugc_client_dir)\n", job.id);
+			return false;
+		}
+		std::string nif, hkx;
+		if (!UgcConvert::ReadAll(nifPath, nif) || nif.empty() || !UgcConvert::ReadAll(hkxPath, hkx) || hkx.empty()) return false;
+		return Put(ObjectKey(job.id, "nif"), Sd0::Encode(nif)) && Put(ObjectKey(job.id, "hkx"), Sd0::Encode(hkx));
+	}
+
+	static void Worker() {
+		while (true) {
+			Job job;
+			{
+				std::unique_lock<std::mutex> lock(mtx);
+				cv.wait(lock, [] { return !queue.empty(); });
+				job = std::move(queue.front());
+				queue.erase(queue.begin());
+			}
+
+			if (job.verifyOnly) {
+				const bool present = PubliclyReadable(ObjectKey(job.id, "lxfml")) && PubliclyReadable(ObjectKey(job.id, "nif")) && PubliclyReadable(ObjectKey(job.id, "hkx"));
+				if (present) {
+					std::lock_guard<std::mutex> lock(mtx);
+					pending.erase(job.id);
+					verifiedUntil[job.id] = std::chrono::steady_clock::now() + std::chrono::minutes(30);
+					continue;
+				}
+				Game::logger->Log("UgcS3", "ugc %llu: missing or not public in the bucket, uploading again\n", job.id);
+			}
+
+			const bool ok = Upload(job);
+			if (ok) {
+				std::error_code ec;
+				std::filesystem::create_directories(MarkerPath(job.id).parent_path(), ec);
+				UgcConvert::WriteAll(MarkerPath(job.id), MarkerValue(job.md5));
+				Game::logger->Log("UgcS3", "ugc %llu: uploaded to %s\n", job.id, ObjectKey(job.id, "*").c_str());
+			}
+
+			std::lock_guard<std::mutex> lock(mtx);
+			pending.erase(job.id);
+			if (ok) verifiedUntil[job.id] = std::chrono::steady_clock::now() + std::chrono::minutes(30);
+			if (!ok) retryAfter[job.id] = std::chrono::steady_clock::now() + std::chrono::minutes(5);
+		}
+	}
+
+	// Main-thread only (uses the shared DB connection). Cheap when nothing changed: one MD5 per row.
+	static void Poll() {
+		if (!Enabled()) return;
+		if (!started) {
+			started = true;
+			std::thread(Worker).detach();
+			Game::logger->Log("UgcS3", "Uploading user-made models to bucket %s (prefix %s)\n", Cfg("ugc_s3_bucket").c_str(), Cfg("ugc_s3_prefix", "lwoclient/UserBrickModels/").c_str());
+		}
+
+		struct Todo { uint64_t id; std::string md5; bool verifyOnly; };
+		std::vector<Todo> changed;
+		try {
+			auto* stmt = Database::CreatePreppedStmt("SELECT `id`, MD5(`lxfml`) FROM `ugc`;");
+			auto* rs = stmt->executeQuery();
+			const auto now = std::chrono::steady_clock::now();
+			std::lock_guard<std::mutex> lock(mtx);
+			while (rs->next()) {
+				const uint64_t id = rs->getUInt64(1);
+				const std::string md5 = rs->getString(2).c_str();
+				if (pending.count(id)) continue;
+				auto retry = retryAfter.find(id);
+				if (retry != retryAfter.end() && retry->second > now) continue;
+				std::string have;
+				const bool markerOk = UgcConvert::ReadAll(MarkerPath(id), have) && have == MarkerValue(md5);
+				if (markerOk) {
+					auto v = verifiedUntil.find(id);
+					if (v != verifiedUntil.end() && v->second > now) continue;
+				}
+				changed.push_back({ id, md5, markerOk });
+			}
+			delete rs;
+			delete stmt;
+		} catch (sql::SQLException& e) {
+			Game::logger->Log("UgcS3", "DB error: %s\n", e.what());
+			return;
+		}
+
+		for (const auto& c : changed) {
+			std::string blob;
+			try {
+				auto* stmt = Database::CreatePreppedStmt("SELECT `lxfml` FROM `ugc` WHERE `id` = ? LIMIT 1;");
+				stmt->setUInt64(1, c.id);
+				auto* rs = stmt->executeQuery();
+				if (rs->next()) blob = rs->getString(1);
+				delete rs;
+				delete stmt;
+			} catch (sql::SQLException& e) {
+				Game::logger->Log("UgcS3", "DB error: %s\n", e.what());
+				return;
+			}
+			if (blob.empty()) continue;
+			std::lock_guard<std::mutex> lock(mtx);
+			pending.insert(c.id);
+			retryAfter.erase(c.id);
+			queue.push_back({ c.id, std::move(blob), c.md5, c.verifyOnly });
+		}
+		if (!changed.empty()) cv.notify_one();
+	}
+}
+
 int main(int argc, char** argv) {
 	Diagnostics::SetProcessName("Master");
 	Diagnostics::SetProcessFileName(argv[0]);
@@ -523,9 +734,16 @@ int main(int argc, char** argv) {
 	int framesSinceLastFlush = 0;
 	int framesSinceLastSQLPing = 0;
 	int framesSinceKillUniverseCommand = 0;
+	auto nextUgcS3Poll = std::chrono::steady_clock::now();
 
 	while (true) {
 		//In world we'd update our other systems here.
+
+		// New or re-saved blueprints reach the S3 bucket within ~10 s (no-op unless ugc_s3=1).
+		if (std::chrono::steady_clock::now() >= nextUgcS3Poll) {
+			UgcS3::Poll();
+			nextUgcS3Poll = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+		}
 
 		//Check for packets here:
 		packet = Game::server->Receive();
