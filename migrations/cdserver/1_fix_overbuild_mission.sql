@@ -1,1 +1,1 @@
-UPDATE Missions SET target_objectID = 12259 WHERE id = 1177;
+-- Live-only (mission 1177 does not exist in alpha): nothing to change in the alpha CDServer.
