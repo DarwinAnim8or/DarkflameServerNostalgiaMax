@@ -131,13 +131,13 @@ void WorldPackets::SendServerState ( const SystemAddress& sysAddr ) {
 	//SEND_PACKET
 }
 
-void WorldPackets::SendCreateCharacter(const SystemAddress& sysAddr, const LWOOBJID& objectID, const std::string& xmlData, const std::u16string& username, int32_t gm, const std::vector<LDFBaseData*>& saveData, const NiPoint3& position) {
+void WorldPackets::SendCreateCharacter(const SystemAddress& sysAddr, const LWOOBJID& objectID, const std::string& xmlData, const std::u16string& username, int32_t gm, const std::vector<LDFBaseData*>& saveData, const NiPoint3& position, const NiQuaternion& rotation) {
     RakNet::BitStream bitStream;
     PacketUtils::WriteHeader(bitStream, CLIENT, MSG_CLIENT_CREATE_CHARACTER);
     
     RakNet::BitStream data;
     // The alpha client restores the character from flat LDF keys (missions, inventory, stats); saveData carries them.
-    data.Write<uint32_t>(9 + static_cast<uint32_t>(saveData.size())); //LDF key count
+    data.Write<uint32_t>(13 + static_cast<uint32_t>(saveData.size())); //LDF key count
 
     LDFData<LWOOBJID>* objid = new LDFData<LWOOBJID>(u"objid", objectID);
     LDFData<LOT>* lot = new LDFData<LOT>(u"template", 1);
@@ -150,6 +150,13 @@ void WorldPackets::SendCreateCharacter(const SystemAddress& sysAddr, const LWOOB
     LDFData<float>* posX = new LDFData<float>(u"position.x", position.x);
     LDFData<float>* posY = new LDFData<float>(u"position.y", position.y);
     LDFData<float>* posZ = new LDFData<float>(u"position.z", position.z);
+
+    // Process_World_CreateCharacter builds the local player from rotation.x/y/z/w too; without them it reads
+    // zeros, fails its unit-length check and falls back to identity, so the player ignores the spawn facing.
+    LDFData<float>* rotX = new LDFData<float>(u"rotation.x", rotation.x);
+    LDFData<float>* rotY = new LDFData<float>(u"rotation.y", rotation.y);
+    LDFData<float>* rotZ = new LDFData<float>(u"rotation.z", rotation.z);
+    LDFData<float>* rotW = new LDFData<float>(u"rotation.w", rotation.w);
     
     objid->WriteToPacket(&data);
     lot->WriteToPacket(&data);
@@ -161,6 +168,10 @@ void WorldPackets::SendCreateCharacter(const SystemAddress& sysAddr, const LWOOB
     posX->WriteToPacket(&data);
     posY->WriteToPacket(&data);
     posZ->WriteToPacket(&data);
+    rotX->WriteToPacket(&data);
+    rotY->WriteToPacket(&data);
+    rotZ->WriteToPacket(&data);
+    rotW->WriteToPacket(&data);
 
     // No "xmlData" key: the alpha client never reads one (the string isn't in the binary); its state comes from saveData.
 
@@ -177,6 +188,10 @@ void WorldPackets::SendCreateCharacter(const SystemAddress& sysAddr, const LWOOB
     delete posX;
     delete posY;
     delete posZ;
+    delete rotX;
+    delete rotY;
+    delete rotZ;
+    delete rotW;
     
 #ifdef _WIN32
     bitStream.Write<uint32_t>(data.GetNumberOfBytesUsed() + 1);
@@ -202,14 +217,16 @@ void WorldPackets::SendCreateCharacter(const SystemAddress& sysAddr, const LWOOB
     Game::logger->Log("WorldPackets", "Sent CreateCharacter for ID: %llu\n", objectID);
 }
 
-void WorldPackets::SendChatModerationResponse(const SystemAddress& sysAddr, bool requestAccepted, uint32_t requestID, const std::string& receiver, std::unordered_map<char, char> unacceptedItems) {
+void WorldPackets::SendChatModerationResponse(const SystemAddress& sysAddr, bool requestAccepted, uint32_t requestID, const std::string& receiver, std::unordered_map<char, char> unacceptedItems, uint8_t chatMode) {
 	CBITSTREAM
 	PacketUtils::WriteHeader(bitStream, CLIENT, MSG_CLIENT_CHAT_MODERATION_STRING);
 
+	// Process_World_ChatStringModeration (0x009aa4b0) reads bAcceptable @0x07, ucChatChannel @0x0a and
+	// ucChatMode @0x0b and hands them back to the chat box with wsWhisperName @0x0c, which then sends the line.
 	bitStream.Write(static_cast<char>(requestAccepted));
 	bitStream.Write(static_cast<uint16_t>(0));
-	bitStream.Write(static_cast<uint8_t>(requestID));
-	bitStream.Write(static_cast<char>(0));
+	bitStream.Write(static_cast<uint8_t>(requestID)); // ucChatChannel (the request's channel byte)
+	bitStream.Write(static_cast<uint8_t>(chatMode));  // ucChatMode, echoed from the request
 
 	PacketUtils::WriteWString(bitStream, receiver, 33);
 

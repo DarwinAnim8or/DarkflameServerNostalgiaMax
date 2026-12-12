@@ -377,6 +377,9 @@ namespace AlphaGameMessages {
 		case 310: // RebuildNotifyState       GameMessages::SendRebuildNotifyState
 		case 265: // InventorySynch           GameMessages::SendInventorySynch (u32 type, u32 count, {u64 id, 0x48 record})
 		case 362: // VendorStatusUpdate       GameMessages::SendVendorStatusUpdate
+		case 345: // EnableActivity           GameMessages::SendEnableActivity (bit fEnable, bit fFlag2; Ser 0x00ae1850)
+		case 455: // LootSelectionUpdate      GameMessages::SendLootSelectionUpdate (u32 count, {u64 key, 0x48 record}; Ser 0x00b02750)
+		case 416: // Help                     NpcAgCourseStarter SendCourseHelp (single u32 dwHelpId; Ser 0x00af7b30)
 		case 417: // VendorTransactionResult  GameMessages::SendVendorTransactionResult
 		case 756: // ActivateNDAudioMusicCue  GameMessages::SendActivateNDAudioMusicCue
 		case 757: // DeactivateNDAudioMusicCue GameMessages::SendDeactivateNDAudioMusicCue
@@ -386,6 +389,7 @@ namespace AlphaGameMessages {
 		case 36:  // PlayEmote                GameMessages::SendPlayEmote
 		case 38:  // PlayAnimation            GameMessages::SendPlayAnimation
 		case 63:  // SetName                  GameMessages::SendSetName
+		case 588: // SendActivitySummaryLeaderboardData GameMessages::SendActivitySummaryLeaderboardData (u32 gameID, u32 infoType, u32 len, wchar LDF text + NUL; Ser 0x00b349d0)
 		case 99:  // EchoStartSkill           GameMessages::EchoStartSkill
 		case 100: // StartSkill               GameMessages::StartSkill
 		case 1011: // EchoSyncSkill           GameMessages::EchoSyncSkill
@@ -393,6 +397,8 @@ namespace AlphaGameMessages {
 		case 115: // SetCurrency              GameMessages::SendSetCurrency
 		case 130: // PlayFXEffect             GameMessages::SendPlayFXEffect
 		case 131: // StopFXEffect             GameMessages::SendStopFXEffect
+		case 491: // SetSkillRunSpeed         GameMessages::SendSetSkillRunSpeed (u64 caster, i32 absolute speed; Ser 0x00b12560)
+		case 561: // DisplayGuildCreateBox    GameMessages::SendDisplayGuildCreateBox (bit bShow; Ser 0x00b26970)
 		case 166: // SetGMLevel               GameMessages::SendGMLevelBroadcast
 		case 175: // Knockback                GameMessages::SendKnockback (u64 caster, u64 originator, 3 f32 dir; Ser 0x00ab0040)
 		case 199: // AddItemToInventoryClientSync
@@ -445,6 +451,10 @@ namespace AlphaGameMessages {
 		case 516:  // StartActivityTime       GameMessages::SendStartActivityTime (f32 startTime; ToString 0x00b19cd0)
 		case 751:  // PlayNDAudioEmitter      GameMessages::SendPlayNDAudioEmitter (u64, u32, str GUID, str meta, bit, u64; Ser 0x00b684c0, ToString 0x00b67b90)
 		case 541:  // ActivityPause           GameMessages::SendActivityPause (bit pause; Ser 0x00b20920)
+		case 794:  // ServerTradeInvite       GameMessages::SendServerTradeInvite (bit popup, u64 requestor, u32 len + wstring; Ser 0x00b75db0)
+		case 797:  // ServerTradeInitialReply GameMessages::SendServerTradeInitialReply (u64 invitee, u32 result, u32 len + wstring; Ser 0x00b77b40)
+		case 798:  // ServerTradeFinalReply   GameMessages::SendServerTradeFinalReply (bit result, u64 invitee, u32 len + wstring; Ser 0x00b78520)
+		case 801:  // ServerTradeUpdate       GameMessages::SendServerTradeUpdate (u64 coins, u32 count, {u64 id, 0x48 record}; Ser 0x00b79230)
 			return true;
 		default:
 			return false;

@@ -11,6 +11,8 @@
 #include "dMessageIdentifiers.h"
 #include "dServer.h"
 #include <algorithm>
+#include "dLogger.h"
+#include "GeneralUtils.h"
 
 namespace {
 void WriteAlphaGeneralChatMessage(RakNet::BitStream& bitStream, char chatChannel, const std::string& senderName, LWOOBJID senderID, const std::u16string& message) {
@@ -54,8 +56,12 @@ void ChatPackets::SendChatMessage(const SystemAddress& sysAddr, char chatChannel
 void ChatPackets::SendSystemMessage(const SystemAddress& sysAddr, const std::u16string& message, const bool broadcast) {
     (void)broadcast;
     CBITSTREAM
-    WriteAlphaGeneralChatMessage(bitStream, 4, "", 0, message);
-    
+    // Sender "System", not "": the chat box (chatbox.gfx updateChatText) only starts a new message clip when the sender
+    // differs from the previous one, and that starts out as ''. An empty sender as the first message of a session
+    // appends to a clip that doesn't exist ("CallMethod - 'addString' on invalid object") and is lost. The message clip
+    // renders "System" exactly like an empty sender (author "System", SYSTEM_COLOR).
+    WriteAlphaGeneralChatMessage(bitStream, 4, "System", 0, message);
+
 	//This is so Wincent's announcement works:
 	if (sysAddr != UNASSIGNED_SYSTEM_ADDRESS) {
 		SEND_PACKET;

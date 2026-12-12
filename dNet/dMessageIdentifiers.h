@@ -28,76 +28,66 @@ enum AUTH {
 	MSG_AUTH_RUNTIME_CONFIG                 /*!< Unknown */
 };
 
-//! The Internal Chat Packet Identifiers
+//! The Chat Packet Identifiers (client -> chat server, tunneled through WORLD ROUTE_PACKET).
+//! Numbered to match the 0.179.12 alpha CHAT name table @ 0x0157c7c8 (52 ids). Unlike 1.10.64,
+//! ADD_FRIEND is a single id (no request/response split) and there is no TEAM_MISSED_INVITE_CHECK,
+//! so everything from id 7 on sits lower than in the 1.10.64 enum.
 enum CHAT {
-	MSG_CHAT_LOGIN_SESSION_NOTIFY = 0,      /*!< When a user logs in */
-	MSG_CHAT_GENERAL_CHAT_MESSAGE,          /*!< Used for global chat messages */
-	MSG_CHAT_PRIVATE_CHAT_MESSAGE,          /*!< Used for private chat messages */
-	MSG_CHAT_USER_CHANNEL_CHAT_MESSAGE,     /*!< Unknown */
-	MSG_CHAT_WORLD_DISCONNECT_REQUEST,      /*!< Unknown */
-	MSG_CHAT_WORLD_PROXIMITY_RESPONSE,      /*!< Unknown */
-	MSG_CHAT_WORLD_PARCEL_RESPONSE,         /*!< Unknown */
-	MSG_CHAT_ADD_FRIEND_REQUEST,            /*!< When the client requests to add a friend */
-	MSG_CHAT_ADD_FRIEND_RESPONSE,           /*!< Sent from the server when the client adds a friend */
-	MSG_CHAT_REMOVE_FRIEND,                 /*!< When the client removes a friend */
-	MSG_CHAT_GET_FRIENDS_LIST,              /*!< Sent when the client requests a user's friends list */
-	MSG_CHAT_ADD_IGNORE,                    /*!< Sent when the client adds a friend to the "ignore" list */
-	MSG_CHAT_REMOVE_IGNORE,                 /*!< Sent when the client removes a friend from the "ignore" list */
-	MSG_CHAT_GET_IGNORE_LIST,               /*!< Sent when the client requests a user's ignored list */
-	MSG_CHAT_TEAM_MISSED_INVITE_CHECK,      /*!< Unknown (Something with an unresponded-to friend request probably) */
-	MSG_CHAT_TEAM_INVITE,                   /*!< When the client invites a user to a team */
-	MSG_CHAT_TEAM_INVITE_RESPONSE,          /*!< Sent from the server when the client invites someone to the team */
-	MSG_CHAT_TEAM_KICK,                     /*!< Sent when the client kicks a member from a team */
-	MSG_CHAT_TEAM_LEAVE,                    /*!< Sent when the client leaves a team */
-	MSG_CHAT_TEAM_SET_LOOT,                 /*!< Unknown (Something to do with team loot) */
-	MSG_CHAT_TEAM_SET_LEADER,               /*!< Unknown (Probably sets the team leader or something) */
-	MSG_CHAT_TEAM_GET_STATUS,               /*!< Check to see if we are in a team or not, sent on world join */
-	MSG_CHAT_GUILD_CREATE,                  /*!< Guild Creation */
-	MSG_CHAT_GUILD_INVITE,                  /*!< Guild Invitation */
-	MSG_CHAT_GUILD_INVITE_RESPONSE,         /*!< Guild Invite Response */
-	MSG_CHAT_GUILD_LEAVE,                   /*!< Guild Leave */
-	MSG_CHAT_GUILD_KICK,                    /*!< Guild Kick */
-	MSG_CHAT_GUILD_GET_STATUS,              /*!< Guild Get Status */
-	MSG_CHAT_GUILD_GET_ALL,                 /*!< Guild Get All */
-	MSG_CHAT_SHOW_ALL,
-	MSG_CHAT_BLUEPRINT_MODERATED,
-	MSG_CHAT_BLUEPRINT_MODEL_READY,
-	MSG_CHAT_PROPERTY_READY_FOR_APPROVAL,
-	MSG_CHAT_PROPERTY_MODERATION_CHANGED,
-	MSG_CHAT_PROPERTY_BUILDMODE_CHANGED,
-	MSG_CHAT_PROPERTY_BUILDMODE_CHANGED_REPORT,
-	MSG_CHAT_MAIL,
-	MSG_CHAT_WORLD_INSTANCE_LOCATION_REQUEST,
-	MSG_CHAT_REPUTATION_UPDATE,
-	MSG_CHAT_SEND_CANNED_TEXT,
-	MSG_CHAT_GMLEVEL_UPDATE,
-	MSG_CHAT_CHARACTER_NAME_CHANGE_REQUEST,
-	MSG_CHAT_CSR_REQUEST,
-	MSG_CHAT_CSR_REPLY,
-	MSG_CHAT_GM_KICK,
-	MSG_CHAT_GM_ANNOUNCE,
-	MSG_CHAT_GM_MUTE,
-	MSG_CHAT_ACTIVITY_UPDATE,
-	MSG_CHAT_WORLD_ROUTE_PACKET,
-	MSG_CHAT_GET_ZONE_POPULATIONS,
-	MSG_CHAT_REQUEST_MINIMUM_CHAT_MODE,
-	MSG_CHAT_REQUEST_MINIMUM_CHAT_MODE_PRIVATE,
-	MSG_CHAT_MATCH_REQUEST,
-	MSG_CHAT_UGCMANIFEST_REPORT_MISSING_FILE,
-	MSG_CHAT_UGCMANIFEST_REPORT_DONE_FILE,
-	MSG_CHAT_UGCMANIFEST_REPORT_DONE_BLUEPRINT,
-	MSG_CHAT_UGCC_REQUEST,
-	MSG_CHAT_WHO,
-	MSG_CHAT_WORLD_PLAYERS_PET_MODERATED_ACKNOWLEDGE,
-	MSG_CHAT_ACHIEVEMENT_NOTIFY,
-	MSG_CHAT_GM_CLOSE_PRIVATE_CHAT_WINDOW,
-	MSG_CHAT_UNEXPECTED_DISCONNECT,
-	MSG_CHAT_PLAYER_READY,
-	MSG_CHAT_GET_DONATION_TOTAL,
-	MSG_CHAT_UPDATE_DONATION,
-	MSG_CHAT_PRG_CSR_COMMAND,
-	MSG_CHAT_HEARTBEAT_REQUEST_FROM_WORLD,
-	MSG_CHAT_UPDATE_FREE_TRIAL_STATUS
+	MSG_CHAT_LOGIN_SESSION_NOTIFY = 0,
+	MSG_CHAT_GENERAL_CHAT_MESSAGE = 1,
+	MSG_CHAT_PRIVATE_CHAT_MESSAGE = 2,
+	MSG_CHAT_USER_CHANNEL_CHAT_MESSAGE = 3,
+	MSG_CHAT_WORLD_DISCONNECT_REQUEST = 4,
+	MSG_CHAT_WORLD_PROXIMITY_RESPONSE = 5,
+	MSG_CHAT_WORLD_PARCEL_RESPONSE = 6,
+	MSG_CHAT_ADD_FRIEND = 7,
+	MSG_CHAT_REMOVE_FRIEND = 8,
+	MSG_CHAT_GET_FRIENDS_LIST = 9,
+	MSG_CHAT_ADD_IGNORE = 10,
+	MSG_CHAT_REMOVE_IGNORE = 11,
+	MSG_CHAT_GET_IGNORE_LIST = 12,
+	// 13..19 verified against the senders in LWOTeamsComponent (InvitePlayer 0x00d74400, msg-box reply in
+	// iSendMessage 0x00d71fd0 case 0x1d8, kick 0x00d74ae0, LeaveTeam 0x00d747e0, SetTeamLoot 0x00d749c0,
+	// SetLeader 0x00d74c70, GetTeamStatusFromServer 0x00d71f40).
+	MSG_CHAT_TEAM_INVITE = 13,
+	MSG_CHAT_TEAM_INVITE_RESPONSE = 14,
+	MSG_CHAT_TEAM_KICK = 15,
+	MSG_CHAT_TEAM_LEAVE = 16,
+	MSG_CHAT_TEAM_SET_LOOT = 17,
+	MSG_CHAT_TEAM_SET_LEADER = 18,
+	MSG_CHAT_TEAM_GET_STATUS = 19,
+	MSG_CHAT_GUILD_CREATE = 20,
+	MSG_CHAT_GUILD_INVITE = 21,
+	MSG_CHAT_GUILD_INVITE_RESPONSE = 22,
+	MSG_CHAT_GUILD_LEAVE = 23,
+	MSG_CHAT_GUILD_KICK = 24,
+	MSG_CHAT_GUILD_GET_STATUS = 25,
+	MSG_CHAT_GUILD_GET_ALL = 26,
+	MSG_CHAT_SHOW_ALL = 27,
+	MSG_CHAT_BLUEPRINT_MODERATED = 28,
+	MSG_CHAT_BLUEPRINT_MODEL_READY = 29,
+	MSG_CHAT_PROPERTY_READY_FOR_APPROVAL = 30,
+	MSG_CHAT_PROPERTY_VISIBILITY_CHANGED = 31,
+	MSG_CHAT_MAIL = 32,
+	MSG_CHAT_WORLD_INSTANCE_LOCATION_REQUEST = 33,
+	MSG_CHAT_REPUTATION_UPDATE = 34,
+	MSG_CHAT_SEND_CANNED_TEXT = 35,
+	MSG_CHAT_GMLEVEL_UPDATE = 36,
+	MSG_CHAT_CHARACTER_NAME_CHANGE_REQUEST = 37,
+	MSG_CHAT_CSR_REQUEST = 38,
+	MSG_CHAT_CSR_REPLY = 39,
+	MSG_CHAT_GM_KICK = 40,
+	MSG_CHAT_GM_ANNOUNCE = 41,
+	MSG_CHAT_GM_MUTE = 42,
+	MSG_CHAT_WORLD_ROUTE_PACKET = 43,
+	MSG_CHAT_GET_ZONE_POPULATIONS = 44,
+	MSG_CHAT_REQUEST_MINIMUM_CHAT_MODE = 45,
+	MSG_CHAT_REQUEST_MINIMUM_CHAT_MODE_PRIVATE = 46,
+	MSG_CHAT_MATCH_REQUEST = 47,
+	MSG_CHAT_UGCMANIFEST_REPORT_MISSING_FILE = 48,
+	MSG_CHAT_UGCMANIFEST_REPORT_DONE_FILE = 49,
+	MSG_CHAT_UGCMANIFEST_REPORT_DONE_BLUEPRINT = 50,
+	MSG_CHAT_UGCC_REQUEST = 51,
 };
 
 //! Used for packets related to chatting
@@ -124,6 +114,7 @@ enum CHAT_INTERNAL {
 	MSG_CHAT_INTERNAL_TEAM_UPDATE,
 	MSG_CHAT_INTERNAL_MUTE_UPDATE,
 	MSG_CHAT_INTERNAL_CREATE_TEAM,
+	MSG_CHAT_INTERNAL_GUILD_UPDATE, // chat -> world: a player's guild id/name changed (overhead name)
 };
 
 //! Used for packets send to the world
@@ -256,39 +247,41 @@ enum CLIENT {
     MSG_CLIENT_ADD_IGNORE_RESPONSE = 35,
     MSG_CLIENT_REMOVE_IGNORE_RESPONSE = 36,
     MSG_CLIENT_GET_IGNORE_LIST_RESPONSE = 37,
-    MSG_CLIENT_TEAM_INVITE = 38,
-    MSG_CLIENT_TEAM_INVITE_INITIAL_RESPONSE = 39,
-    MSG_CLIENT_TEAM_INVITE_FINAL_RESPONSE = 40,
-    MSG_CLIENT_TEAM_INVITE_CONFIRM = 41,
-    MSG_CLIENT_TEAM_SET_LOOT = 42,
-    MSG_CLIENT_TEAM_SET_LEADER = 43,
-    MSG_CLIENT_TEAM_ADD_PLAYER = 44,
-    MSG_CLIENT_TEAM_REMOVE_PLAYER = 45,
-    MSG_CLIENT_TEAM_GET_STATUS_RESPONSE = 46,
-    MSG_CLIENT_GUILD_CREATE_RESPONSE = 47,
-    MSG_CLIENT_GUILD_GET_STATUS_RESPONSE = 48,
-    MSG_CLIENT_GUILD_INVITE = 49,
-    MSG_CLIENT_GUILD_INVITE_INITIAL_RESPONSE = 50,
-    MSG_CLIENT_GUILD_INVITE_FINAL_RESPONSE = 51,
-    MSG_CLIENT_GUILD_INVITE_CONFIRM = 52,
-    MSG_CLIENT_GUILD_ADD_PLAYER = 53,
-    MSG_CLIENT_GUILD_REMOVE_PLAYER = 54,
-    MSG_CLIENT_GUILD_LOGIN_LOGOUT = 55,
-    MSG_CLIENT_GUILD_RANK_CHANGE = 56,
-    MSG_CLIENT_GUILD_DATA = 57,
-    MSG_CLIENT_GUILD_STATUS = 58,
+    // 38..57 verified against the 0x99fab8 jump table (handler address after each id; see ChatPacketHandler.cpp
+    // and ChatGuilds.cpp for the layouts):
+    MSG_CLIENT_TEAM_INVITE = 38,                     // 0x009a3090
+    MSG_CLIENT_TEAM_INVITE_INITIAL_RESPONSE = 39,    // 0x009a3430
+    MSG_CLIENT_TEAM_INVITE_FINAL_RESPONSE = 40,      // 0x009a3730
+    MSG_CLIENT_TEAM_INVITE_CONFIRM = 41,             // 0x009a3d90
+    MSG_CLIENT_TEAM_SET_LOOT = 42,                   // 0x009a5160
+    MSG_CLIENT_TEAM_SET_LEADER = 43,                 // 0x009a4f10
+    MSG_CLIENT_TEAM_ADD_PLAYER = 44,                 // 0x009a42e0
+    MSG_CLIENT_TEAM_REMOVE_PLAYER = 45,              // 0x009a45b0
+    MSG_CLIENT_TEAM_GET_STATUS_RESPONSE = 46,        // 0x009a4c40
+    MSG_CLIENT_GUILD_CREATE_RESPONSE = 47,           // 0x009a5340
+    MSG_CLIENT_GUILD_GET_STATUS_RESPONSE = 48,       // no handler (default case)
+    MSG_CLIENT_GUILD_INVITE = 49,                    // 0x009a56b0
+    MSG_CLIENT_GUILD_INVITE_INITIAL_RESPONSE = 50,   // 0x009a5aa0
+    MSG_CLIENT_GUILD_INVITE_FINAL_RESPONSE = 51,     // 0x009a5da0
+    MSG_CLIENT_GUILD_INVITE_CONFIRM = 52,            // 0x009a6040
+    MSG_CLIENT_GUILD_ADD_PLAYER = 53,                // 0x009a62f0
+    MSG_CLIENT_GUILD_REMOVE_PLAYER = 54,             // 0x009a6590
+    MSG_CLIENT_GUILD_LOGIN_LOGOUT = 55,              // 0x009a6920
+    MSG_CLIENT_GUILD_RANK_CHANGE = 56,               // no handler (default case)
+    MSG_CLIENT_GUILD_DATA = 57,                      // 0x009a6bf0
+    MSG_CLIENT_GUILD_STATUS = 58,                    // no handler (default case)
     MSG_CLIENT_MAIL = 59,
     MSG_CLIENT_DB_PROXY_RESULT = 60,
     MSG_CLIENT_SHOW_ALL_RESPONSE = 61,
     MSG_CLIENT_SEND_CANNED_TEXT = 62, // verified via debug
     MSG_CLIENT_UPDATE_CHARACTER_NAME = 63,
-    // LwoNetClient::Process (0x0099f360) dispatches 0x40..0x44 to these handlers:
-    MSG_CLIENT_MINIMUM_CHAT_MODE_RESPONSE = 64,
-    MSG_CLIENT_MINIMUM_CHAT_MODE_RESPONSE_PRIVATE = 65,
-    MSG_CLIENT_INVALID_CHAT_MESSAGE = 66,
-    MSG_CLIENT_CHAT_MODERATION_STRING = 67,
-    MSG_CLIENT_PROPERTY_VISIBILITY_CHANGED = 68,
-    MSG_CLIENT_UGC_MANIFEST_RESPONSE = 69,
+    // LwoNetClient::Process (0x0099f360) indexes its jump table at 0x99fab8 by the id directly (slot = 0x99fab8 + id*4):
+    MSG_CLIENT_NET_SIMULATOR_SETTINGS = 64,              // 0x009aa440
+    MSG_CLIENT_INVALID_CHAT_MESSAGE = 65,                // 0x009aa9a0 Process_WorldChat_InvalidChatMessage
+    MSG_CLIENT_MINIMUM_CHAT_MODE_RESPONSE = 66,          // 0x009a10d0 mode@7, channel@8
+    MSG_CLIENT_MINIMUM_CHAT_MODE_RESPONSE_PRIVATE = 67,  // 0x009a1200 mode@7, channel@8, wsRecipient[33]@9
+    MSG_CLIENT_CHAT_MODERATION_STRING = 68,              // 0x009aa4b0 ChatStringModeration
+    MSG_CLIENT_UGC_MANIFEST_RESPONSE = 69,               // 0x009aae80
 };
 
 //! Used for packets sent to the master server

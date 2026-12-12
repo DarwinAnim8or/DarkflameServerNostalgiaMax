@@ -7,6 +7,7 @@
 #include <vector>
 #include "LDFFormat.h"
 #include "NiPoint3.h"
+#include "NiQuaternion.h"
 
 class User;
 struct SystemAddress;
@@ -19,8 +20,8 @@ namespace WorldPackets {
     void SendCharacterDeleteResponse(const SystemAddress& sysAddr, bool response);
 	void SendTransferToWorld(const SystemAddress& sysAddr, const std::string& serverIP, uint32_t serverPort, bool mythranShift);
 	void SendServerState(const SystemAddress& sysAddr);
-    void SendCreateCharacter(const SystemAddress& sysAddr, const LWOOBJID& objectID, const std::string& xmlData, const std::u16string& username, int32_t gm, const std::vector<LDFBaseData*>& saveData = {}, const NiPoint3& position = NiPoint3(-629.0f, 613.4f, -30.0f));
-	void SendChatModerationResponse(const SystemAddress& sysAddr, bool requestAccepted, uint32_t requestID, const std::string& receiver, std::unordered_map<char, char> unacceptedItems);
+    void SendCreateCharacter(const SystemAddress& sysAddr, const LWOOBJID& objectID, const std::string& xmlData, const std::u16string& username, int32_t gm, const std::vector<LDFBaseData*>& saveData = {}, const NiPoint3& position = NiPoint3(-629.0f, 613.4f, -30.0f), const NiQuaternion& rotation = NiQuaternion::IDENTITY);
+	void SendChatModerationResponse(const SystemAddress& sysAddr, bool requestAccepted, uint32_t requestID, const std::string& receiver, std::unordered_map<char, char> unacceptedItems, uint8_t chatMode = 0);
     void SendGMLevelChange(const SystemAddress& sysAddr, bool success, uint8_t highestLevel, uint8_t prevLevel, uint8_t newLevel);
 }
 

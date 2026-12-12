@@ -27,6 +27,8 @@
 #include "Zone.h"
 #include "PossessorComponent.h"
 #include <cmath>
+#include <chrono>
+#include <map>
 #include "PossessableComponent.h"
 #include "VehiclePhysicsComponent.h"
 #include "dConfig.h"
@@ -189,6 +191,23 @@ void ClientPackets::HandleClientPositionUpdate(const SystemAddress& sysAddr, Pac
 	    characterComponent->TrackPositionUpdate(position);
 	}
 
+	// DEBUG (VE kill plane): the ship death trigger (object 23, LOT 4734) builds a server box at x -895..-36,
+	// y 462.2..555.7, z -211..223 (with the HKX convex radius), and players stand on the bottom deck at y 555.1. Log where the server sees a falling player, at most twice a
+	// second, to tell whether the client's positions ever reach it. Remove once the VE kill plane works.
+	if (dZoneManager::Instance()->GetZoneID().GetMapID() == 1000 && position.y < 575.0f) {
+		static std::map<LWOOBJID, std::chrono::steady_clock::time_point> lastFallLog;
+		const auto now = std::chrono::steady_clock::now();
+		auto& last = lastFallLog[entity->GetObjectID()];
+		if (now - last > std::chrono::milliseconds(500)) {
+			last = now;
+			const bool inPlane = position.x >= -895.0f && position.x <= -36.0f && position.y >= 462.2f && position.y <= 555.7f
+				&& position.z >= -211.0f && position.z <= 223.0f;
+			Game::logger->Log("VEFallDebug", "%llu at (%.1f, %.1f, %.1f) onGround %i vel (%.1f, %.1f, %.1f) dead %i inKillPlaneAABB %i\n",
+				entity->GetObjectID(), position.x, position.y, position.z, onGround, velocity.x, velocity.y, velocity.z,
+				entity->GetIsDead(), inPlane);
+		}
+	}
+
 	comp->SetPosition(position);
 	comp->SetRotation(rotation);
 	comp->SetIsOnGround(onGround);
@@ -291,10 +310,15 @@ void ClientPackets::HandleChatModerationRequest(const SystemAddress& sysAddr, Pa
 	stream.Read(chatLevel);
 	stream.Read(requestID);
 
-	for (uint32_t i = 0; i < 42; ++i) {
+	// Alpha WORLD STRING_CHECK (LwoChatBox::RequestStringAcceptable @ 0x008c7940):
+	//   +0x07 u8 ucChatMode, +0x08 u8 ucChatChannel, +0x09 wchar wsWhisperName[33], +0x4b u16 length,
+	//   +0x4d wchar text[length] (no NUL). Reading 42 name chars ran into the length and the text.
+	bool receiverEnded = false;
+	for (uint32_t i = 0; i < 33; ++i) {
 		uint16_t character;
 		stream.Read(character);
-		receiver.push_back(static_cast<uint8_t>(character));
+		if (character == 0) receiverEnded = true;
+		if (!receiverEnded) receiver.push_back(static_cast<uint8_t>(character));
 	}
 
 	stream.Read(messageLength);
@@ -315,5 +339,5 @@ void ClientPackets::HandleChatModerationRequest(const SystemAddress& sysAddr, Pa
 	}
 
 	user->SetLastChatMessageApproved(bAllClean);
-	WorldPackets::SendChatModerationResponse(sysAddr, bAllClean, requestID, receiver, unacceptedItems);
+	WorldPackets::SendChatModerationResponse(sysAddr, bAllClean, requestID, receiver, unacceptedItems, chatLevel);
 }

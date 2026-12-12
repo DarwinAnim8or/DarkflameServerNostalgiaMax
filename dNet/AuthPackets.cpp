@@ -29,13 +29,15 @@ void AuthPackets::HandleHandshake(dServer* server, Packet* packet) {
 	inStream.Read(clientVersion);
 	
 	server->GetLogger()->Log("AuthPackets", "Received client version: %i\n", clientVersion);
-	SendHandshake(server, packet->systemAddress, server->GetIP(), server->GetPort());
+
+	// The client validates the version we send back, so for now just echo whatever it sent.
+	SendHandshake(server, packet->systemAddress, server->GetIP(), server->GetPort(), clientVersion);
 }
 
-void AuthPackets::SendHandshake(dServer* server, const SystemAddress& sysAddr, const std::string& nextServerIP, uint16_t nextServerPort) {
+void AuthPackets::SendHandshake(dServer* server, const SystemAddress& sysAddr, const std::string& nextServerIP, uint16_t nextServerPort, uint32_t netVersion) {
 	RakNet::BitStream bitStream;
 	PacketUtils::WriteHeader(bitStream, SERVER, MSG_SERVER_VERSION_CONFIRM);
-	bitStream.Write<unsigned int>(NET_VERSION);	
+	bitStream.Write<unsigned int>(netVersion);
 	bitStream.Write(uint32_t(0x93));
 	
 	if (nextServerPort == 1001) bitStream.Write(uint32_t(1)); //Conn: auth
