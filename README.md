@@ -1,3 +1,11 @@
+# Darkflame: NOSTALGIA MAX
+This server is written to be compatible with the alpha version of LEGO Universe (0.179) 
+It does NOT work with newer clients. A lot of things had to be changed to make it compatible, hence why the fork.
+
+Text below can still be useful, but be careful because most of it talks about the live version of the game (1.10.64)
+THIS PROJECT IS WIP, and SHOULD NOT be hosted publicly and is under development.
+
+
 # <img style="float: left; padding-right: 5px" height=35px width=35px src="logo.png"> Darkflame Universe
 
 ## Introduction
