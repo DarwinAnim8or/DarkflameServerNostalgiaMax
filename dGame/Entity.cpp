@@ -1926,7 +1926,7 @@ void Entity::PickupItem(const LWOOBJID& objectID) {
 				std::vector<CDObjectSkills> skills = skillsTable->Query([=](CDObjectSkills entry) {return (entry.objectTemplate == p.second.lot); });
 				for (CDObjectSkills skill : skills) {
 					CDSkillBehaviorTable* skillBehTable = CDClientManager::Instance()->GetTable<CDSkillBehaviorTable>("SkillBehavior");
-					CDSkillBehavior& behaviorData = skillBehTable->GetSkillByID(skill.skillID);
+					const CDSkillBehavior behaviorData = skillBehTable->GetSkillByID(skill.skillID);
 
 					SkillComponent::HandleUnmanaged(behaviorData.behaviorID, GetObjectID());
 
@@ -2173,7 +2173,7 @@ void Entity::HandleTriggerCommand(std::string id, std::string target, std::strin
 			if (!argArray.empty() && GeneralUtils::TryParse<uint32_t>(argArray[0], skillID) && !targetEntity->GetIsDead()) {
 				auto* skillBehTable = CDClientManager::Instance()->GetTable<CDSkillBehaviorTable>("SkillBehavior");
 				if (skillBehTable != nullptr) {
-					CDSkillBehavior& behaviorData = skillBehTable->GetSkillByID(skillID);
+					const CDSkillBehavior behaviorData = skillBehTable->GetSkillByID(skillID);
 					if (behaviorData.behaviorID != 0) {
 						SkillComponent::HandleUnmanaged(behaviorData.behaviorID, targetEntity->GetObjectID(), this->GetObjectID());
 					}

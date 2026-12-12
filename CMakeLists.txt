@@ -486,7 +486,8 @@ if(UNIX)
     if (__ggdb)
         set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -ggdb")
     endif()
-set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -std=c99 -O2 -fPIC")
+# gnu99, not c99: strict c99 hides POSIX strdup (libbcrypt wrapper.c), which GCC 14+ rejects as an error.
+set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -std=gnu99 -O2 -fPIC")
 endif(UNIX)
 
 if(WIN32)

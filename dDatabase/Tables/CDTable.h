@@ -4,6 +4,7 @@
 #include "../CDClientDatabase.h"
 
 // C++
+#include <cstdint> // GCC 13+ no longer pulls this in through <string>/<map>; every CD table uses the fixed-width types
 #include <functional>
 #include <string>
 #include <vector>

@@ -246,6 +246,9 @@ void Zone::LoadScene(std::ifstream & file) {
 	uint8_t sceneFilenameLength;
 	BinaryIO::BinaryRead(file, sceneFilenameLength);
 	scene.filename = BinaryIO::ReadString(file, sceneFilenameLength);
+	// The zone path is lowercased (GetFilePathForZoneID), so the scene files must be too: on case-sensitive file
+	// systems (Linux) res/maps is stored all-lowercase and mixed-case .lvl/.lutriggers names would not be found.
+	std::transform(scene.filename.begin(), scene.filename.end(), scene.filename.begin(), ::tolower);
 
 	std::string luTriggersPath = scene.filename.substr(0, scene.filename.size() - 4) + ".lutriggers";
 	std::vector<LUTriggers::Trigger*> triggers = LoadLUTriggers(luTriggersPath, scene.id);
