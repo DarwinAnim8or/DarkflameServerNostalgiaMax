@@ -1,6 +1,11 @@
 ﻿#pragma once
 #include "Behavior.h"
 
+class DestroyableComponent;
+
+// Alpha Factions table hostility (factionList / factionListFriendly), on top of DestroyableComponent::IsEnemy.
+bool AlphaFactionsHostileTo(const DestroyableComponent* attacker, const DestroyableComponent* target);
+
 class BasicAttackBehavior final : public Behavior
 {
 public:

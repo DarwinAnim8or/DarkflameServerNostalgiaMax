@@ -7,36 +7,16 @@
 #include "SkillComponent.h"
 
 
+// Alpha InterruptBehavior::cast (0x00a40650) has no BitStream argument: no bits cross the wire. Release read and wrote
+// up to three bits here.
 void InterruptBehavior::Handle(BehaviorContext* context, RakNet::BitStream* bitStream, BehaviorBranchContext branch)
 {
-	if (branch.target != context->originator)
-	{
-		bool unknown = false;
+	// "target" (default 1) picks the target; otherwise the caster is interrupted.
+	const auto subject = this->m_target ? branch.target : context->caster;
 
-		bitStream->Read(unknown);
+	if (subject == LWOOBJID_EMPTY || subject == context->originator) return;
 
-		if (unknown) return;
-	}
-
-	if (!this->m_interruptBlock)
-	{
-		bool unknown = false;
-
-		bitStream->Read(unknown);
-
-		if (unknown) return;
-	}
-
-	if (this->m_target) // Guess...
-	{
-		bool unknown = false;
-
-		bitStream->Read(unknown);
-	}
-
-	if (branch.target == context->originator) return;
-
-	auto* target = EntityManager::Instance()->GetEntity(branch.target);
+	auto* target = EntityManager::Instance()->GetEntity(subject);
 
 	if (target == nullptr) return;
 
@@ -50,35 +30,13 @@ void InterruptBehavior::Handle(BehaviorContext* context, RakNet::BitStream* bitS
 
 void InterruptBehavior::Calculate(BehaviorContext* context, RakNet::BitStream* bitStream, BehaviorBranchContext branch)
 {
-	if (branch.target != context->originator)
-	{
-		bitStream->Write(false);
-	}
-
-	if (!this->m_interruptBlock)
-	{
-		bitStream->Write(false);
-	}
-
-	bitStream->Write(false);
-
-	if (branch.target == context->originator) return;
-
-	auto* target = EntityManager::Instance()->GetEntity(branch.target);
-
-	if (target == nullptr) return;
-
-	auto* skillComponent = target->GetComponent<SkillComponent>();
-
-	if (skillComponent == nullptr) return;
-	
-	skillComponent->Interrupt();
+	Handle(context, bitStream, branch);
 }
 
 
 void InterruptBehavior::Load()
 {
-	this->m_target = GetBoolean("target");
+	this->m_target = GetBoolean("target", true);
 	
 	this->m_interruptBlock = GetBoolean("interrupt_block");
 }

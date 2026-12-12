@@ -13,6 +13,8 @@ public:
 	bool m_isEnemyFaction;
 
 	int32_t m_targetHasBuff;
+
+	float m_distance;
 	
 	/*
 	 * Inherited

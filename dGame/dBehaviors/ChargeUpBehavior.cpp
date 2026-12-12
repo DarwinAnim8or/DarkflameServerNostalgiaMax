@@ -16,8 +16,16 @@ void ChargeUpBehavior::Calculate(BehaviorContext* context, RakNet::BitStream* bi
 {
 }
 
-void ChargeUpBehavior::Sync(BehaviorContext* context, RakNet::BitStream* bitStream, const BehaviorBranchContext branch)
+void ChargeUpBehavior::Sync(BehaviorContext* context, RakNet::BitStream* bitStream, BehaviorBranchContext branch)
 {
+	// Alpha ChargingSkillStatusEffect::castNextBehavior (0x00a3f4a0) starts the release SyncSkill with the charge time
+	// in seconds (f32), then the action's bits.
+	float chargeTime = 0;
+
+	bitStream->Read(chargeTime);
+
+	branch.chargeTime = chargeTime;
+
 	this->m_action->Handle(context, bitStream, branch);
 }
 

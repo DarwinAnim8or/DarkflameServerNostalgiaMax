@@ -48,6 +48,11 @@ void BuffBehavior::Handle(BehaviorContext* context, RakNet::BitStream* bitStream
 	}
 }
 
+void BuffBehavior::Calculate(BehaviorContext* context, RakNet::BitStream* bitStream, BehaviorBranchContext branch)
+{
+	Handle(context, bitStream, branch);
+}
+
 void BuffBehavior::UnCast(BehaviorContext* context, BehaviorBranchContext branch)
 {
 	const auto target = branch.target != LWOOBJID_EMPTY ? branch.target : context->originator;

@@ -35,7 +35,20 @@ void AirMovementBehavior::Sync(BehaviorContext* context, RakNet::BitStream* bit_
 	{
 		branch.target = target;
 	}
-	
+
+	// The alpha's AirMovementStatusEffect sends only the landing/hit behavior id and the target it touched
+	// (12 bytes): the action itself is left to the server. Run it as a server cast when no data follows.
+	if (bit_stream->GetNumberOfUnreadBits() == 0)
+	{
+		RakNet::BitStream scratch;
+
+		behavior->Calculate(context, &scratch, branch);
+
+		context->ExecuteUpdates();
+
+		return;
+	}
+
 	behavior->Handle(context, bit_stream, branch);
 }
 

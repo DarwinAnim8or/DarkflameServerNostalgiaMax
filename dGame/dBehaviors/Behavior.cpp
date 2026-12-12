@@ -25,6 +25,7 @@
 #include "GameMessages.h"
 #include "HealBehavior.h"
 #include "ImaginationBehavior.h"
+#include "ModifyImaginationBehavior.h"
 #include "KnockbackBehavior.h"
 #include "NpcCombatSkillBehavior.h"
 #include "StartBehavior.h"
@@ -187,18 +188,14 @@ Behavior* Behavior::CreateBehavior(const uint32_t behaviorId)
 	case BehaviorTemplates::BEHAVIOR_JETPACK:
 		behavior = new JetPackBehavior(behaviorId);
 		break;
-	case BehaviorTemplates::BEHAVIOR_SKILL_EVENT:
-	    behavior = new SkillEventBehavior(behaviorId);
-	    break;
-	case BehaviorTemplates::BEHAVIOR_CONSUME_ITEM: break;
-	case BehaviorTemplates::BEHAVIOR_SKILL_CAST_FAILED:
-		behavior = new SkillCastFailedBehavior(behaviorId);
-		break;
+	// Alpha skunk cluster: client-side only (stink FX, toggled skills, run speed), and none of them reads or writes
+	// the cast BitStream (reference_only/behavior/32..37), so the server keeps them empty.
+	case BehaviorTemplates::BEHAVIOR_DESTINK: break;
+	case BehaviorTemplates::BEHAVIOR_STINK: break;
+	case BehaviorTemplates::BEHAVIOR_STINK_IMMUNITY: break;
 	case BehaviorTemplates::BEHAVIOR_IMITATION_SKUNK_STINK: break;
-	case BehaviorTemplates::BEHAVIOR_CHANGE_IDLE_FLAGS: break;
-	case BehaviorTemplates::BEHAVIOR_APPLY_BUFF:
-		behavior = new ApplyBuffBehavior(behaviorId);
-		break;
+	case BehaviorTemplates::BEHAVIOR_SWITCH_ANIMATION_SET: break;
+	case BehaviorTemplates::BEHAVIOR_REMOVE_SKUNK_STINK: break;
 	case BehaviorTemplates::BEHAVIOR_CHAIN:
 		behavior = new ChainBehavior(behaviorId);
 		break;
@@ -226,7 +223,9 @@ Behavior* Behavior::CreateBehavior(const uint32_t behaviorId)
 		break;
 	case BehaviorTemplates::BEHAVIOR_ALTER_CHAIN_DELAY: break;
 	case BehaviorTemplates::BEHAVIOR_CAMERA: break;
-	case BehaviorTemplates::BEHAVIOR_REMOVE_BUFF: break;
+	case BehaviorTemplates::BEHAVIOR_MODIFY_IMAGINATION:
+		behavior = new ModifyImaginationBehavior(behaviorId);
+		break;
 	case BehaviorTemplates::BEHAVIOR_GRAB: break;
 	case BehaviorTemplates::BEHAVIOR_MODULAR_BUILD: break;
 	case BehaviorTemplates::BEHAVIOR_NPC_COMBAT_SKILL:

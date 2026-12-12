@@ -15,8 +15,7 @@ void StunBehavior::Handle(BehaviorContext* context, RakNet::BitStream* bitStream
 		return;
 	}
 
-	bool blocked;
-	bitStream->Read(blocked);
+	// Alpha StunBehavior::cast (0x00a357f0) has no BitStream argument; release read a "blocked" bit here.
 
 	auto* target = EntityManager::Instance()->GetEntity(branch.target);
 
@@ -65,8 +64,9 @@ void StunBehavior::Calculate(BehaviorContext* context, RakNet::BitStream* bitStr
 			return;
 		}
 
-		combatAiComponent->Stun(branch.duration);
-		
+		// Self-stun locks the caster out of other skills for the skill's length, even when it is stun immune
+		combatAiComponent->Stun(branch.duration, true);
+
 		return;
 	}
 
@@ -84,7 +84,7 @@ void StunBehavior::Calculate(BehaviorContext* context, RakNet::BitStream* bitStr
 		}
 	}
 
-	bitStream->Write(blocked);
+	if (blocked) return;
 
 	if (target == nullptr)
 	{

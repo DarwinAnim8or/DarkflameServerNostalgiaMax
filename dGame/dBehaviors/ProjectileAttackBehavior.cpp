@@ -31,20 +31,15 @@ void ProjectileAttackBehavior::Handle(BehaviorContext* context, RakNet::BitStrea
 		return;
 	}
 
-	if (m_useMouseposit)
-	{
-		NiPoint3 targetPosition = NiPoint3::ZERO;
-		bitStream->Read(targetPosition);
-	}
-
+	// Alpha ProjectileAttackBehavior::cast (0x00a29150) writes only the u64 target. It sends no mouse position and no
+	// projectile ids: the client makes its own local ids, so impacts are matched to these entries in launch order
+	// (SkillComponent::SyncPlayerProjectile).
 	auto* targetEntity = EntityManager::Instance()->GetEntity(target);
 
 	for (auto i = 0u; i < this->m_projectileCount; ++i)
 	{
-		LWOOBJID projectileId;
+		const LWOOBJID projectileId = LWOOBJID_EMPTY;
 
-		bitStream->Read(projectileId);
-		
 		branch.target = target;
 		branch.isProjectile = true;
 		branch.referencePosition = targetEntity == nullptr ? entity->GetPosition() : targetEntity->GetPosition();
@@ -110,7 +105,7 @@ void ProjectileAttackBehavior::Calculate(BehaviorContext* context, RakNet::BitSt
 
 		id = GeneralUtils::SetBit(id, OBJECT_BIT_CLIENT);
 
-		bitStream->Write(id);
+		// The id stays server-side: the alpha client reads only the target (see Handle).
 
 		auto eulerAngles = rotation.GetEulerAngles();
 

@@ -7,6 +7,12 @@ class SwitchMultipleBehavior final : public Behavior
 {
 public:
 	std::vector<std::pair<float, Behavior*>> m_behaviors;
+
+	bool m_distanceToTarget = false;
+
+	bool m_chargeTime = false;
+
+	Behavior* Pick(float value) const;
 	
 	/*
 	 * Inherited

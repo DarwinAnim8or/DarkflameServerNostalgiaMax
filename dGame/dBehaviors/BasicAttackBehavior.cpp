@@ -57,6 +57,10 @@ namespace {
 	}
 }
 
+bool AlphaFactionsHostileTo(const DestroyableComponent* attacker, const DestroyableComponent* target) {
+	return attacker != nullptr && target != nullptr && AlphaFactionsHostile(attacker, target);
+}
+
 
 void BasicAttackBehavior::Handle(BehaviorContext* context, RakNet::BitStream* bitStream, BehaviorBranchContext branch) {
 	if (context->unmanaged) {

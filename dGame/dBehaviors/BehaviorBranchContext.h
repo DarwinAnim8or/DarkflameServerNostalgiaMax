@@ -15,6 +15,9 @@ struct BehaviorBranchContext
 
 	uint32_t start = 0;
 
+	// Seconds the skill was charged (alpha ChargeUp release, read by SwitchMultiple's charge_time).
+	float chargeTime = 0;
+
 	BehaviorBranchContext();
 	
 	BehaviorBranchContext(LWOOBJID target, float duration = 0, const NiPoint3& referencePosition = NiPoint3(0, 0, 0));

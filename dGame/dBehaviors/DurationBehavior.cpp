@@ -16,6 +16,13 @@ void DurationBehavior::Calculate(BehaviorContext* context, RakNet::BitStream* bi
 	this->m_action->Calculate(context, bitStream, branch);
 }
 
+void DurationBehavior::UnCast(BehaviorContext* context, BehaviorBranchContext branch)
+{
+	branch.duration = this->m_duration;
+
+	this->m_action->UnCast(context, branch);
+}
+
 void DurationBehavior::Load()
 {
 	this->m_duration = GetFloat("duration");

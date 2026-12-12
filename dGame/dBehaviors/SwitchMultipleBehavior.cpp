@@ -1,42 +1,86 @@
 ﻿#include "SwitchMultipleBehavior.h"
 
 #include <sstream>
+#include <algorithm>
 
 #include "BehaviorBranchContext.h"
+#include "BehaviorContext.h"
 #include "CDActivitiesTable.h"
 #include "Game.h"
 #include "dLogger.h"
 #include "EntityManager.h"
 
 
-void SwitchMultipleBehavior::Handle(BehaviorContext* context, RakNet::BitStream* bit_stream, BehaviorBranchContext branch)
+// Alpha SwitchMultipleBehavior::cast (0x00a3f760): the value is the caster-target distance (an f32 on the wire) when
+// distance_to_target is set, otherwise the charge time (no bits). The chosen child is the
+// first child (by ascending "value N") whose threshold is >= the value, or the last child when the value is above
+// every threshold (the loop assigns the child before comparing).
+Behavior* SwitchMultipleBehavior::Pick(const float value) const
 {
-	float value;
+	Behavior* chosen = nullptr;
 
-	bit_stream->Read(value);
-	
-	uint32_t trigger = 0;
+	for (const auto& entry : this->m_behaviors) // sorted by threshold in Load
+	{
+		chosen = entry.second;
 
-	for (unsigned int i = 0; i < this->m_behaviors.size(); i++) {
-		
-		const double data = this->m_behaviors.at(i).first;
-		
-		if (value <= data) {
-			
-			trigger = i;
-
-			break;
-		}
+		if (value <= entry.first) break;
 	}
 
-	auto* behavior = this->m_behaviors.at(trigger).second;
+	return chosen;
+}
 
-	behavior->Handle(context, bit_stream, branch);
+void SwitchMultipleBehavior::Handle(BehaviorContext* context, RakNet::BitStream* bit_stream, BehaviorBranchContext branch)
+{
+	if (this->m_behaviors.empty()) return;
+
+	float value = 0;
+
+	if (this->m_distanceToTarget)
+	{
+		bit_stream->Read(value);
+	}
+	else if (this->m_chargeTime)
+	{
+		value = branch.chargeTime;
+	}
+
+	auto* behavior = Pick(value);
+
+	if (behavior != nullptr)
+	{
+		behavior->Handle(context, bit_stream, branch);
+	}
 }
 
 void SwitchMultipleBehavior::Calculate(BehaviorContext* context, RakNet::BitStream* bit_stream, BehaviorBranchContext branch)
 {
-	// TODO
+	if (this->m_behaviors.empty()) return;
+
+	float value = 0;
+
+	if (this->m_distanceToTarget)
+	{
+		auto* self = EntityManager::Instance()->GetEntity(context->caster);
+		auto* target = EntityManager::Instance()->GetEntity(branch.target);
+
+		if (self != nullptr && target != nullptr)
+		{
+			value = Vector3::Distance(self->GetPosition(), target->GetPosition());
+		}
+
+		bit_stream->Write(value);
+	}
+	else if (this->m_chargeTime)
+	{
+		value = branch.chargeTime;
+	}
+
+	auto* behavior = Pick(value);
+
+	if (behavior != nullptr)
+	{
+		behavior->Calculate(context, bit_stream, branch);
+	}
 }
 
 void SwitchMultipleBehavior::Load()
@@ -60,4 +104,10 @@ void SwitchMultipleBehavior::Load()
 		
 		result.nextRow();
 	}
+
+	std::sort(this->m_behaviors.begin(), this->m_behaviors.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+
+	this->m_distanceToTarget = GetBoolean("distance_to_target");
+
+	this->m_chargeTime = GetBoolean("charge_time");
 }

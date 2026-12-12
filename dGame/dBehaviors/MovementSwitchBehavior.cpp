@@ -46,6 +46,26 @@ void MovementSwitchBehavior::Handle(BehaviorContext* context, RakNet::BitStream*
 	}
 }
 
+void MovementSwitchBehavior::Calculate(BehaviorContext* context, RakNet::BitStream* bitStream, BehaviorBranchContext branch)
+{
+	if (this->m_groundAction->m_templateId == BehaviorTemplates::BEHAVIOR_EMPTY &&
+		this->m_jumpAction->m_templateId == BehaviorTemplates::BEHAVIOR_EMPTY &&
+		this->m_fallingAction->m_templateId == BehaviorTemplates::BEHAVIOR_EMPTY &&
+		this->m_doubleJumpAction->m_templateId == BehaviorTemplates::BEHAVIOR_EMPTY &&
+		this->m_airAction->m_templateId == BehaviorTemplates::BEHAVIOR_EMPTY &&
+		this->m_jetpackAction->m_templateId == BehaviorTemplates::BEHAVIOR_EMPTY)
+	{
+		return;
+	}
+
+	// Server casts (NPCs, consumables) are treated as on the ground.
+	const uint32_t movementType = 1;
+
+	bitStream->Write(movementType);
+
+	this->m_groundAction->Calculate(context, bitStream, branch);
+}
+
 void MovementSwitchBehavior::Load()
 {	
 	this->m_airAction = GetAction("air_action");

@@ -7,30 +7,14 @@
 #include "GameMessages.h"
 #include "DestroyableComponent.h"
 
+// Alpha KnockbackBehavior::cast (0x00a36270) has no BitStream argument: the client applies the push itself from the
+// parameters, and nothing crosses the wire. Release read and wrote a "blocked" bit here.
 void KnockbackBehavior::Handle(BehaviorContext* context, RakNet::BitStream* bitStream, BehaviorBranchContext branch)
 {
-	bool unknown;
-
-	bitStream->Read(unknown);
 }
 
 void KnockbackBehavior::Calculate(BehaviorContext* context, RakNet::BitStream* bitStream, BehaviorBranchContext branch)
 {
-	bool blocked = false;
-
-	auto* target = EntityManager::Instance()->GetEntity(branch.target);
-
-	if (target != nullptr)
-	{
-		auto* destroyableComponent = target->GetComponent<DestroyableComponent>();
-
-		if (destroyableComponent != nullptr)
-		{
-			blocked = destroyableComponent->IsKnockbackImmune();
-		}
-	}
-
-	bitStream->Write(blocked);
 }
 
 void KnockbackBehavior::Load()

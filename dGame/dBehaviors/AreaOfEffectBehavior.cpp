@@ -12,32 +12,30 @@
 
 void AreaOfEffectBehavior::Handle(BehaviorContext* context, RakNet::BitStream* bitStream, BehaviorBranchContext branch)
 {
-	uint32_t targetCount;
+	// Alpha AOEBehavior (Cast 0x00a34590, read path 0x00a34dc0): a u32 count, then for each target its u64 id
+	// followed directly by that target's action bits. Release writes all ids first and the actions after.
+	uint32_t targetCount = 0;
 
 	bitStream->Read(targetCount);
 
-	if (targetCount > this->m_maxTargets)
+	if (targetCount > this->m_maxTargets && this->m_maxTargets != 0)
 	{
+		Game::logger->Log("AreaOfEffectBehavior", "Behavior %u: %u targets is over the max of %u\n", this->m_behaviorId, targetCount, this->m_maxTargets);
+
 		return;
 	}
 
-	std::vector<LWOOBJID> targets;
-
-	targets.reserve(targetCount);
-
 	for (auto i = 0u; i < targetCount; ++i)
 	{
-		LWOOBJID target;
+		LWOOBJID target = LWOOBJID_EMPTY;
 
-		bitStream->Read(target);
+		if (!bitStream->Read(target))
+		{
+			break;
+		}
 
-		targets.push_back(target);
-	}
-
-	for (auto target : targets)
-	{
 		branch.target = target;
-		
+
 		this->m_action->Handle(context, bitStream, branch);
 	}
 }
@@ -130,15 +128,13 @@ void AreaOfEffectBehavior::Calculate(BehaviorContext* context, RakNet::BitStream
 
 	context->foundTarget = true;
 
+	// Alpha layout: each id is followed by its action's bits (see Handle).
 	for (auto* target : targets)
 	{
 		bitStream->Write(target->GetObjectID());
 		
 		PlayFx(u"cast", context->originator, target->GetObjectID());
-	}
-	
-	for (auto* target : targets)
-	{
+
 		branch.target = target->GetObjectID();
 
 		this->m_action->Calculate(context, bitStream, branch);

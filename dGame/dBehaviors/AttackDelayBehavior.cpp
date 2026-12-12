@@ -6,26 +6,31 @@
 
 void AttackDelayBehavior::Handle(BehaviorContext* context, RakNet::BitStream* bitStream, const BehaviorBranchContext branch)
 {
-	uint32_t handle;
-
-	bitStream->Read(handle);
-	
+	// Alpha AttackDelayBehavior writes one u32 behavior handle per interval (max(num_intervals, 1) of them), and
+	// each interval comes back as its own SyncSkill on that handle. Release wrote a single handle.
 	for (auto i = 0u; i < this->m_numIntervals; ++i)
 	{
+		uint32_t handle = 0;
+
+		if (!bitStream->Read(handle))
+		{
+			break;
+		}
+
 		context->RegisterSyncBehavior(handle, this, branch);
 	}
 }
 
 void AttackDelayBehavior::Calculate(BehaviorContext* context, RakNet::BitStream* bitStream, const BehaviorBranchContext branch)
 {
-	const auto handle = context->GetUniqueSkillId();
-
-	bitStream->Write(handle);
-
 	context->foundTarget = true;
 
 	for (auto i = 0u; i < this->m_numIntervals; ++i)
 	{
+		const auto handle = context->GetUniqueSkillId();
+
+		bitStream->Write(handle);
+
 		const auto multiple = static_cast<float>(i + 1);
 
 		context->SyncCalculation(handle, this->m_delay * multiple, this, branch, m_ignoreInterrupts);
