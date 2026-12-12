@@ -358,7 +358,15 @@ void Entity::Initialize() {
 	//Which, for some reason didn't get added to the ComponentsRegistry so we have to check for a path manually here.
 	std::string attachedPath = GetVarAsString(u"attached_path");
 
-	if (!attachedPath.empty() || compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_MOVING_PLATFORM, -1) != -1) {
+	// Walking NPCs (e.g. the ZP residents, LOT 3268-3272, on the NS property) also carry attached_path, but the alpha
+	// ObjectLoader (FUN_0081c400) only builds LWOPlatformComponent for registry component 25. For an attached_path it
+	// adds a MovementAI component (31, no replica bits) instead (FUN_00821f90). A platform here would write platform
+	// bits the client never reads, right before RENDER, so path followers with ControllablePhysics get none; their
+	// script walks them with a MovementAIComponent.
+	const bool registryPlatform = compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_MOVING_PLATFORM, -1) != -1;
+	const bool pathFollower = !registryPlatform && HasComponent(COMPONENT_TYPE_CONTROLLABLE_PHYSICS);
+
+	if ((!attachedPath.empty() && !pathFollower) || registryPlatform) {
 		MovingPlatformComponent* plat = new MovingPlatformComponent(this, attachedPath);
 		if (compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_REBUILD, -1) != -1) {
 			plat->SetStoppedInitial();
@@ -537,6 +545,15 @@ void Entity::Initialize() {
 	if (m_TemplateID == 14333) {
 		hasCustomServerScript = true;
 		customScriptServer = "scripts\\02_server\\DLU\\L_SB_LUP_TELEPORT.lua";
+	}
+
+	// NS Duck Showcaser: the alpha level gives it only a client script (L_NS_SG_DUCK_INSTANCE_START.lua), which in
+	// the shipped alpha just says the gallery is unavailable. With the patched client script it works like the GF entry
+	// cannon: a use is answered with "Clicked", the client opens the how-to-play prompt and the zone script sends
+	// "PlaySG" on to zone 1202.
+	if (m_TemplateID == 6637) {
+		hasCustomServerScript = true;
+		customScriptServer = "scripts\\02_server\\DLU\\L_NS_DUCK_SG_ENTRY.lua";
 	}
 
 	const auto customScriptServerName = GetVarAsString(u"custom_script_server");
@@ -946,7 +963,16 @@ void Entity::Initialize() {
 			m_IsGhostingCandidate = true;
 		}
 
-		if (GetLOT() == 6368) {
+		// Spawned objects that must stay constructed however far they are from the player, e.g. the shooting gallery
+		// targets, which cross the bay well outside ghosting range of the cannon.
+		if (GetVar<bool>(u"exclude_from_ghosting")) {
+			m_IsGhostingCandidate = false;
+		}
+
+		// 6708 (GF survival skull/totem in the battle trench) is a scripted-activity level object, which would never be
+		// constructed: the alpha client only builds such scene objects itself when a scene is repopulated (re-entering
+		// it), not on the first populate after a zone load, so players arriving in the trench didn't see it.
+		if (GetLOT() == 6368 || GetLOT() == 6708) {
 			m_IsGhostingCandidate = true;
 		}
 
@@ -2014,6 +2040,18 @@ void Entity::TriggerEvent(std::string eventID, Entity* optionalTarget) {
 	if (m_Trigger != nullptr && m_TriggerEnabled) {
 		for (LUTriggers::Event* triggerEvent : m_Trigger->events) {
 			if (triggerEvent->eventID == eventID) {
+				// AG monument: laser 1 (triggers 87/88) only casts the laser damage skill 163, while lasers 2-4
+				// also run "repelObject -25". Push the player back from every laser.
+				bool hasLaserSkill = false;
+				bool hasRepel = false;
+				for (LUTriggers::Command* cmd : triggerEvent->commands) {
+					if (cmd->id == "CastSkill" && cmd->target == "target" && cmd->args == "163") hasLaserSkill = true;
+					if (cmd->id == "repelObject") hasRepel = true;
+				}
+				if (hasLaserSkill && !hasRepel) {
+					HandleTriggerCommand("repelObject", "target", "", "-25", optionalTarget);
+				}
+
 				for (LUTriggers::Command* cmd : triggerEvent->commands) {
 					HandleTriggerCommand(cmd->id, cmd->target, cmd->targetName, cmd->args, optionalTarget);
 				}
@@ -2058,8 +2096,13 @@ void Entity::HandleTriggerCommand(std::string id, std::string target, std::strin
 			if (target == "objGroup" && targetEntity == optionalTarget) continue;
 			const auto& sysAddr = optionalTarget->GetSystemAddress();
 
-			if (id == "activateMusicCue") GameMessages::SendActivateNDAudioMusicCue(targetEntity, sysAddr, args);
-			else if (id == "deactivateMusicCue") GameMessages::SendDeactivateNDAudioMusicCue(targetEntity, sysAddr, args);
+			if (id == "activateMusicCue") {
+				GameMessages::OnZoneMusicCue(optionalTarget, args, true); // pause zone background music
+				GameMessages::SendActivateNDAudioMusicCue(targetEntity, sysAddr, args);
+			} else if (id == "deactivateMusicCue") {
+				GameMessages::SendDeactivateNDAudioMusicCue(targetEntity, sysAddr, args);
+				GameMessages::OnZoneMusicCue(optionalTarget, args, false); // resume it
+			}
 			else if (id == "flashMusicCue") GameMessages::SendFlashNDAudioMusicCue(targetEntity, sysAddr, args);
 			else if (id == "play2DAmbientSound") GameMessages::SendPlay2DAmbientSound(optionalTarget, args);
 			else GameMessages::SendStop2DAmbientSound(optionalTarget, false, args);
