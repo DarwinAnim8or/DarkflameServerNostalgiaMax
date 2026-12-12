@@ -13,6 +13,7 @@
 #include "dZoneManager.h"
 #include "CharacterComponent.h"
 #include "Mail.h"
+#include "GameMessages.h"
 
 std::vector<Player*> Player::m_Players = {};
 
@@ -112,6 +113,8 @@ void Player::SendToZone(LWOMAPID zoneId, LWOCLONEID cloneId)
 
 			character->SaveXMLToDatabase();
 		}
+
+		GameMessages::StopAll2DAmbientSounds(entity); // 2D ambient sounds otherwise keep playing in the next world
 
 		WorldPackets::SendTransferToWorld(sysAddr, serverIP, serverPort, mythranShift);
 
@@ -302,6 +305,8 @@ void Player::SetDroppedCoins(uint64_t value) {
 Player::~Player()
 {
 	Game::logger->Log("Player", "Deleted player\n");
+
+	GameMessages::Forget2DAmbientSounds(GetObjectID());
 
 	for (int32_t i = 0; i < m_ObservedEntitiesUsed; i++)
 	{
