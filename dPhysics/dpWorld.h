@@ -46,6 +46,9 @@ public:
 	bool ShouldUseSP(unsigned int zoneID);
 
 	float GetHeightAtPoint(const NiPoint3& location);
+	// Navmesh height nearest to location, searching +-verticalExtent; returns false (and leaves height alone) when
+	// there is no navmesh or no polygon in range.
+	bool TryGetNavmeshHeight(const NiPoint3& location, float verticalExtent, float& height);
 	std::vector<NiPoint3> GetPath(const NiPoint3& startPos, const NiPoint3& endPos, float speed = 10.0f);
 	bool IsLoaded() const { return m_navMesh != nullptr; }
 

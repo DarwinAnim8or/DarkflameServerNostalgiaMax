@@ -254,6 +254,23 @@ float dpWorld::GetHeightAtPoint(const NiPoint3& location) {
 	return toReturn;
 }
 
+bool dpWorld::TryGetNavmeshHeight(const NiPoint3& location, float verticalExtent, float& height) {
+	if (m_navMesh == nullptr || m_navQuery == nullptr) return false;
+
+	float pos[3] = { location.x, location.y, location.z };
+	float extents[3] = { 32.0f, verticalExtent, 32.0f };
+	dtQueryFilter filter{};
+	dtPolyRef nearestRef = 0;
+	float nearest[3] = {};
+
+	if (dtStatusFailed(m_navQuery->findNearestPoly(pos, extents, &filter, &nearestRef, nearest)) || nearestRef == 0) return false;
+
+	float polyHeight = 0.0f;
+	if (dtStatusFailed(m_navQuery->getPolyHeight(nearestRef, nearest, &polyHeight))) polyHeight = nearest[1];
+	height = polyHeight;
+	return true;
+}
+
 std::vector<NiPoint3> dpWorld::GetPath(const NiPoint3& startPos, const NiPoint3& endPos, float speed) {
 	std::vector<NiPoint3> path;
 
