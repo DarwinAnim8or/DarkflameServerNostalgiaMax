@@ -19,6 +19,13 @@ public:
 
     bool IsParticipant(LWOOBJID playerId) const;
 
+    // The other participant of this trade, or LWOOBJID_EMPTY if playerId is not a participant.
+    LWOOBJID GetOther(LWOOBJID playerId) const;
+
+    // Whether the invitee accepted and the requester already got its popup-less ServerTradeInvite.
+    bool IsInviteAccepted() const;
+    void SetInviteAccepted();
+
     LWOOBJID GetParticipantA() const;
     LWOOBJID GetParticipantB() const;
 
@@ -47,6 +54,8 @@ private:
 
     bool m_AcceptedA = false;
     bool m_AcceptedB = false;
+
+    bool m_InviteAccepted = false;
 };
 
 

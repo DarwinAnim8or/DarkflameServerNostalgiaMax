@@ -34,6 +34,23 @@ bool Trade::IsParticipant(LWOOBJID playerId) const
     return m_ParticipantA == playerId || m_ParticipantB == playerId;
 }
 
+LWOOBJID Trade::GetOther(LWOOBJID playerId) const
+{
+    if (playerId == m_ParticipantA) return m_ParticipantB;
+    if (playerId == m_ParticipantB) return m_ParticipantA;
+    return LWOOBJID_EMPTY;
+}
+
+bool Trade::IsInviteAccepted() const
+{
+    return m_InviteAccepted;
+}
+
+void Trade::SetInviteAccepted()
+{
+    m_InviteAccepted = true;
+}
+
 LWOOBJID Trade::GetParticipantA() const
 {
     return m_ParticipantA;
@@ -60,77 +77,65 @@ void Trade::SetCoins(LWOOBJID participant, uint64_t coins)
     {
         m_CoinsA = coins;
     }
-    else if (participant = m_ParticipantB)
+    else if (participant == m_ParticipantB)
     {
         m_CoinsB = coins;
     }
 }
 
-void Trade::SetItems(LWOOBJID participant, std::vector<TradeItem> items) 
+void Trade::SetItems(LWOOBJID participant, std::vector<TradeItem> items)
 {
+    // The receiving client clears its own "ready" flag on ServerTradeUpdate (LWOTradeComponent 0x00d76f70 case 801),
+    // so the offer change voids the partner's acceptance.
     if (participant == m_ParticipantA)
     {
         m_ItemsA = items;
+        m_AcceptedB = false;
     }
-    else if (participant = m_ParticipantB)
+    else if (participant == m_ParticipantB)
     {
         m_ItemsB = items;
+        m_AcceptedA = false;
     }
 }
 
-void Trade::SetAccepted(LWOOBJID participant, bool value) 
+void Trade::SetAccepted(LWOOBJID participant, bool value)
 {
+    // Alpha: ClientTradeAccept (803) and ServerTradeAccept (807) carry no payload. 807 to the partner means "the other
+    // side accepted"; each client closes its window itself once both it and its partner accepted (0x00d779e0).
     if (participant == m_ParticipantA)
     {
-        m_AcceptedA = !value;
+        m_AcceptedA = value;
 
         Game::logger->Log("Trade", "Accepted from A (%d), B: (%d)\n", value, m_AcceptedB);
 
         auto* entityB = GetParticipantBEntity();
 
-        if (entityB != nullptr)
+        if (entityB != nullptr && value)
         {
-            GameMessages::SendServerTradeAccept(m_ParticipantB, value, entityB->GetSystemAddress());
+            GameMessages::SendServerTradeAccept(m_ParticipantB, true, entityB->GetSystemAddress());
         }
     }
     else if (participant == m_ParticipantB)
     {
-        m_AcceptedB = !value;
+        m_AcceptedB = value;
 
         Game::logger->Log("Trade", "Accepted from B (%d), A: (%d)\n", value, m_AcceptedA);
 
         auto* entityA = GetParticipantAEntity();
 
-        if (entityA != nullptr)
+        if (entityA != nullptr && value)
         {
-            GameMessages::SendServerTradeAccept(m_ParticipantA, value, entityA->GetSystemAddress());
+            GameMessages::SendServerTradeAccept(m_ParticipantA, true, entityA->GetSystemAddress());
         }
     }
-    
+    else
+    {
+        return;
+    }
+
     if (m_AcceptedA && m_AcceptedB)
     {
-        auto* entityB = GetParticipantBEntity();
-
-        if (entityB != nullptr)
-        {
-            GameMessages::SendServerTradeAccept(m_ParticipantB, false, entityB->GetSystemAddress());
-        }
-        else
-        {
-            return;
-        }
-        
-        auto* entityA = GetParticipantAEntity();
-
-        if (entityA != nullptr)
-        {
-            GameMessages::SendServerTradeAccept(m_ParticipantA, false, entityA->GetSystemAddress());
-        }
-        else
-        {
-            return;
-        }
-        
         Complete();
     }
 }
@@ -151,34 +156,73 @@ void Trade::Complete()
 
     if (inventoryA == nullptr || inventoryB == nullptr || characterA == nullptr || characterB == nullptr || missionsA == nullptr || missionsB == nullptr) return;
 
-    characterA->SetCoins(characterA->GetCoins() - m_CoinsA + m_CoinsB, LOOT_SOURCE_TRADE);
-    characterB->SetCoins(characterB->GetCoins() - m_CoinsB + m_CoinsA, LOOT_SOURCE_TRADE);
+    // Copy the offers: CancelTrade below deletes this trade.
+    const LWOOBJID tradeId = m_TradeId;
+    const uint64_t coinsA = m_CoinsA;
+    const uint64_t coinsB = m_CoinsB;
+    const std::vector<TradeItem> itemsA = m_ItemsA;
+    const std::vector<TradeItem> itemsB = m_ItemsB;
 
-    for (const auto& tradeItem : m_ItemsA)
+    // Validate both offers against the current inventories/coins before moving anything.
+    const auto offerValid = [](InventoryComponent* inventory, Character* character, uint64_t coins, const std::vector<TradeItem>& items) {
+        if (character->GetCoins() < 0 || coins > static_cast<uint64_t>(character->GetCoins())) return false;
+
+        for (const auto& tradeItem : items)
+        {
+            auto* item = inventory->FindItemById(tradeItem.itemId);
+
+            if (item == nullptr || item->GetLot() != tradeItem.itemLot || tradeItem.itemCount == 0 || tradeItem.itemCount > item->GetCount()) return false;
+        }
+
+        return true;
+    };
+
+    if (!offerValid(inventoryA, characterA, coinsA, itemsA) || !offerValid(inventoryB, characterB, coinsB, itemsB))
     {
-        inventoryA->RemoveItem(tradeItem.itemLot, tradeItem.itemCount, INVALID, true);
+        Game::logger->Log("Trade", "Trade (%llu) offers no longer valid, canceling\n", tradeId);
 
-        missionsA->Progress(MissionTaskType::MISSION_TASK_TYPE_ITEM_COLLECTION, tradeItem.itemLot, LWOOBJID_EMPTY, "", -tradeItem.itemCount);
-    }
-    
-    for (const auto& tradeItem : m_ItemsB)
-    {
-        inventoryB->RemoveItem(tradeItem.itemLot, tradeItem.itemCount, INVALID, true);
+        Cancel();
 
-        missionsB->Progress(MissionTaskType::MISSION_TASK_TYPE_ITEM_COLLECTION, tradeItem.itemLot, LWOOBJID_EMPTY, "", -tradeItem.itemCount);
+        TradingManager::Instance()->CancelTrade(tradeId);
+
+        return;
     }
 
-    for (const auto& tradeItem : m_ItemsA)
+    Game::logger->Log("Trade", "Completing trade (%llu): A gives %llu coins + %u items, B gives %llu coins + %u items\n", tradeId, coinsA, static_cast<uint32_t>(itemsA.size()), coinsB, static_cast<uint32_t>(itemsB.size()));
+
+    characterA->SetCoins(characterA->GetCoins() - static_cast<int64_t>(coinsA) + static_cast<int64_t>(coinsB), LOOT_SOURCE_TRADE);
+    characterB->SetCoins(characterB->GetCoins() - static_cast<int64_t>(coinsB) + static_cast<int64_t>(coinsA), LOOT_SOURCE_TRADE);
+
+    const auto removeOffer = [](InventoryComponent* inventory, MissionComponent* missions, const std::vector<TradeItem>& items) {
+        for (const auto& tradeItem : items)
+        {
+            auto* item = inventory->FindItemById(tradeItem.itemId);
+
+            if (item == nullptr) continue;
+
+            if (item->IsEquipped()) item->UnEquip();
+
+            // Remove the exact traded item (not just any stack of that LOT); no disassembly.
+            item->SetCount(item->GetCount() - tradeItem.itemCount, false, false);
+
+            missions->Progress(MissionTaskType::MISSION_TASK_TYPE_ITEM_COLLECTION, tradeItem.itemLot, LWOOBJID_EMPTY, "", -static_cast<int32_t>(tradeItem.itemCount));
+        }
+    };
+
+    removeOffer(inventoryA, missionsA, itemsA);
+    removeOffer(inventoryB, missionsB, itemsB);
+
+    for (const auto& tradeItem : itemsA)
     {
         inventoryB->AddItem(tradeItem.itemLot, tradeItem.itemCount);
     }
 
-    for (const auto& tradeItem : m_ItemsB)
+    for (const auto& tradeItem : itemsB)
     {
         inventoryA->AddItem(tradeItem.itemLot, tradeItem.itemCount);
     }
 
-    TradingManager::Instance()->CancelTrade(m_TradeId);
+    TradingManager::Instance()->CancelTrade(tradeId);
 
     characterA->SaveXMLToDatabase();
     characterB->SaveXMLToDatabase();
