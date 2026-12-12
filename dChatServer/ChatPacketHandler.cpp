@@ -1,4 +1,5 @@
 #include "ChatPacketHandler.h"
+#include "ChatGuilds.h"
 #include "PlayerContainer.h"
 #include "Database.h"
 #include <algorithm>
@@ -9,6 +10,8 @@
 #include "dServer.h"
 #include "GeneralUtils.h"
 #include "dLogger.h"
+#include "CDClientDatabase.h"
+#include <unordered_map>
 
 namespace {
 void WriteAlphaPrivateChatMessage(
@@ -49,12 +52,81 @@ void WriteAlphaPrivateChatMessage(
 	bitStream.Write<uint8_t>(responseCode); // responseCode @ 0xaa
 	PacketUtils::WritePacketWString(message, 512, &bitStream);
 }
+
+// The `friends` table stores charinfo ids (no object flag bits); the chat server tracks players by
+// their full object id (OBJECT_BIT_CHARACTER | OBJECT_BIT_PERSISTENT set).
+LWOOBJID ToCharID(LWOOBJID id) {
+	id = GeneralUtils::ClearBit(id, OBJECT_BIT_CHARACTER);
+	id = GeneralUtils::ClearBit(id, OBJECT_BIT_PERSISTENT);
+	return id;
+}
+
+}
+
+// Zone name for a map id, taken from the top folder of ZoneTable.zoneName
+// ("Gnarled Forest/nd_gnarled_forest.luz" -> "Gnarled Forest"). Cached; falls back to the id.
+std::string ChatZoneName(uint32_t mapID) {
+	static std::unordered_map<uint32_t, std::string> cache;
+	const auto it = cache.find(mapID);
+	if (it != cache.end()) return it->second;
+
+	std::string name;
+	try {
+		auto query = CDClientDatabase::ExecuteQuery("SELECT zoneName FROM ZoneTable WHERE zoneID = " + std::to_string(mapID) + " LIMIT 1;");
+		if (!query.eof()) {
+			std::string path = query.getStringField(0, "");
+			if (path.rfind("01_Live_Maps", 0) == 0 && path.size() > 13) path = path.substr(13);
+			name = path.substr(0, path.find_first_of("/\\"));
+			if (name.find('.') != std::string::npos) name.clear(); // no folder, just a file name
+			std::replace(name.begin(), name.end(), '_', ' ');
+		}
+	} catch (CppSQLite3Exception& ex) {
+		Game::logger->Log("ChatPacketHandler", "Zone name lookup for %u failed: %s\n", mapID, ex.errorMessage());
+	}
+
+	if (name.empty()) name = std::to_string(mapID);
+	cache[mapID] = name;
+	return name;
+}
+
+namespace {
+LWOOBJID ToObjectID(LWOOBJID id) {
+	id = GeneralUtils::SetBit(id, OBJECT_BIT_CHARACTER);
+	id = GeneralUtils::SetBit(id, OBJECT_BIT_PERSISTENT);
+	return id;
+}
+
+// The alpha friends list has a free-form "location" string per friend and shows it as is,
+// so send a readable zone name ("Gnarled Forest") rather than a bare map id.
+std::string FriendLocation(const PlayerData* player) {
+	if (player == nullptr) return "Offline";
+	return ChatZoneName(player->zoneID.GetMapID());
+}
+
+std::string LookupCharacterName(LWOOBJID charID) {
+	std::string name;
+	auto stmt = Database::CreatePreppedStmt("SELECT name FROM charinfo WHERE id = ? LIMIT 1");
+	stmt->setUInt64(1, charID);
+	auto res = stmt->executeQuery();
+	while (res->next()) {
+		name = res->getString(1);
+	}
+	delete res;
+	delete stmt;
+	return name;
+}
+
+void EraseFriend(PlayerData* player, LWOOBJID friendID) {
+	auto& friends = player->friends;
+	friends.erase(std::remove_if(friends.begin(), friends.end(), [friendID](const FriendData& fd) {
+		return fd.friendID == friendID;
+	}), friends.end());
+}
 }
 
 extern PlayerContainer playerContainer;
 
 void ChatPacketHandler::HandleFriendlistRequest(Packet* packet) {
-	//Get from the packet which player we want to do something with:
 	CINSTREAM;
 	LWOOBJID playerID = 0;
 	inStream.Read(playerID);
@@ -63,37 +135,33 @@ void ChatPacketHandler::HandleFriendlistRequest(Packet* packet) {
 	auto player = playerContainer.GetPlayerData(playerID);
 	if (!player) return;
 
-	//Get our friends list from the Db:
-	auto stmt = Database::CreatePreppedStmt("SELECT * FROM friends WHERE player_id = ? OR friend_id = ?");
-	stmt->setUInt64(1, playerID);
-	stmt->setUInt64(2, playerID);
+	const LWOOBJID charID = ToCharID(playerID);
+
+	auto stmt = Database::CreatePreppedStmt("SELECT player_id, friend_id, best_friend FROM friends WHERE player_id = ? OR friend_id = ?");
+	stmt->setUInt64(1, charID);
+	stmt->setUInt64(2, charID);
 
 	std::vector<FriendData> friends;
 
 	auto res = stmt->executeQuery();
 	while (res->next()) {
+		LWOOBJID otherCharID = res->getInt64(1);
+		if (otherCharID == charID) otherCharID = res->getInt64(2);
+		if (otherCharID == charID) continue;
+
+		const LWOOBJID otherID = ToObjectID(otherCharID);
+		const bool duplicate = std::any_of(friends.begin(), friends.end(), [otherID](const FriendData& fd) {
+			return fd.friendID == otherID;
+		});
+		if (duplicate) continue;
+
 		FriendData fd;
-		fd.isFTP = false; // not a thing in DLU
-		fd.friendID = res->getInt64(1);
-		if (fd.friendID == playerID) fd.friendID = res->getUInt64(2);
+		fd.isFTP = false;
+		fd.friendID = otherID;
+		fd.isBestFriend = res->getInt(3) == 2;
+		fd.friendName = LookupCharacterName(otherCharID);
+		if (fd.friendName.empty()) continue; // deleted character
 
-		fd.isBestFriend = res->getInt(3) == 2; //0 = friends, 1 = requested, 2 = bffs
-
-		//We need to find their name as well:
-		{
-			auto stmt = Database::CreatePreppedStmt("SELECT name FROM charinfo WHERE id=? limit 1");
-			stmt->setInt(1, fd.friendID);
-
-			auto res = stmt->executeQuery();
-			while (res->next()) {
-				fd.friendName = res->getString(1);
-			}
-
-			delete res;
-			delete stmt;
-		}
-
-		//Now check if they're online:
 		auto fr = playerContainer.GetPlayerData(fd.friendID);
 		if (fr) {
 			fd.isOnline = true;
@@ -101,8 +169,7 @@ void ChatPacketHandler::HandleFriendlistRequest(Packet* packet) {
 
 			//Since this friend is online, we need to update them on the fact that we've just logged in:
 			SendFriendUpdate(fr, player, 1);
-		}
-		else {
+		} else {
 			fd.isOnline = false;
 			fd.zoneID = LWOZONEID();
 		}
@@ -113,19 +180,27 @@ void ChatPacketHandler::HandleFriendlistRequest(Packet* packet) {
 	delete res;
 	delete stmt;
 
-	//Now, we need to send the friendlist to the server they came from:
+	// 0.179.12 alpha GetFriendsListResponse (Process_Chat_GetFriendsListResponse @ 0x009a2370,
+	// records parsed by LWOFriendsListComponent::InitFriendsList, iSendMessage case 0xfc):
+	//   +0x07 u8   responseCode (must be 0, else the list is ignored)
+	//   +0x08 u16  unused
+	//   +0x0a u16  count (0 = list left untouched)
+	//   +0x0c      count x { u8 online; wchar name[33]; wchar location[33] }  (133 bytes each)
+	// This is not the 1.10.64 FriendData record.
 	CBITSTREAM;
 	PacketUtils::WriteHeader(bitStream, CHAT_INTERNAL, MSG_CHAT_INTERNAL_ROUTE_TO_PLAYER);
 	bitStream.Write(playerID);
 
-	//portion that will get routed:
 	PacketUtils::WriteHeader(bitStream, CLIENT, MSG_CLIENT_GET_FRIENDS_LIST_RESPONSE);
 	bitStream.Write<uint8_t>(0);
-	bitStream.Write<uint16_t>(1); //Length of packet -- just writing one as it doesn't matter, client skips it.
-	bitStream.Write((uint16_t)friends.size());
-	
-	for (auto& data : friends) {
-		data.Serialize(bitStream);
+	bitStream.Write<uint16_t>(0);
+	bitStream.Write<uint16_t>(static_cast<uint16_t>(friends.size()));
+
+	for (const auto& data : friends) {
+		const auto* online = data.isOnline ? playerContainer.GetPlayerData(data.friendID) : nullptr;
+		bitStream.Write<uint8_t>(online != nullptr);
+		PacketUtils::WritePacketWString(data.friendName, 33, &bitStream);
+		PacketUtils::WritePacketWString(FriendLocation(online), 33, &bitStream);
 	}
 
 	player->friends = friends;
@@ -134,52 +209,96 @@ void ChatPacketHandler::HandleFriendlistRequest(Packet* packet) {
 	SEND_PACKET;
 }
 
-void ChatPacketHandler::HandleFriendRequest(Packet* packet) {
+void ChatPacketHandler::HandleAddFriend(Packet* packet) {
 	CINSTREAM;
 	LWOOBJID playerID;
 	inStream.Read(playerID);
 	inStream.Read(playerID);
-	std::string playerName = PacketUtils::ReadString(0x14, packet, true);
-	//There's another bool here to determine if it's a best friend request, but we're not handling it right now.
 
-	PacketUtils::SavePacket("FriendRequest.bin", (char*)inStream.GetData(), inStream.GetNumberOfBytesUsed());
+	// Alpha ADD_FRIEND (built in LWOFriendsListComponent::iSendMessage case 0xf9):
+	//   hdr(7) objid(8) wchar name[33] @ inner 0x0f -> forwarded 0x14
+	std::string requestedName = PacketUtils::ReadString(0x14, packet, true);
 
-	//We need to check to see if the player is actually online or not:
-	auto targetData = playerContainer.GetPlayerData(playerName);
-	if (targetData) {
-		SendFriendRequest(targetData, playerContainer.GetPlayerData(playerID));
+	auto* player = playerContainer.GetPlayerData(playerID);
+	if (!player) return;
+
+	const LWOOBJID charID = ToCharID(playerID);
+
+	LWOOBJID friendCharID = 0;
+	std::string friendName = requestedName;
+	{
+		auto stmt = Database::CreatePreppedStmt("SELECT id, name FROM charinfo WHERE name = ? LIMIT 1");
+		stmt->setString(1, requestedName.c_str());
+		auto res = stmt->executeQuery();
+		while (res->next()) {
+			friendCharID = res->getInt64(1);
+			friendName = res->getString(2);
+		}
+		delete res;
+		delete stmt;
 	}
-}
 
-void ChatPacketHandler::HandleFriendResponse(Packet* packet) {
-	CINSTREAM;
-	LWOOBJID playerID;
-	inStream.Read(playerID);
-	inStream.Read(playerID);
-	
-	uint8_t responseCode = packet->data[0x14];
-	std::string friendName = PacketUtils::ReadString(0x15, packet, true);
+	if (friendCharID == 0) {
+		SendFriendResponse(player, requestedName, 2); // MSG_GENERIC_NAME_IS_NOT_VALID_PLAYER
+		return;
+	}
 
-	Game::logger->Log("ChatPacketHandler", "Friend response code: %i\n", responseCode);
+	friendCharID = ToCharID(friendCharID);
 
-	if (responseCode != 0) return; //If we're not accepting the request, end here, do not insert to friends table.
+	if (friendCharID == charID) {
+		SendFriendResponse(player, friendName, 3); // MSG_FRIEND_COULD_NOT_ADD_NAME
+		return;
+	}
 
-	PacketUtils::SavePacket("HandleFriendResponse.bin", (char*)inStream.GetData(), inStream.GetNumberOfBytesUsed());
+	bool alreadyFriends = false;
+	{
+		auto stmt = Database::CreatePreppedStmt("SELECT 1 FROM friends WHERE (player_id = ? AND friend_id = ?) OR (player_id = ? AND friend_id = ?) LIMIT 1");
+		stmt->setUInt64(1, charID);
+		stmt->setUInt64(2, friendCharID);
+		stmt->setUInt64(3, friendCharID);
+		stmt->setUInt64(4, charID);
+		auto res = stmt->executeQuery();
+		alreadyFriends = res->next();
+		delete res;
+		delete stmt;
+	}
 
-	//Now to try and find both of these:
-	auto goonA = playerContainer.GetPlayerData(playerID);
-	auto goonB = playerContainer.GetPlayerData(friendName);
-	if (!goonA || !goonB) return;
+	if (alreadyFriends) {
+		SendFriendResponse(player, friendName, 1); // MSG_FRIEND_NAME_IS_ALREADY_FRIEND
+		return;
+	}
 
-	SendFriendResponse(goonB, goonA, responseCode);
-	SendFriendResponse(goonA, goonB, responseCode); //Do we need to send it to both? I think so so both get the updated friendlist but... idk.
+	{
+		auto stmt = Database::CreatePreppedStmt("INSERT INTO `friends`(`player_id`, `friend_id`, `best_friend`) VALUES (?,?,?)");
+		stmt->setUInt64(1, charID);
+		stmt->setUInt64(2, friendCharID);
+		stmt->setInt(3, 0);
+		stmt->execute();
+		delete stmt;
+	}
 
-	auto stmt = Database::CreatePreppedStmt("INSERT INTO `friends`(`player_id`, `friend_id`, `best_friend`) VALUES (?,?,?)");
-	stmt->setUInt64(1, goonA->playerID);
-	stmt->setUInt64(2, goonB->playerID);
-	stmt->setInt(3, 0);
-	stmt->execute();
-	delete stmt;
+	// The alpha has no accept step, so the friendship is mutual straight away:
+	// tell both sides (if the other one is online) so their lists update.
+	auto* other = playerContainer.GetPlayerData(ToObjectID(friendCharID));
+
+	SendFriendResponse(player, friendName, 0, other);
+	FriendData added;
+	added.friendID = ToObjectID(friendCharID);
+	added.friendName = friendName;
+	added.isOnline = other != nullptr;
+	if (other) added.zoneID = other->zoneID;
+	player->friends.push_back(added);
+
+	if (other) {
+		const std::string playerName = player->playerName.C_String();
+		SendFriendResponse(other, playerName, 0, player);
+		FriendData reverse;
+		reverse.friendID = player->playerID;
+		reverse.friendName = playerName;
+		reverse.isOnline = true;
+		reverse.zoneID = player->zoneID;
+		other->friends.push_back(reverse);
+	}
 }
 
 void ChatPacketHandler::HandleRemoveFriend(Packet* packet) {
@@ -187,52 +306,53 @@ void ChatPacketHandler::HandleRemoveFriend(Packet* packet) {
 	LWOOBJID playerID;
 	inStream.Read(playerID);
 	inStream.Read(playerID);
-	std::string friendName = PacketUtils::ReadString(16, packet, true);
 
-	//we'll have to query the db here to find the user, since you can delete them while they're offline.
-	//First, we need to find their ID:
-	auto stmt = Database::CreatePreppedStmt("select id from charinfo where name=? limit 1;");
-	stmt->setString(1, friendName.c_str());
+	// Alpha REMOVE_FRIEND (built in LWOFriendsListComponent::iSendMessage case 0x103): same layout as
+	// ADD_FRIEND, name @ forwarded 0x14.
+	std::string friendName = PacketUtils::ReadString(0x14, packet, true);
 
-	LWOOBJID friendID = 0;
-	auto res = stmt->executeQuery();
-	while (res->next()) {
-		friendID = res->getUInt64(1);
-	}
+	auto* player = playerContainer.GetPlayerData(playerID);
+	if (!player) return;
 
-	delete res;
-	delete stmt;
+	const LWOOBJID charID = ToCharID(playerID);
 
-	//Set our bits to convert to the BIG BOY objectID.
-	friendID = GeneralUtils::ClearBit(friendID, OBJECT_BIT_CHARACTER);
-	friendID = GeneralUtils::ClearBit(friendID, OBJECT_BIT_PERSISTENT);
-
-	//YEET:
-	auto deletestmt = Database::CreatePreppedStmt("DELETE FROM `friends` WHERE player_id=? AND friend_id=? LIMIT 1");
-	deletestmt->setUInt64(1, playerID);
-	deletestmt->setUInt64(2, friendID);
-	deletestmt->execute();
-	delete deletestmt;
-
-	//because I'm lazy and they can be reversed:
+	// Query the DB since you can remove friends while they're offline.
+	LWOOBJID friendCharID = 0;
 	{
-		auto deletestmt = Database::CreatePreppedStmt("DELETE FROM `friends` WHERE player_id=? AND friend_id=? LIMIT 1");
-		deletestmt->setUInt64(1, friendID);
-		deletestmt->setUInt64(2, playerID);
-		deletestmt->execute();
-		delete deletestmt;
+		auto stmt = Database::CreatePreppedStmt("SELECT id, name FROM charinfo WHERE name = ? LIMIT 1");
+		stmt->setString(1, friendName.c_str());
+		auto res = stmt->executeQuery();
+		while (res->next()) {
+			friendCharID = ToCharID(res->getInt64(1));
+			friendName = res->getString(2);
+		}
+		delete res;
+		delete stmt;
 	}
 
-	//Now, we need to send an update to notify the sender (and possibly, receiver) that their friendship has been ended:
-	auto goonA = playerContainer.GetPlayerData(playerID);
-	if (goonA) {
-		SendRemoveFriend(goonA, friendName, true);
+	int removed = 0;
+	if (friendCharID != 0) {
+		auto stmt = Database::CreatePreppedStmt("DELETE FROM `friends` WHERE (player_id = ? AND friend_id = ?) OR (player_id = ? AND friend_id = ?)");
+		stmt->setUInt64(1, charID);
+		stmt->setUInt64(2, friendCharID);
+		stmt->setUInt64(3, friendCharID);
+		stmt->setUInt64(4, charID);
+		removed = stmt->executeUpdate();
+		delete stmt;
 	}
-	
-	auto goonB = playerContainer.GetPlayerData(friendID);
-	if (!goonB) return;
-	std::string goonAName = GeneralUtils::UTF16ToWTF8(playerContainer.GetName(playerID));
-	SendRemoveFriend(goonB, goonAName, true);
+
+	SendRemoveFriend(player, friendName, removed > 0);
+	if (removed == 0) return;
+
+	const LWOOBJID friendID = ToObjectID(friendCharID);
+	EraseFriend(player, friendID);
+
+	auto* other = playerContainer.GetPlayerData(friendID);
+	if (!other) return;
+
+	std::string playerName = player->playerName.C_String();
+	SendRemoveFriend(other, playerName, true);
+	EraseFriend(other, player->playerID);
 }
 
 void ChatPacketHandler::HandleChatMessage(Packet* packet) 
@@ -262,17 +382,23 @@ void ChatPacketHandler::HandleChatMessage(Packet* packet)
 
 	//PacketUtils::SavePacket("chat.bin", reinterpret_cast<char*>(packet->data), packet->length);
 
-	if (channel != 8) return;
+	// Channel 8 is team chat, 9 is guild chat (both go to every online member, the sender included).
+	std::vector<PlayerData*> recipients;
+	if (channel == 8) {
+		auto* team = playerContainer.GetTeam(playerID);
+		if (team == nullptr) return;
+		for (const auto memberId : team->memberIDs) {
+			auto* member = playerContainer.GetPlayerData(memberId);
+			if (member != nullptr) recipients.push_back(member);
+		}
+	} else if (channel == 9) {
+		recipients = ChatGuilds::GetOnlineGuildmates(playerID);
+	} else {
+		return;
+	}
 
-	auto* team = playerContainer.GetTeam(playerID);
-
-	if (team == nullptr) return;
-
-	for (const auto memberId : team->memberIDs)
+	for (auto* otherMember : recipients)
 	{
-		auto* otherMember = playerContainer.GetPlayerData(memberId);
-
-		if (otherMember == nullptr) continue;
 
 		const auto otherName = std::string(otherMember->playerName.C_String());
 
@@ -281,7 +407,7 @@ void ChatPacketHandler::HandleChatMessage(Packet* packet)
 			bitStream,
 			otherMember->playerID,
 			otherMember->playerID,
-			8,
+			channel,
 			senderName,
 			sender->playerID,
 			otherName,
@@ -307,7 +433,30 @@ void ChatPacketHandler::HandlePrivateChatMessage(Packet* packet) {
 	if (playerContainer.GetIsMuted(goonA)) return;
 
 	std::string goonAName = goonA->playerName.C_String();
-	auto goonB = playerContainer.GetPlayerData(receiverName);
+	// Names are typed by hand in the whisper box: match them case-insensitively.
+	auto goonB = playerContainer.GetPlayerDataCaseInsensitive(receiverName);
+
+	// Whispering yourself would route both the sender's echo and the "received" copy back to the
+	// sender (two lines, both from yourself). The slash command refuses it client-side; refuse it
+	// here too for the chat box.
+	if (goonB == goonA) {
+		CBITSTREAM;
+		WriteAlphaPrivateChatMessage(
+			bitStream,
+			goonA->playerID,
+			goonA->playerID,
+			7,
+			goonAName,
+			goonA->playerID,
+			receiverName,
+			2, // MSG_WHISPER_WHISPER_TO_NAME_COULD_NOT_BE_SENT
+			message);
+
+		SystemAddress sysAddr = goonA->sysAddr;
+		SEND_PACKET;
+		return;
+	}
+
 	if (!goonB) {
 		CBITSTREAM;
 		WriteAlphaPrivateChatMessage(
@@ -365,98 +514,230 @@ void ChatPacketHandler::HandlePrivateChatMessage(Packet* packet) {
 	}
 }
 
+void ChatPacketHandler::HandleMinimumChatModeRequest(Packet* packet, bool isPrivate) {
+	// Forwarded offsets are the alpha request's offsets + 5 (see HandlePrivateChatMessage).
+	// LwoChatBox::RequestMinimumChatMode (0x008c6eb0): channel u8 @0x0f, private adds wsRecipient[33] @0x10.
+	const LWOOBJID senderID = PacketUtils::ReadPacketS64(0x08, packet);
+	auto* sender = playerContainer.GetPlayerData(senderID);
+	if (sender == nullptr) return;
+
+	const uint8_t channel = packet->length > 0x14 ? packet->data[0x14] : 0;
+	const std::string recipient = isPrivate ? PacketUtils::ReadString(0x15, packet, true) : "";
+
+	// Chat mode follows the GM level (UpdateChatMode); general chat runs at the civilian mode 0 and the
+	// world's moderation check filters the text, so answer 0 for every channel.
+	const uint8_t chatMode = 0;
+
+	CBITSTREAM;
+	PacketUtils::WriteHeader(bitStream, CHAT_INTERNAL, MSG_CHAT_INTERNAL_ROUTE_TO_PLAYER);
+	bitStream.Write(sender->playerID);
+
+	// Process_Chat_MinimumChatModeResponse(Private) (0x009a10d0 / 0x009a1200): mode @7, channel @8, wsRecipient[33] @9.
+	PacketUtils::WriteHeader(bitStream, CLIENT, isPrivate ? MSG_CLIENT_MINIMUM_CHAT_MODE_RESPONSE_PRIVATE : MSG_CLIENT_MINIMUM_CHAT_MODE_RESPONSE);
+	bitStream.Write<uint8_t>(chatMode);
+	bitStream.Write<uint8_t>(channel);
+	if (isPrivate) {
+		PacketUtils::WritePacketWString(recipient, 33, &bitStream);
+	}
+
+	SystemAddress sysAddr = sender->sysAddr;
+	SEND_PACKET;
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Teams, 0.179.12 alpha protocol (all binary-verified in LEGO_MMOG_alpha.exe).
+//
+// Requests (CHAT, client -> world ROUTE_PACKET -> here; forwarded offset = client offset + 5, the
+// sender's object id the world inserted is at 0x08):
+//   13 TEAM_INVITE           wchar name[33] @0x14        (LWOTeamsComponent::InvitePlayer 0x00d74400)
+//   14 TEAM_INVITE_RESPONSE  u8 declined @0x14           (iSendMessage 0x00d71fd0, msg-box case 0x1d8)
+//                            NOTE: no inviter/leader id: the server has to remember who invited whom.
+//   15 TEAM_KICK             wchar name[33] @0x14        (0x00d74ae0)
+//   16 TEAM_LEAVE            -                           (LeaveTeam 0x00d747e0)
+//   17 TEAM_SET_LOOT         u8 option @0x14 (0 rr, 1 ffa) (SetTeamLoot 0x00d749c0)
+//   18 TEAM_SET_LEADER       wchar name[33] @0x14        (0x00d74c70)
+//   19 TEAM_GET_STATUS       -                           (GetTeamStatusFromServer 0x00d71f40)
+//
+// Replies (CLIENT, routed; client offsets, +0x07 = first byte after WriteHeader):
+//   38 TEAM_INVITE          @0x009a3090 +07 wchar inviterName[33]
+//   39 INITIAL_RESPONSE     @0x009a3430 +07 u8 code (0 sent, 1 not online, 2 already in a team,
+//                                       3 invite pending, else could not invite), +08 wchar name[33]
+//   40 FINAL_RESPONSE       @0x009a3730 +07 u8 code (0 accepted, 1 declined, 2 not online, else failed),
+//                                       +08 u8 unused, +09 wchar name[33], +4b i64 id.
+//                                       On accept a client without a team adds itself as leader first.
+//   41 INVITE_CONFIRM       @0x009a3d90 +07 u8 code (0 ok), +08 u8 loot, +09 wchar leaderName[33],
+//                                       +4b i64 leaderID, +53 u8 count, +54 count x { wchar name[33], i64 id }
+//                                       (everyone but the leader and the receiver; it adds itself last)
+//   42 SET_LOOT             @0x009a5160 +07 u8 (1 = free for all, else round robin) - chat line only
+//   43 SET_LEADER           @0x009a4f10 +07 wchar leaderName[33]
+//   44 ADD_PLAYER           @0x009a42e0 +07 u8 unused, +08 wchar name[33], +4a i64 id
+//   45 REMOVE_PLAYER        @0x009a45b0 +07 u8 unused, +08 wchar name[33], +4a wchar leaderName[33],
+//                                       +8c i64 id, +94 u8 disband, +95 u8 kicked
+//   46 GET_STATUS_RESPONSE  @0x009a4c40 +07 u8 inTeam (must be 1), +08 u8 loot, +09 wchar leaderName[33],
+//                                       +4b i64 leaderID, +53 u8 count, +54 count x { wchar name[33], i64 id }
+//                                       (everyone but the leader); only applied by a client with no team.
+// ---------------------------------------------------------------------------------------------------
+namespace {
+constexpr size_t kMaxTeamSize = 4;
+
+std::string ReadTeamName(Packet* packet) {
+	if (packet->length <= 0x14) return "";
+	return PacketUtils::ReadString(0x14, packet, true);
+}
+
+void BeginTeamRoute(RakNet::BitStream& bitStream, const PlayerData* receiver, uint32_t messageID) {
+	PacketUtils::WriteHeader(bitStream, CHAT_INTERNAL, MSG_CHAT_INTERNAL_ROUTE_TO_PLAYER);
+	bitStream.Write(receiver->playerID);
+	PacketUtils::WriteHeader(bitStream, CLIENT, messageID);
+}
+
+void WriteTeamName(RakNet::BitStream& bitStream, const std::string& name) {
+	// 32 characters + terminator; the client copies these with wcscpy-style reads.
+	PacketUtils::WritePacketWString(name.size() > 32 ? name.substr(0, 32) : name, 33, &bitStream);
+}
+
+void WriteTeamMembers(RakNet::BitStream& bitStream, const std::vector<ChatPacketHandler::TeamMemberEntry>& members) {
+	const auto count = std::min<size_t>(members.size(), 0xFF);
+	bitStream.Write<uint8_t>(static_cast<uint8_t>(count));
+	for (size_t i = 0; i < count; i++) {
+		WriteTeamName(bitStream, members[i].name);
+		bitStream.Write(members[i].id);
+	}
+}
+
+LWOOBJID ReadTeamSender(Packet* packet) {
+	return PacketUtils::ReadPacketS64(0x08, packet);
+}
+}
+
 void ChatPacketHandler::HandleTeamInvite(Packet* packet)
 {
-	CINSTREAM;
-	LWOOBJID playerID;
-	inStream.Read(playerID);
-	inStream.Read(playerID);
-	std::string invitedPlayer = PacketUtils::ReadString(0x14, packet, true);
+	const LWOOBJID playerID = ReadTeamSender(packet);
+	const std::string invitedName = ReadTeamName(packet);
 
 	auto* player = playerContainer.GetPlayerData(playerID);
 
-	if (player == nullptr)
-	{
-		return;
-	}
+	if (player == nullptr) return;
 
-	auto* team = playerContainer.GetTeam(playerID);
+	Game::logger->Log("ChatPacketHandler", "Got team invite: %llu -> %s\n", playerID, invitedName.c_str());
 
-	if (team == nullptr)
-	{
-		team = playerContainer.CreateTeam(playerID);
-	}
-
-	auto* other = playerContainer.GetPlayerData(invitedPlayer);
+	// Names are typed by hand (/teaminvite): match them case-insensitively.
+	auto* other = playerContainer.GetPlayerDataCaseInsensitive(invitedName);
 
 	if (other == nullptr)
 	{
+		SendTeamInviteInitialResponse(player, 1, invitedName); // MSG_GENERIC_NAME_IS_NOT_ONLINE
+		return;
+	}
+
+	const std::string otherName = other->playerName.C_String();
+
+	if (other == player)
+	{
+		SendTeamInviteInitialResponse(player, 4, otherName); // MSG_TEAM_COULD_NOT_INVITE_NAME
 		return;
 	}
 
 	if (playerContainer.GetTeam(other->playerID) != nullptr)
 	{
+		SendTeamInviteInitialResponse(player, 2, otherName); // MSG_TEAM_NAME_IS_ALREADY_IN_A_TEAM
 		return;
 	}
 
-	if (team->memberIDs.size() > 3) {
-		// no more teams greater than 4
-
-		Game::logger->Log("ChatPacketHandler", "Someone tried to invite a 5th player to a team\n");
+	if (playerContainer.HasTeamInvite(other->playerID))
+	{
+		SendTeamInviteInitialResponse(player, 3, otherName); // MSG_TEAM_NAME_ALREADY_HAS_A_TEAM_INVITE_PENDING
 		return;
 	}
 
-	SendTeamInvite(other, player);
+	auto* team = playerContainer.GetTeam(playerID);
 
-	Game::logger->Log("ChatPacketHandler", "Got team invite: %llu -> %s\n", playerID, invitedPlayer.c_str());
+	// The client only lets the leader invite (MSG_TEAM_NOT_TEAM_LEADER); keep the server honest too.
+	if (team != nullptr && (team->leaderID != playerID || team->memberIDs.size() >= kMaxTeamSize))
+	{
+		SendTeamInviteInitialResponse(player, 4, otherName);
+		return;
+	}
+
+	// The team itself is only made once the invite is accepted.
+	playerContainer.SetTeamInvite(other->playerID, playerID);
+
+	SendTeamInvite(other, player->playerName.C_String());
+	SendTeamInviteInitialResponse(player, 0, otherName);
 }
 
-void ChatPacketHandler::HandleTeamInviteResponse(Packet* packet) 
+void ChatPacketHandler::HandleTeamInviteResponse(Packet* packet)
 {
-	CINSTREAM;
-	LWOOBJID playerID = LWOOBJID_EMPTY;
-	inStream.Read(playerID);
-	inStream.Read(playerID);
-	uint32_t size = 0;
-	inStream.Read(size);
-	char declined = 0;
-	inStream.Read(declined);
-	LWOOBJID leaderID = LWOOBJID_EMPTY;
-	inStream.Read(leaderID);
+	const LWOOBJID playerID = ReadTeamSender(packet);
+	const bool declined = packet->length > 0x14 && packet->data[0x14] != 0;
 
-	Game::logger->Log("ChatPacketHandler", "Accepted invite: %llu -> %llu (%d)\n", playerID, leaderID, declined);
+	auto* player = playerContainer.GetPlayerData(playerID);
+
+	if (player == nullptr) return;
+
+	const LWOOBJID inviterID = playerContainer.TakeTeamInvite(playerID);
+
+	Game::logger->Log("ChatPacketHandler", "Team invite response: %llu -> inviter %llu (declined %d)\n", playerID, inviterID, declined ? 1 : 0);
+
+	// The client sends this for any team message box it closes; with no pending invite there is nothing to answer.
+	if (inviterID == LWOOBJID_EMPTY) return;
+
+	const std::string playerName = player->playerName.C_String();
+	auto* inviter = playerContainer.GetPlayerData(inviterID);
 
 	if (declined)
 	{
+		if (inviter != nullptr) SendTeamInviteFinalResponse(inviter, 1, playerName, playerID); // declined
 		return;
 	}
 
-	auto* team = playerContainer.GetTeam(leaderID);
-
-	if (team == nullptr)
+	if (inviter == nullptr)
 	{
-		Game::logger->Log("ChatPacketHandler", "Failed to find team for leader (%llu)\n", leaderID);
-
-		team = playerContainer.GetTeam(playerID);
-	}
-	
-	if (team == nullptr)
-	{
-		Game::logger->Log("ChatPacketHandler", "Failed to find team for player (%llu)\n", playerID);
+		SendTeamInviteConfirm(player, 1, 0, "", LWOOBJID_EMPTY, {}); // MSG_TEAM_NOT_BE_ADDED_TO_THE_TEAM
 		return;
 	}
 
-	playerContainer.AddMember(team, playerID);
+	auto* team = playerContainer.GetTeam(inviterID);
+
+	const bool failed = playerContainer.GetTeam(playerID) != nullptr ||
+		(team != nullptr && (team->leaderID != inviterID || team->memberIDs.size() >= kMaxTeamSize));
+
+	if (failed)
+	{
+		SendTeamInviteConfirm(player, 1, 0, "", LWOOBJID_EMPTY, {});
+		SendTeamInviteFinalResponse(inviter, 3, playerName, playerID); // MSG_TEAM_COULD_NOT_INVITE_NAME
+		return;
+	}
+
+	if (team == nullptr)
+	{
+		team = playerContainer.CreateTeam(inviterID); // just the leader, nothing is sent
+	}
+
+	// Inviter: "<name> accepted" and its client adds the member (creating its own team entry first if
+	// it had none). Everyone else already in the team gets ADD_PLAYER, the new member gets CONFIRM.
+	SendTeamInviteFinalResponse(inviter, 0, playerName, playerID);
+
+	for (const auto memberId : team->memberIDs)
+	{
+		if (memberId == inviterID) continue;
+
+		auto* otherMember = playerContainer.GetPlayerData(memberId);
+
+		if (otherMember != nullptr) SendTeamAddPlayer(otherMember, playerName, playerID);
+	}
+
+	team->memberIDs.push_back(playerID);
+
+	SendTeamInviteConfirm(player, 0, team->lootFlag, playerContainer.GetNameString(team->leaderID), team->leaderID,
+		playerContainer.GetTeamEntries(team, team->leaderID, playerID));
+
+	playerContainer.UpdateTeamsOnWorld(team, false);
 }
 
-void ChatPacketHandler::HandleTeamLeave(Packet* packet) 
+void ChatPacketHandler::HandleTeamLeave(Packet* packet)
 {
-	CINSTREAM;
-	LWOOBJID playerID = LWOOBJID_EMPTY;
-	inStream.Read(playerID);
-	inStream.Read(playerID);
-	uint32_t size = 0;
-	inStream.Read(size);
+	const LWOOBJID playerID = ReadTeamSender(packet);
 
 	auto* team = playerContainer.GetTeam(playerID);
 
@@ -468,433 +749,264 @@ void ChatPacketHandler::HandleTeamLeave(Packet* packet)
 	}
 }
 
-void ChatPacketHandler::HandleTeamKick(Packet* packet) 
+void ChatPacketHandler::HandleTeamKick(Packet* packet)
 {
-	CINSTREAM;
-	LWOOBJID playerID = LWOOBJID_EMPTY;
-	inStream.Read(playerID);
-	inStream.Read(playerID);
-	
-	std::string kickedPlayer = PacketUtils::ReadString(0x14, packet, true);
+	const LWOOBJID playerID = ReadTeamSender(packet);
+	const std::string kickedPlayer = ReadTeamName(packet);
 
 	Game::logger->Log("ChatPacketHandler", "(%llu) kicking (%s) from team\n", playerID, kickedPlayer.c_str());
 
-	auto* kicked = playerContainer.GetPlayerData(kickedPlayer);
-
-	LWOOBJID kickedId = LWOOBJID_EMPTY;
-
-	if (kicked != nullptr)
-	{
-		kickedId = kicked->playerID;
-	}
-	else
-	{
-		kickedId = playerContainer.GetId(GeneralUtils::ASCIIToUTF16(kickedPlayer));
-	}
-
-	if (kickedId == LWOOBJID_EMPTY) return;
-
 	auto* team = playerContainer.GetTeam(playerID);
 
-	if (team != nullptr)
-	{
-		if (team->leaderID != playerID || team->leaderID == kickedId) return;
+	if (team == nullptr || team->leaderID != playerID) return;
 
-		playerContainer.RemoveMember(team, kickedId, false, true, false);
-	}
+	const LWOOBJID kickedId = playerContainer.FindTeamMember(team, kickedPlayer);
 
-	//PacketUtils::SavePacket("kick.bin", reinterpret_cast<char*>(packet->data), packet->length);
+	if (kickedId == LWOOBJID_EMPTY || kickedId == playerID) return;
+
+	playerContainer.RemoveMember(team, kickedId, false, true, false);
 }
 
-void ChatPacketHandler::HandleTeamPromote(Packet* packet) 
+void ChatPacketHandler::HandleTeamPromote(Packet* packet)
 {
-	CINSTREAM;
-	LWOOBJID playerID = LWOOBJID_EMPTY;
-	inStream.Read(playerID);
-	inStream.Read(playerID);
-	
-	std::string promotedPlayer = PacketUtils::ReadString(0x14, packet, true);
+	const LWOOBJID playerID = ReadTeamSender(packet);
+	const std::string promotedPlayer = ReadTeamName(packet);
 
 	Game::logger->Log("ChatPacketHandler", "(%llu) promoting (%s) to team leader\n", playerID, promotedPlayer.c_str());
 
-	auto* promoted = playerContainer.GetPlayerData(promotedPlayer);
+	auto* team = playerContainer.GetTeam(playerID);
 
-	if (promoted == nullptr) return;
+	if (team == nullptr || team->leaderID != playerID) return;
+
+	const LWOOBJID promotedId = playerContainer.FindTeamMember(team, promotedPlayer);
+
+	if (promotedId == LWOOBJID_EMPTY || promotedId == playerID) return;
+
+	playerContainer.PromoteMember(team, promotedId);
+}
+
+void ChatPacketHandler::HandleTeamLootOption(Packet* packet)
+{
+	const LWOOBJID playerID = ReadTeamSender(packet);
+
+	if (packet->length <= 0x14) return;
+
+	const uint8_t option = packet->data[0x14];
+
+	if (option > 1) return; // the client only sends 0 (round robin) or 1 (free for all)
 
 	auto* team = playerContainer.GetTeam(playerID);
 
-	if (team != nullptr)
-	{
-		if (team->leaderID != playerID) return;
+	if (team == nullptr || team->leaderID != playerID) return;
 
-		playerContainer.PromoteMember(team, promoted->playerID);
+	team->lootFlag = option;
+
+	for (const auto memberId : team->memberIDs)
+	{
+		auto* otherMember = playerContainer.GetPlayerData(memberId);
+
+		if (otherMember != nullptr) SendTeamSetLoot(otherMember, option);
 	}
 
-	//PacketUtils::SavePacket("promote.bin", reinterpret_cast<char*>(packet->data), packet->length);
+	playerContainer.UpdateTeamsOnWorld(team, false);
 }
 
-void ChatPacketHandler::HandleTeamLootOption(Packet* packet) 
+void ChatPacketHandler::HandleTeamStatusRequest(Packet* packet)
 {
-	CINSTREAM;
-	LWOOBJID playerID = LWOOBJID_EMPTY;
-	inStream.Read(playerID);
-	inStream.Read(playerID);
-	uint32_t size = 0;
-	inStream.Read(size);
-	
-	char option;
-	inStream.Read(option);
-
-	auto* team = playerContainer.GetTeam(playerID);
-
-	if (team != nullptr)
-	{
-		if (team->leaderID != playerID) return;
-
-		team->lootFlag = option;
-
-		playerContainer.TeamStatusUpdate(team);
-	
-		playerContainer.UpdateTeamsOnWorld(team, false);
-	}
-
-	//PacketUtils::SavePacket("option.bin", reinterpret_cast<char*>(packet->data), packet->length);
-}
-
-void ChatPacketHandler::HandleTeamStatusRequest(Packet* packet) 
-{
-	CINSTREAM;
-	LWOOBJID playerID = LWOOBJID_EMPTY;
-	inStream.Read(playerID);
-	inStream.Read(playerID);
+	const LWOOBJID playerID = ReadTeamSender(packet);
 
 	auto* team = playerContainer.GetTeam(playerID);
 	auto* data = playerContainer.GetPlayerData(playerID);
 
-	if (team != nullptr && data != nullptr)
+	if (team == nullptr || data == nullptr) return;
+
+	// Minigame (local) teams only live in the zone they were made for.
+	if (team->local && (data->zoneID.GetMapID() != team->zoneId.GetMapID() || data->zoneID.GetCloneID() != team->zoneId.GetCloneID()))
 	{
-		if (team->local && data->zoneID.GetMapID() != team->zoneId.GetMapID() && data->zoneID.GetCloneID() != team->zoneId.GetCloneID())
-		{
-			playerContainer.RemoveMember(team, playerID, false, false, true, true);
+		playerContainer.RemoveMember(team, playerID, false, false, true, true);
 
-			return;
-		}
-
-		if (team->memberIDs.size() <= 1 && !team->local)
-		{
-			playerContainer.DisbandTeam(team);
-
-			return;
-		}
-
-		if (!team->local)
-		{
-			ChatPacketHandler::SendTeamSetLeader(data, team->leaderID);
-		}
-		else
-		{
-			ChatPacketHandler::SendTeamSetLeader(data, LWOOBJID_EMPTY);
-		}
-
-		playerContainer.TeamStatusUpdate(team);
-
-		const auto leaderName = GeneralUtils::ASCIIToUTF16(std::string(data->playerName.C_String()));
-
-		for (const auto memberId : team->memberIDs)
-		{
-			auto* otherMember = playerContainer.GetPlayerData(memberId);
-
-			if (memberId == playerID) continue;
-
-			const auto memberName = playerContainer.GetName(memberId);
-			
-			//ChatPacketHandler::SendTeamAddPlayer(otherMember, false, false, false, data->playerID, leaderName, data->zoneID);
-			if (otherMember != nullptr)
-			{
-				ChatPacketHandler::SendTeamSetOffWorldFlag(otherMember, data->playerID, data->zoneID);
-			}
-			ChatPacketHandler::SendTeamAddPlayer(data, false, team->local, false, memberId, memberName, otherMember != nullptr ? otherMember->zoneID : LWOZONEID(0, 0, 0));
-		}
-
-		playerContainer.UpdateTeamsOnWorld(team, false);
+		return;
 	}
+
+	if (team->memberIDs.size() <= 1)
+	{
+		playerContainer.DisbandTeam(team);
+
+		return;
+	}
+
+	// Sent after every zone load; the client only applies it when it has no team yet (it doesn't keep
+	// the team across a world change), so this rebuilds the team UI.
+	playerContainer.SendTeamStatus(team, data);
+
+	playerContainer.UpdateTeamsOnWorld(team, false);
 }
 
-void ChatPacketHandler::SendTeamInvite(PlayerData* receiver, PlayerData* sender) 
+void ChatPacketHandler::SendTeamInvite(PlayerData* receiver, const std::string& inviterName)
 {
 	CBITSTREAM;
-	PacketUtils::WriteHeader(bitStream, CHAT_INTERNAL, MSG_CHAT_INTERNAL_ROUTE_TO_PLAYER);
-	bitStream.Write(receiver->playerID);
-
-	//portion that will get routed:
-	PacketUtils::WriteHeader(bitStream, CLIENT, MSG_CLIENT_TEAM_INVITE);
-
-	PacketUtils::WritePacketWString(sender->playerName.C_String(), 33, &bitStream);
-	bitStream.Write(sender->playerID);
+	BeginTeamRoute(bitStream, receiver, MSG_CLIENT_TEAM_INVITE);
+	WriteTeamName(bitStream, inviterName);
 
 	SystemAddress sysAddr = receiver->sysAddr;
 	SEND_PACKET;
 }
 
-void ChatPacketHandler::SendTeamInviteConfirm(PlayerData* receiver, bool bLeaderIsFreeTrial, LWOOBJID i64LeaderID, LWOZONEID i64LeaderZoneID, uint8_t ucLootFlag, uint8_t ucNumOfOtherPlayers, uint8_t ucResponseCode, std::u16string wsLeaderName) 
+void ChatPacketHandler::SendTeamInviteInitialResponse(PlayerData* receiver, uint8_t responseCode, const std::string& inviteeName)
 {
 	CBITSTREAM;
-	PacketUtils::WriteHeader(bitStream, CHAT_INTERNAL, MSG_CHAT_INTERNAL_ROUTE_TO_PLAYER);
-	bitStream.Write(receiver->playerID);
-
-	//portion that will get routed:
-	CMSGHEADER
-
-	bitStream.Write(receiver->playerID);
-	bitStream.Write(GAME_MSG::GAME_MSG_TEAM_INVITE_MSG);
-
-	bitStream.Write(bLeaderIsFreeTrial);
-	bitStream.Write(i64LeaderID);
-	bitStream.Write(i64LeaderZoneID);
-	bitStream.Write<uint32_t>(0); // BinaryBuffe, no clue what's in here
-	bitStream.Write(ucLootFlag);
-	bitStream.Write(ucNumOfOtherPlayers);
-	bitStream.Write(ucResponseCode);
-	bitStream.Write(static_cast<uint32_t>(wsLeaderName.size()));
-	for (const auto character : wsLeaderName)
-	{
-		bitStream.Write(character);
-	}
+	BeginTeamRoute(bitStream, receiver, MSG_CLIENT_TEAM_INVITE_INITIAL_RESPONSE);
+	bitStream.Write<uint8_t>(responseCode);
+	WriteTeamName(bitStream, inviteeName);
 
 	SystemAddress sysAddr = receiver->sysAddr;
 	SEND_PACKET;
 }
 
-void ChatPacketHandler::SendTeamStatus(PlayerData* receiver, LWOOBJID i64LeaderID, LWOZONEID i64LeaderZoneID, uint8_t ucLootFlag, uint8_t ucNumOfOtherPlayers, std::u16string wsLeaderName)
+void ChatPacketHandler::SendTeamInviteFinalResponse(PlayerData* receiver, uint8_t responseCode, const std::string& inviteeName, LWOOBJID inviteeID)
 {
 	CBITSTREAM;
-	PacketUtils::WriteHeader(bitStream, CHAT_INTERNAL, MSG_CHAT_INTERNAL_ROUTE_TO_PLAYER);
-	bitStream.Write(receiver->playerID);
-
-	//portion that will get routed:
-	CMSGHEADER
-
-	bitStream.Write(receiver->playerID);
-	bitStream.Write(GAME_MSG::GAME_MSG_TEAM_GET_MEMBERS_MSG);
-
-	bitStream.Write(i64LeaderID);
-	bitStream.Write(i64LeaderZoneID);
-	bitStream.Write<uint32_t>(0); // BinaryBuffe, no clue what's in here
-	bitStream.Write(ucLootFlag);
-	bitStream.Write(ucNumOfOtherPlayers);
-	bitStream.Write(static_cast<uint32_t>(wsLeaderName.size()));
-	for (const auto character : wsLeaderName)
-	{
-		bitStream.Write(character);
-	}
+	BeginTeamRoute(bitStream, receiver, MSG_CLIENT_TEAM_INVITE_FINAL_RESPONSE);
+	bitStream.Write<uint8_t>(responseCode);
+	bitStream.Write<uint8_t>(0); // +0x08, not read
+	WriteTeamName(bitStream, inviteeName);
+	bitStream.Write(inviteeID);
 
 	SystemAddress sysAddr = receiver->sysAddr;
 	SEND_PACKET;
 }
 
-void ChatPacketHandler::SendTeamSetLeader(PlayerData* receiver, LWOOBJID i64PlayerID) 
+void ChatPacketHandler::SendTeamInviteConfirm(PlayerData* receiver, uint8_t responseCode, uint8_t lootFlag, const std::string& leaderName, LWOOBJID leaderID, const std::vector<TeamMemberEntry>& otherMembers)
 {
 	CBITSTREAM;
-	PacketUtils::WriteHeader(bitStream, CHAT_INTERNAL, MSG_CHAT_INTERNAL_ROUTE_TO_PLAYER);
-	bitStream.Write(receiver->playerID);
-
-	//portion that will get routed:
-	CMSGHEADER
-
-	bitStream.Write(receiver->playerID);
-	bitStream.Write(GAME_MSG::GAME_MSG_TEAM_SET_LEADER_MSG);
-
-	bitStream.Write(i64PlayerID);
+	BeginTeamRoute(bitStream, receiver, MSG_CLIENT_TEAM_INVITE_CONFIRM);
+	bitStream.Write<uint8_t>(responseCode);
+	bitStream.Write<uint8_t>(lootFlag);
+	WriteTeamName(bitStream, leaderName);
+	bitStream.Write(leaderID);
+	WriteTeamMembers(bitStream, otherMembers);
 
 	SystemAddress sysAddr = receiver->sysAddr;
 	SEND_PACKET;
 }
 
-void ChatPacketHandler::SendTeamAddPlayer(PlayerData* receiver, bool bIsFreeTrial, bool bLocal, bool bNoLootOnDeath, LWOOBJID i64PlayerID, std::u16string wsPlayerName, LWOZONEID zoneID) 
+void ChatPacketHandler::SendTeamStatus(PlayerData* receiver, uint8_t lootFlag, const std::string& leaderName, LWOOBJID leaderID, const std::vector<TeamMemberEntry>& members)
 {
 	CBITSTREAM;
-	PacketUtils::WriteHeader(bitStream, CHAT_INTERNAL, MSG_CHAT_INTERNAL_ROUTE_TO_PLAYER);
-	bitStream.Write(receiver->playerID);
-
-	//portion that will get routed:
-	CMSGHEADER
-
-	bitStream.Write(receiver->playerID);
-	bitStream.Write(GAME_MSG::GAME_MSG_TEAM_ADD_PLAYER_MSG);
-
-	bitStream.Write(bIsFreeTrial);
-	bitStream.Write(bLocal);
-	bitStream.Write(bNoLootOnDeath);
-	bitStream.Write(i64PlayerID);
-	bitStream.Write(static_cast<uint32_t>(wsPlayerName.size()));
-	for (const auto character : wsPlayerName)
-	{
-		bitStream.Write(character);
-	}
-	bitStream.Write1();
-	if (receiver->zoneID.GetCloneID() == zoneID.GetCloneID())
-	{
-		zoneID = LWOZONEID(zoneID.GetMapID(), zoneID.GetInstanceID(), 0);
-	}
-	bitStream.Write(zoneID);
+	BeginTeamRoute(bitStream, receiver, MSG_CLIENT_TEAM_GET_STATUS_RESPONSE);
+	bitStream.Write<uint8_t>(1); // in a team
+	bitStream.Write<uint8_t>(lootFlag);
+	WriteTeamName(bitStream, leaderName);
+	bitStream.Write(leaderID);
+	WriteTeamMembers(bitStream, members);
 
 	SystemAddress sysAddr = receiver->sysAddr;
 	SEND_PACKET;
 }
 
-void ChatPacketHandler::SendTeamRemovePlayer(PlayerData* receiver, bool bDisband, bool bIsKicked, bool bIsLeaving, bool bLocal, LWOOBJID i64LeaderID, LWOOBJID i64PlayerID, std::u16string wsPlayerName) 
+void ChatPacketHandler::SendTeamSetLoot(PlayerData* receiver, uint8_t lootFlag)
 {
 	CBITSTREAM;
-	PacketUtils::WriteHeader(bitStream, CHAT_INTERNAL, MSG_CHAT_INTERNAL_ROUTE_TO_PLAYER);
-	bitStream.Write(receiver->playerID);
-
-	//portion that will get routed:
-	CMSGHEADER
-
-	bitStream.Write(receiver->playerID);
-	bitStream.Write(GAME_MSG::GAME_MSG_TEAM_REMOVE_PLAYER_MSG);
-
-	bitStream.Write(bDisband);
-	bitStream.Write(bIsKicked);
-	bitStream.Write(bIsLeaving);
-	bitStream.Write(bLocal);
-	bitStream.Write(i64LeaderID);
-	bitStream.Write(i64PlayerID);
-	bitStream.Write(static_cast<uint32_t>(wsPlayerName.size()));
-	for (const auto character : wsPlayerName)
-	{
-		bitStream.Write(character);
-	}
+	BeginTeamRoute(bitStream, receiver, MSG_CLIENT_TEAM_SET_LOOT);
+	bitStream.Write<uint8_t>(lootFlag);
 
 	SystemAddress sysAddr = receiver->sysAddr;
 	SEND_PACKET;
 }
 
-void ChatPacketHandler::SendTeamSetOffWorldFlag(PlayerData* receiver, LWOOBJID i64PlayerID, LWOZONEID zoneID) 
+void ChatPacketHandler::SendTeamSetLeader(PlayerData* receiver, const std::string& leaderName)
 {
 	CBITSTREAM;
-	PacketUtils::WriteHeader(bitStream, CHAT_INTERNAL, MSG_CHAT_INTERNAL_ROUTE_TO_PLAYER);
-	bitStream.Write(receiver->playerID);
+	BeginTeamRoute(bitStream, receiver, MSG_CLIENT_TEAM_SET_LEADER);
+	WriteTeamName(bitStream, leaderName);
 
-	//portion that will get routed:
-	CMSGHEADER
+	SystemAddress sysAddr = receiver->sysAddr;
+	SEND_PACKET;
+}
 
-	bitStream.Write(receiver->playerID);
-	bitStream.Write(GAME_MSG::GAME_MSG_WS_TEAM_SET_OFF_WORLD_MSG);
+void ChatPacketHandler::SendTeamAddPlayer(PlayerData* receiver, const std::string& playerName, LWOOBJID playerID)
+{
+	CBITSTREAM;
+	BeginTeamRoute(bitStream, receiver, MSG_CLIENT_TEAM_ADD_PLAYER);
+	bitStream.Write<uint8_t>(0); // +0x07, not read
+	WriteTeamName(bitStream, playerName);
+	bitStream.Write(playerID);
 
-	bitStream.Write(i64PlayerID);
-	if (receiver->zoneID.GetCloneID() == zoneID.GetCloneID())
-	{
-		zoneID = LWOZONEID(zoneID.GetMapID(), zoneID.GetInstanceID(), 0);
-	}
-	bitStream.Write(zoneID);
+	SystemAddress sysAddr = receiver->sysAddr;
+	SEND_PACKET;
+}
+
+void ChatPacketHandler::SendTeamRemovePlayer(PlayerData* receiver, const std::string& removedName, LWOOBJID removedID, const std::string& leaderName, bool disband, bool kicked)
+{
+	CBITSTREAM;
+	BeginTeamRoute(bitStream, receiver, MSG_CLIENT_TEAM_REMOVE_PLAYER);
+	bitStream.Write<uint8_t>(0); // +0x07, not read
+	WriteTeamName(bitStream, removedName);
+	WriteTeamName(bitStream, leaderName);
+	bitStream.Write(removedID);
+	bitStream.Write<uint8_t>(disband ? 1 : 0);
+	bitStream.Write<uint8_t>(kicked ? 1 : 0);
 
 	SystemAddress sysAddr = receiver->sysAddr;
 	SEND_PACKET;
 }
 
 void ChatPacketHandler::SendFriendUpdate(PlayerData* friendData, PlayerData* playerData, uint8_t notifyType) {
-	/*chat notification is displayed if log in / out and friend is updated in friends list
-		[u8] - update type
-		Update types
-		0 - friend logged out
-		1 - friend logged in
-		2 - friend changed world / updated
-		[wstring] - Name of friend
-		[u16] - World ID
-		[u16] - World Instance
-		[u32] - World Clone
-		[bool] - is best friend
-		[bool] - is FTP*/
+	// 0.179.12 alpha UpdateFriendNotify (Process_Chat_UpdateFriendNotify @ 0x009a2d00):
+	//   +0x07 u8   1 = logged in, anything else = logged out (there is no "changed world" type)
+	//   +0x08 wchar name[33]
+	//   +0x4a wchar location[33] (only read when logged in)
+	if (!friendData || !playerData) return;
+
+	const bool loggedIn = notifyType == 1;
 
 	CBITSTREAM;
 	PacketUtils::WriteHeader(bitStream, CHAT_INTERNAL, MSG_CHAT_INTERNAL_ROUTE_TO_PLAYER);
 	bitStream.Write(friendData->playerID);
 
-	//portion that will get routed:
 	PacketUtils::WriteHeader(bitStream, CLIENT, MSG_CLIENT_UPDATE_FRIEND_NOTIFY);
-	bitStream.Write<uint8_t>(notifyType);
-
-	std::string playerName = playerData->playerName.C_String();
-
-	PacketUtils::WritePacketWString(playerName, 33, &bitStream);
-
-	bitStream.Write(playerData->zoneID.GetMapID());
-	bitStream.Write(playerData->zoneID.GetInstanceID());
-
-	if (playerData->zoneID.GetCloneID() == friendData->zoneID.GetCloneID())
-	{
-		bitStream.Write(0);
-	}
-	else
-	{
-		bitStream.Write(playerData->zoneID.GetCloneID());
-	}
-
-	bitStream.Write<uint8_t>(0); //isBFF
-	bitStream.Write<uint8_t>(0); //isFTP
+	bitStream.Write<uint8_t>(loggedIn ? 1 : 0);
+	PacketUtils::WritePacketWString(playerData->playerName.C_String(), 33, &bitStream);
+	PacketUtils::WritePacketWString(FriendLocation(loggedIn ? playerData : nullptr), 33, &bitStream);
 
 	SystemAddress sysAddr = friendData->sysAddr;
 	SEND_PACKET;
 }
 
-void ChatPacketHandler::SendFriendRequest(PlayerData* receiver, PlayerData* sender, bool isBFFReq) {
-    return; //TODO: verify: doesn't seem to exist in alpha.
-
-
-	//if (!receiver || !sender) return;
-
-	////Make sure people aren't requesting people that they're already friends with:
-	//for (auto fr : receiver->friends) {
-	//	if (fr.friendID == sender->playerID) {
-	//		return; //we have this player as a friend, yeet this function so it doesn't send another request.
-	//	}
-	//}
-
-	//CBITSTREAM;
-	//PacketUtils::WriteHeader(bitStream, CHAT_INTERNAL, MSG_CHAT_INTERNAL_ROUTE_TO_PLAYER);
-	//bitStream.Write(receiver->playerID);
-
-	////portion that will get routed:
-	//PacketUtils::WriteHeader(bitStream, CLIENT, MSG_CLIENT_ADD_FRIEND_REQUEST);
-	//PacketUtils::WritePacketWString(sender->playerName.C_String(), 33, &bitStream);
-	//bitStream.Write<uint8_t>(0);
-
-	//SystemAddress sysAddr = receiver->sysAddr;
-	//SEND_PACKET;
-}
-
-void ChatPacketHandler::SendFriendResponse(PlayerData* receiver, PlayerData* sender, uint8_t responseCode) {
-	if (!receiver || !sender) return;
-
-	CBITSTREAM;
-	PacketUtils::WriteHeader(bitStream, CHAT_INTERNAL, MSG_CHAT_INTERNAL_ROUTE_TO_PLAYER);
-	bitStream.Write(receiver->playerID);
-
-	//portion that will get routed:
-	PacketUtils::WriteHeader(bitStream, CLIENT, MSG_CLIENT_ADD_FRIEND_RESPONSE);
-	bitStream.Write<uint8_t>(responseCode);
-	bitStream.Write<uint8_t>(1); //isOnline
-	PacketUtils::WritePacketWString(sender->playerName.C_String(), 33, &bitStream);
-	bitStream.Write(sender->playerID);
-	bitStream.Write(sender->zoneID);
-	bitStream.Write<uint8_t>(0); //isBFF
-	bitStream.Write<uint8_t>(0); //isFTP
-
-	SystemAddress sysAddr = receiver->sysAddr;
-	SEND_PACKET;
-}
-
-void ChatPacketHandler::SendRemoveFriend(PlayerData* receiver, std::string& personToRemove, bool isSuccessful) {
+void ChatPacketHandler::SendFriendResponse(PlayerData* receiver, const std::string& friendName, uint8_t responseCode, const PlayerData* friendData) {
+	// 0.179.12 alpha AddFriendResponse (Process_Chat_AddFriendResponse @ 0x009a1bb0):
+	//   +0x07 u8   responseCode: 0 = added, 1 = already a friend, 2 = not a valid player, other = could not add
+	//   +0x08 u8   online
+	//   +0x09 wchar name[33]
+	//   +0x4b wchar location[33] (only read when online)
 	if (!receiver) return;
 
 	CBITSTREAM;
 	PacketUtils::WriteHeader(bitStream, CHAT_INTERNAL, MSG_CHAT_INTERNAL_ROUTE_TO_PLAYER);
 	bitStream.Write(receiver->playerID);
 
-	//portion that will get routed:
+	PacketUtils::WriteHeader(bitStream, CLIENT, MSG_CLIENT_ADD_FRIEND_RESPONSE);
+	bitStream.Write<uint8_t>(responseCode);
+	bitStream.Write<uint8_t>(friendData != nullptr);
+	PacketUtils::WritePacketWString(friendName, 33, &bitStream);
+	PacketUtils::WritePacketWString(FriendLocation(friendData), 33, &bitStream);
+
+	SystemAddress sysAddr = receiver->sysAddr;
+	SEND_PACKET;
+}
+
+void ChatPacketHandler::SendRemoveFriend(PlayerData* receiver, std::string& personToRemove, bool isSuccessful) {
+	// 0.179.12 alpha RemoveFriendResponse (Process_Chat_RemoveFriendResponse @ 0x009a1fd0):
+	//   +0x07 u8   responseCode: 0 = removed, anything else = MSG_FRIEND_COULD_NOT_REMOVE_NAME
+	//   +0x08 wchar name[33]
+	if (!receiver) return;
+
+	CBITSTREAM;
+	PacketUtils::WriteHeader(bitStream, CHAT_INTERNAL, MSG_CHAT_INTERNAL_ROUTE_TO_PLAYER);
+	bitStream.Write(receiver->playerID);
+
 	PacketUtils::WriteHeader(bitStream, CLIENT, MSG_CLIENT_REMOVE_FRIEND_RESPONSE);
-	bitStream.Write<uint8_t>(isSuccessful); //isOnline
+	bitStream.Write<uint8_t>(isSuccessful ? 0 : 1);
 	PacketUtils::WritePacketWString(personToRemove, 33, &bitStream);
 
 	SystemAddress sysAddr = receiver->sysAddr;

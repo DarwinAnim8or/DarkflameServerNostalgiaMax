@@ -5,6 +5,7 @@
 #include "Game.h"
 #include "dLogger.h"
 #include "ChatPacketHandler.h"
+#include "ChatGuilds.h"
 #include "GeneralUtils.h"
 #include "dMessageIdentifiers.h"
 #include "PacketUtils.h"
@@ -40,6 +41,9 @@ void PlayerContainer::InsertPlayer(Packet* packet) {
 	insertLog->setInt(4, data->zoneID.GetMapID());
 
 	insertLog->executeUpdate();
+	delete insertLog;
+
+	ChatGuilds::OnPlayerOnline(data);
 }
 
 void PlayerContainer::RemovePlayer(Packet* packet) {
@@ -62,27 +66,14 @@ void PlayerContainer::RemovePlayer(Packet* packet) {
 		if (fd) ChatPacketHandler::SendFriendUpdate(fd, player, 0);
 	}
 
-	auto* team = GetTeam(playerID);
-
-	if (team != nullptr)
-	{
-		//TeamStatusUpdate(team);
-
-		const auto memberName = GeneralUtils::ASCIIToUTF16(std::string(player->playerName.C_String()));
-		
-		for (const auto memberId : team->memberIDs)
-		{
-			auto* otherMember = GetPlayerData(memberId);
-
-			if (otherMember == nullptr) continue;
-
-			ChatPacketHandler::SendTeamSetOffWorldFlag(otherMember, playerID, {0, 0, 0});
-			//ChatPacketHandler::SendTeamRemovePlayer(otherMember, false, false, true, false, team->leaderID, player->playerID, memberName);
-		}
-	}
+	// Team membership is kept: a zone transfer also removes the player here before the next world adds
+	// them back, and the client asks for TEAM_GET_STATUS once it has loaded. The alpha has no
+	// "off world" team packet, so teammates are not told. Pending invites to/from the player are dropped.
+	ClearTeamInvites(playerID);
 
 	Game::logger->Log("PlayerContainer", "Removed user: %llu\n", playerID);
 	mPlayers.erase(playerID);
+	ChatGuilds::OnPlayerOffline(player); // after the erase, so the leaver is not counted as online
 
 	auto* insertLog = Database::CreatePreppedStmt("INSERT INTO activity_log (character_id, activity, time, map_id) VALUES (?, ?, ?, ?);");
 
@@ -146,9 +137,8 @@ void PlayerContainer::CreateTeamServer(Packet* packet)
 	if (team != nullptr)
 	{
 		team->zoneId = zoneId;
+		UpdateTeamsOnWorld(team, false);
 	}
-
-	UpdateTeamsOnWorld(team, false);
 }
 
 void PlayerContainer::BroadcastMuteUpdate(LWOOBJID player, time_t time) 
@@ -183,6 +173,7 @@ TeamData* PlayerContainer::CreateLocalTeam(std::vector<LWOOBJID> members)
 		if (newTeam == nullptr)
 		{
 			newTeam = CreateTeam(member, true);
+			newTeam->lootFlag = 1;
 		}
 		else
 		{
@@ -190,9 +181,7 @@ TeamData* PlayerContainer::CreateLocalTeam(std::vector<LWOOBJID> members)
 		}
 	}
 
-	newTeam->lootFlag = 1;
-
-	TeamStatusUpdate(newTeam);
+	UpdateTeamsOnWorld(newTeam, false);
 
 	return newTeam;
 }
@@ -230,50 +219,36 @@ void PlayerContainer::AddMember(TeamData* team, LWOOBJID playerID)
 
 	if (index != team->memberIDs.end()) return;
 
+	const bool wasSolo = team->memberIDs.size() == 1;
 	team->memberIDs.push_back(playerID);
 
-	auto* leader = GetPlayerData(team->leaderID);
+	// A team's first member (its leader, see CreateTeam) has nobody to be told about yet.
+	if (team->memberIDs.size() < 2) return;
+
+	const auto memberName = GetNameString(playerID);
+
 	auto* member = GetPlayerData(playerID);
-
-	if (leader == nullptr || member == nullptr) return;
-
-	const auto leaderName = GeneralUtils::ASCIIToUTF16(std::string(leader->playerName.C_String()));
-	const auto memberName = GeneralUtils::ASCIIToUTF16(std::string(member->playerName.C_String()));
-
-	ChatPacketHandler::SendTeamInviteConfirm(member, false, leader->playerID, leader->zoneID, team->lootFlag, 0, 0, leaderName);
-	
-	/*
-	ChatPacketHandler::SendTeamAddPlayer(member, false, false, false, leader->playerID, leaderName, leader->zoneID);
-
-	Game::logger->Log("PlayerContainer", "Team invite successfully accepted, leader: %s, member: %s\n", leader->playerName.C_String(), member->playerName.C_String());
-	*/
-
-	if (!team->local)
+	if (member != nullptr)
 	{
-		ChatPacketHandler::SendTeamSetLeader(member, leader->playerID);
+		// The client lists the leader, then these, then adds itself.
+		ChatPacketHandler::SendTeamInviteConfirm(member, 0, team->lootFlag, GetNameString(team->leaderID), team->leaderID, GetTeamEntries(team, team->leaderID, playerID));
 	}
-	else
-	{
-		ChatPacketHandler::SendTeamSetLeader(member, LWOOBJID_EMPTY);
-	}
-
-	UpdateTeamsOnWorld(team, false);
 
 	for (const auto memberId : team->memberIDs)
 	{
+		if (memberId == playerID) continue;
+
 		auto* otherMember = GetPlayerData(memberId);
 
-		if (otherMember == member) continue;
+		if (otherMember == nullptr) continue;
 
-		const auto otherMemberName = GetName(memberId);
-		
-		ChatPacketHandler::SendTeamAddPlayer(member, false, team->local, false, memberId, otherMemberName, otherMember != nullptr ? otherMember->zoneID : LWOZONEID(0, 0, 0));
-
-		if (otherMember != nullptr)
-		{
-			ChatPacketHandler::SendTeamAddPlayer(otherMember, false, team->local, false, member->playerID, memberName, member->zoneID);
-		}
+		// While the leader was alone its client had no team at all: send it the whole team
+		// (GET_STATUS_RESPONSE is only applied by a client that has no team yet).
+		if (wasSolo) SendTeamStatus(team, otherMember);
+		else ChatPacketHandler::SendTeamAddPlayer(otherMember, memberName, playerID);
 	}
+
+	UpdateTeamsOnWorld(team, false);
 }
 
 void PlayerContainer::RemoveMember(TeamData* team, LWOOBJID playerID, bool disband, bool kicked, bool leaving, bool silent) 
@@ -282,49 +257,54 @@ void PlayerContainer::RemoveMember(TeamData* team, LWOOBJID playerID, bool disba
 
 	if (index == team->memberIDs.end()) return;
 
-	auto* member = GetPlayerData(playerID);
-	
-	if (member != nullptr && !silent)
-	{
-		ChatPacketHandler::SendTeamSetLeader(member, LWOOBJID_EMPTY);
-	}
-
-	const auto memberName = GetName(playerID);
-
-	for (const auto memberId : team->memberIDs)
-	{
-		if (silent && memberId == playerID)
-		{
-			continue;
-		}
-
-		auto* otherMember = GetPlayerData(memberId);
-
-		if (otherMember == nullptr) continue;
-
-		ChatPacketHandler::SendTeamRemovePlayer(otherMember, disband, kicked, leaving, false, team->leaderID, playerID, memberName);
-	}
+	// The alpha REMOVE_PLAYER: a client that sees its own name prints "you left"/"you have been
+	// uninvited" and drops its whole team; the others print "<name> left"/"was uninvited", drop that
+	// member and take the leader name from the packet, or drop their team when the disband flag is set.
+	const auto removedName = GetNameString(playerID);
+	auto* removed = silent ? nullptr : GetPlayerData(playerID);
 
 	team->memberIDs.erase(index);
 
-	UpdateTeamsOnWorld(team, false);
-
 	if (team->memberIDs.size() <= 1)
 	{
-		DisbandTeam(team);
-	}
-	else
-	{
-		if (playerID == team->leaderID)
+		if (removed != nullptr)
 		{
-			PromoteMember(team, team->memberIDs[0]);
+			ChatPacketHandler::SendTeamRemovePlayer(removed, removedName, playerID, removedName, true, kicked);
 		}
-	}
-}
 
-void PlayerContainer::PromoteMember(TeamData* team, LWOOBJID newLeader) 
-{
-	team->leaderID = newLeader;
+		for (const auto memberId : team->memberIDs)
+		{
+			auto* otherMember = GetPlayerData(memberId);
+
+			if (otherMember == nullptr) continue;
+
+			ChatPacketHandler::SendTeamRemovePlayer(otherMember, removedName, playerID, GetNameString(memberId), true, kicked);
+		}
+
+		const auto teamIndex = std::find(mTeams.begin(), mTeams.end(), team);
+
+		UpdateTeamsOnWorld(team, true);
+
+		if (teamIndex != mTeams.end()) mTeams.erase(teamIndex);
+
+		delete team;
+
+		return;
+	}
+
+	const bool leaderChanged = playerID == team->leaderID;
+
+	if (leaderChanged)
+	{
+		team->leaderID = team->memberIDs[0];
+	}
+
+	const auto leaderName = GetNameString(team->leaderID);
+
+	if (removed != nullptr)
+	{
+		ChatPacketHandler::SendTeamRemovePlayer(removed, removedName, playerID, leaderName, false, kicked);
+	}
 
 	for (const auto memberId : team->memberIDs)
 	{
@@ -332,11 +312,34 @@ void PlayerContainer::PromoteMember(TeamData* team, LWOOBJID newLeader)
 
 		if (otherMember == nullptr) continue;
 
-		ChatPacketHandler::SendTeamSetLeader(otherMember, newLeader);
+		ChatPacketHandler::SendTeamRemovePlayer(otherMember, removedName, playerID, leaderName, false, kicked);
+
+		// Prints "<name> has been made leader" and updates the leader marker.
+		if (leaderChanged) ChatPacketHandler::SendTeamSetLeader(otherMember, leaderName);
+	}
+
+	UpdateTeamsOnWorld(team, false);
+}
+
+void PlayerContainer::PromoteMember(TeamData* team, LWOOBJID newLeader)
+{
+	if (std::find(team->memberIDs.begin(), team->memberIDs.end(), newLeader) == team->memberIDs.end()) return;
+
+	team->leaderID = newLeader;
+
+	const auto leaderName = GetNameString(newLeader);
+
+	for (const auto memberId : team->memberIDs)
+	{
+		auto* otherMember = GetPlayerData(memberId);
+
+		if (otherMember == nullptr) continue;
+
+		ChatPacketHandler::SendTeamSetLeader(otherMember, leaderName);
 	}
 }
 
-void PlayerContainer::DisbandTeam(TeamData* team) 
+void PlayerContainer::DisbandTeam(TeamData* team)
 {
 	const auto index = std::find(mTeams.begin(), mTeams.end(), team);
 
@@ -348,12 +351,10 @@ void PlayerContainer::DisbandTeam(TeamData* team)
 
 		if (otherMember == nullptr) continue;
 
-		const auto memberName = GeneralUtils::ASCIIToUTF16(std::string(otherMember->playerName.C_String()));
-
-		ChatPacketHandler::SendTeamSetLeader(otherMember, LWOOBJID_EMPTY);
-		ChatPacketHandler::SendTeamRemovePlayer(otherMember, true, false, false, team->local, team->leaderID, otherMember->playerID, memberName);
+		// An empty name never matches the receiver's own, so the client takes the disband branch.
+		ChatPacketHandler::SendTeamRemovePlayer(otherMember, "", LWOOBJID_EMPTY, "", true, false);
 	}
-	
+
 	UpdateTeamsOnWorld(team, true);
 
 	mTeams.erase(index);
@@ -361,17 +362,11 @@ void PlayerContainer::DisbandTeam(TeamData* team)
 	delete team;
 }
 
-void PlayerContainer::TeamStatusUpdate(TeamData* team) 
+void PlayerContainer::TeamStatusUpdate(TeamData* team)
 {
 	const auto index = std::find(mTeams.begin(), mTeams.end(), team);
 
 	if (index == mTeams.end()) return;
-
-	auto* leader = GetPlayerData(team->leaderID);
-
-	if (leader == nullptr) return;
-
-	const auto leaderName = GeneralUtils::ASCIIToUTF16(std::string(leader->playerName.C_String()));
 
 	for (const auto memberId : team->memberIDs)
 	{
@@ -379,17 +374,60 @@ void PlayerContainer::TeamStatusUpdate(TeamData* team)
 
 		if (otherMember == nullptr) continue;
 
-		if (!team->local)
-		{
-			ChatPacketHandler::SendTeamStatus(otherMember, team->leaderID, leader->zoneID, team->lootFlag, 0, leaderName);
-		}
-		else
-		{
-			//ChatPacketHandler::SendTeamStatus(otherMember, LWOOBJID_EMPTY, LWOZONEID(0, 0, 0), 1, 0, u"");
-		}
+		SendTeamStatus(team, otherMember);
 	}
 
 	UpdateTeamsOnWorld(team, false);
+}
+
+void PlayerContainer::SendTeamStatus(TeamData* team, PlayerData* receiver)
+{
+	if (team == nullptr || receiver == nullptr || team->memberIDs.size() < 2) return;
+
+	ChatPacketHandler::SendTeamStatus(receiver, team->lootFlag, GetNameString(team->leaderID), team->leaderID, GetTeamEntries(team, team->leaderID));
+}
+
+std::string PlayerContainer::GetNameString(LWOOBJID playerID)
+{
+	return GeneralUtils::UTF16ToWTF8(GetName(playerID));
+}
+
+std::vector<ChatPacketHandler::TeamMemberEntry> PlayerContainer::GetTeamEntries(TeamData* team, LWOOBJID exclude1, LWOOBJID exclude2)
+{
+	std::vector<ChatPacketHandler::TeamMemberEntry> entries;
+
+	if (team == nullptr) return entries;
+
+	for (const auto memberId : team->memberIDs)
+	{
+		if (memberId == exclude1 || memberId == exclude2) continue;
+
+		ChatPacketHandler::TeamMemberEntry entry;
+		entry.name = GetNameString(memberId);
+		entry.id = memberId;
+		entries.push_back(entry);
+	}
+
+	return entries;
+}
+
+LWOOBJID PlayerContainer::FindTeamMember(TeamData* team, const std::string& name)
+{
+	if (team == nullptr) return LWOOBJID_EMPTY;
+
+	const auto lower = [](std::string s) {
+		std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+		return s;
+	};
+
+	const auto wanted = lower(name);
+
+	for (const auto memberId : team->memberIDs)
+	{
+		if (lower(GetNameString(memberId)) == wanted) return memberId;
+	}
+
+	return LWOOBJID_EMPTY;
 }
 
 void PlayerContainer::UpdateTeamsOnWorld(TeamData* team, bool deleteTeam) 

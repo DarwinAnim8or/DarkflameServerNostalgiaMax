@@ -8,6 +8,7 @@
 #include "dServer.h"
 #include "dLogger.h"
 #include "Database.h"
+#include "CDClientDatabase.h"
 #include "dConfig.h"
 #include "dMessageIdentifiers.h"
 #include "dChatFilter.h"
@@ -15,6 +16,7 @@
 
 #include "PlayerContainer.h"
 #include "ChatPacketHandler.h"
+#include "ChatGuilds.h"
 
 #include "Game.h"
 namespace Game {
@@ -66,6 +68,15 @@ int main(int argc, char** argv) {
 		delete Game::logger;
 		return 0;
 	}
+
+	// Only used for zone names in friend and guild locations.
+	try {
+		CDClientDatabase::Connect("./res/CDServer.sqlite");
+	} catch (CppSQLite3Exception& ex) {
+		Game::logger->Log("ChatServer", "Could not open res/CDServer.sqlite, zones will show as ids: %s\n", ex.errorMessage());
+	}
+
+	ChatGuilds::EnsureTables();
 
 	//Find out the master's IP:
 	std::string masterIP;
@@ -222,16 +233,10 @@ void HandlePacket(Packet* packet) {
 			ChatPacketHandler::HandleTeamStatusRequest(packet);
 			break;
 
-		case MSG_CHAT_ADD_FRIEND_REQUEST:
-			//this involves someone sending the initial request, the response is below, response as in from the other player.
-			//We basically just check to see if this player is online or not and route the packet.
-			ChatPacketHandler::HandleFriendRequest(packet);
-			break;
-
-		case MSG_CHAT_ADD_FRIEND_RESPONSE:
-			//This isn't the response a server sent, rather it is a player's response to a received request.
-			//Here, we'll actually have to add them to eachother's friend lists depending on the response code.
-			ChatPacketHandler::HandleFriendResponse(packet);
+		case MSG_CHAT_ADD_FRIEND:
+			// The alpha has no request/accept handshake: the client sends ADD_FRIEND with a name
+			// and expects an ADD_FRIEND_RESPONSE straight back.
+			ChatPacketHandler::HandleAddFriend(packet);
 			break;
 
 		case MSG_CHAT_REMOVE_FRIEND:
@@ -246,6 +251,16 @@ void HandlePacket(Packet* packet) {
 			//This message is supposed to be echo'd to both the sender and the receiver
 			//BUT: they have to have different responseCodes, so we'll do some of the ol hacky wacky to fix that right up.
 			ChatPacketHandler::HandlePrivateChatMessage(packet);
+			break;
+
+		// The alpha chat box asks for the channel's minimum chat mode before a whisper (46) or a team/guild
+		// line (45) and waits on the answer before the moderation check: no answer leaves it spinning.
+		case MSG_CHAT_REQUEST_MINIMUM_CHAT_MODE:
+			ChatPacketHandler::HandleMinimumChatModeRequest(packet, false);
+			break;
+
+		case MSG_CHAT_REQUEST_MINIMUM_CHAT_MODE_PRIVATE:
+			ChatPacketHandler::HandleMinimumChatModeRequest(packet, true);
 			break;
 
 		case MSG_CHAT_TEAM_INVITE:
@@ -271,7 +286,31 @@ void HandlePacket(Packet* packet) {
 		case MSG_CHAT_TEAM_SET_LOOT:
 			ChatPacketHandler::HandleTeamLootOption(packet);
 			break;
-		
+
+		case MSG_CHAT_GUILD_CREATE: // re-wrapped by the world server from WORLD TMP_GUILD_CREATE
+			ChatGuilds::HandleCreate(packet);
+			break;
+
+		case MSG_CHAT_GUILD_INVITE:
+			ChatGuilds::HandleInvite(packet);
+			break;
+
+		case MSG_CHAT_GUILD_INVITE_RESPONSE:
+			ChatGuilds::HandleInviteResponse(packet);
+			break;
+
+		case MSG_CHAT_GUILD_LEAVE:
+			ChatGuilds::HandleLeave(packet);
+			break;
+
+		case MSG_CHAT_GUILD_KICK:
+			ChatGuilds::HandleKick(packet);
+			break;
+
+		case MSG_CHAT_GUILD_GET_ALL:
+			ChatGuilds::HandleGetAll(packet);
+			break;
+
 		default:
 			Game::logger->Log("ChatServer", "Unknown CHAT id: %i\n", int(packet->data[3]));
 		}
