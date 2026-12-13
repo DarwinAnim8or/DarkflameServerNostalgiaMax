@@ -157,6 +157,18 @@ void SGCannon::OnActivityStateChangeRequest(Entity *self, LWOOBJID senderID, int
             NotifyZone(u"HideScoreBoard");
             NotifyZone(u"ReSetSuperCharge");
             NotifyZone(u"showloadingUI");
+
+            // The Start splash (sgCannonSplash.gfx) sometimes stays on screen but ignores clicks. The hud hides a
+            // widget with _visible=false + hitTestDisable=true and caches its visibility across state switches, and
+            // the splash loads while the zone script pushes "shootinggallery", so that state can come out wrong.
+            // ShowUI calls the widget's show() again (visible, hit testing on, top window). Re-send it twice until
+            // Start arrives; /back is the way out if it still sticks.
+            for (const float delay : { 2.0f, 5.0f }) {
+                self->AddCallbackTimer(delay, [this, self]() {
+                    if (self->GetVar<bool>(GameStartedVariable)) return;
+                    NotifyZone(u"showloadingUI");
+                });
+            }
             
             /*
             GameMessages::SendTeleport(
@@ -174,6 +186,11 @@ void SGCannon::OnActivityStateChangeRequest(Entity *self, LWOOBJID senderID, int
         }
     }
     else if (value1 == 1200) { // play
+        // A re-shown splash could send Start again while a game runs: ignore it then.
+        if (self->GetVar<bool>(GameStartedVariable)) {
+            Game::logger->Log("SGCannon", "Start requested while a game is running, ignored\n");
+            return;
+        }
         CancelSummaryIdleKick(self);
         StartGame(self);
     }
