@@ -2,6 +2,7 @@
 #include "GameMessages.h"
 #include "MissionComponent.h"
 #include "Character.h"
+#include "EntityManager.h"
 
 void NsGetFactionMissionServer::OnRespondToMission(Entity* self, int missionID, Entity* player, int reward)
 {
@@ -46,11 +47,21 @@ void NsGetFactionMissionServer::OnRespondToMission(Entity* self, int missionID, 
 			player->GetCharacter()->SetPlayerFlag(flagID, true);
 		}
 
-		MissionComponent* mis = static_cast<MissionComponent*>(player->GetComponent(COMPONENT_TYPE_MISSION));
+		// Alpha: while the reward dialog is still open, the client adds the selected choice reward to its own
+		// inventory again for every mission that reaches REWARDING. Completing both faction missions in the same
+		// tick as 474 showed 3 helmets (the database had 1). Wait until the dialog has closed.
+		const auto playerID = player->GetObjectID();
+		self->AddCallbackTimer(1.5f, [playerID, factionMissions]() {
+			auto* player = EntityManager::Instance()->GetEntity(playerID);
+			if (player == nullptr) return;
 
-		for (int mission : factionMissions) {
-			mis->AcceptMission(mission);
-			mis->CompleteMission(mission);
-		}
+			auto* mis = static_cast<MissionComponent*>(player->GetComponent(COMPONENT_TYPE_MISSION));
+			if (mis == nullptr) return;
+
+			for (int mission : factionMissions) {
+				mis->AcceptMission(mission);
+				mis->CompleteMission(mission);
+			}
+		});
 	}
 }
