@@ -385,7 +385,9 @@ void RebuildComponent::StartRebuild(Entity* user) {
 		GameMessages::SendEnableRebuild(m_Parent, true, false, false, eFailReason::REASON_NOT_GIVEN, 0.0f, user->GetObjectID());
 
 		m_State = eRebuildState::REBUILD_BUILDING;
-		
+
+		GameMessages::SendPlayAnimation(user, u"generic-build");
+
 		EntityManager::Instance()->SerializeEntity(m_Parent);
 
 		auto* movingPlatform = m_Parent->GetComponent<MovingPlatformComponent>();
@@ -432,6 +434,7 @@ void RebuildComponent::CompleteRebuild(Entity* user) {
 
 	GameMessages::SendPlayFXEffect(m_Parent, 507, u"create", "BrickFadeUpVisCompleteEffect", LWOOBJID_EMPTY, 0.4f, 1.0f, true);
 	GameMessages::SendTerminateInteraction(user->GetObjectID(), eTerminateType::FROM_INTERACTION, m_Parent->GetObjectID());
+	GameMessages::SendPlayAnimation(user, u"cheer");
 
 	// Removes extra item requirements, isn't live accurate.
 	// In live, all items were removed at the start of the quickbuild, then returned if it was cancelled.
@@ -494,7 +497,7 @@ void RebuildComponent::ResetRebuild(bool failed) {
 		GameMessages::SendEnableRebuild(m_Parent, false, false, failed, eFailReason::REASON_NOT_GIVEN, m_ResetTime, builder->GetObjectID());
 
 		if (failed) {
-			GameMessages::SendPlayAnimation(builder, u"rebuild-fail");
+			GameMessages::SendPlayAnimation(builder, u"failed-build");
 		}
 	}
 
@@ -553,6 +556,10 @@ void RebuildComponent::CancelRebuild(Entity* entity, eFailReason failReason, boo
 
 	if (entity == nullptr) {
 		return;
+	}
+
+	if (failReason == eFailReason::REASON_OUT_OF_IMAGINATION) {
+		GameMessages::SendPlayAnimation(entity, u"failed-build");
 	}
 
 	CharacterComponent* characterComponent = entity->GetComponent<CharacterComponent>();

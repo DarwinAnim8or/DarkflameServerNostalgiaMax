@@ -70,6 +70,7 @@
 #include "PropertySelectQueryProperty.h"
 #include "TradingManager.h"
 #include "NsJonnyFlagMissionServer.h"
+#include "ExhibitModeration.h"
 
 void GameMessages::SendFireEventClientSide(const LWOOBJID& objectID, const SystemAddress& sysAddr, std::u16string args, const LWOOBJID& object, int64_t param1, int param2, const LWOOBJID& sender) {
 	CBITSTREAM
@@ -6206,24 +6207,6 @@ static std::u16string Wtf8ToUtf16(const std::string& name) {
 	return out;
 }
 
-static void EnsureExhibitModelsTable() {
-	static bool done = false;
-	if (done) return;
-	try {
-		auto* ensure = Database::CreatePreppedStmt(
-			"CREATE TABLE IF NOT EXISTS `exhibit_models` ("
-			"`exhibit_instance` VARCHAR(64) NOT NULL PRIMARY KEY,"
-			"`blueprint_id` BIGINT UNSIGNED NOT NULL,"
-			"`character_id` INT NOT NULL DEFAULT 0,"
-			"`placed_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP)");
-		ensure->execute();
-		delete ensure;
-		done = true;
-	} catch (sql::SQLException& e) {
-		Game::logger->Log("GameMessages", "EnsureExhibitModelsTable failed: %s\n", e.what());
-	}
-}
-
 void GameMessages::HandleExhibitPlacement(Entity* player, Entity* exhibit, LWOOBJID itemToUse, const SystemAddress& sysAddr) {
 	// Shared by RequestUseItemOnTarget (545, target in payload) and OldUseItemOn (656, target = the exhibit
 	// entity the GM is addressed to): validate the item, remember which blueprint the exhibit instance
@@ -6245,21 +6228,9 @@ void GameMessages::HandleExhibitPlacement(Entity* player, Entity* exhibit, LWOOB
 	Game::logger->Log("GameMessages", "ExhibitPlacement: placing blueprint %llu on exhibit %llu (%s)\n",
 		blueprintSubKey, exhibit->GetObjectID(), instanceName.c_str());
 
-	EnsureExhibitModelsTable();
-
-	// Persist "blueprint X is displayed on exhibit instance Y" (survives relog / zone reload).
-	try {
-		auto* upsert = Database::CreatePreppedStmt(
-			"INSERT INTO `exhibit_models`(`exhibit_instance`, `blueprint_id`, `character_id`) VALUES (?,?,?) "
-			"ON DUPLICATE KEY UPDATE `blueprint_id` = VALUES(`blueprint_id`), `character_id` = VALUES(`character_id`)");
-		upsert->setString(1, instanceName);
-		upsert->setUInt64(2, ugcId);
-		upsert->setInt(3, player->GetCharacter() != nullptr ? player->GetCharacter()->GetID() : 0);
-		upsert->execute();
-		delete upsert;
-	} catch (sql::SQLException& e) {
-		Game::logger->Log("GameMessages", "ExhibitPlacement: persist failed: %s\n", e.what());
-	}
+	// Persist "blueprint X is displayed on exhibit instance Y" (survives relog / zone reload). Unless the player is a
+	// moderator (or exhibit_moderation=0), it waits for approval and only the player sees it until then.
+	const bool live = ExhibitModeration::Place(instanceName, ugcId, player);
 
 	SendExhibitPlacementResponse(exhibit->GetObjectID(), 0, sysAddr); // 0 = UGG_EP_OK
 
@@ -6275,19 +6246,15 @@ void GameMessages::HandleExhibitPlacement(Entity* player, Entity* exhibit, LWOOB
 	}
 
 	// Model list for the exhibit: one candidate, the placed blueprint.
-	std::u16string modelName = u"";
-	try {
-		auto* stmt = Database::CreatePreppedStmt("SELECT `filename` FROM `ugc` WHERE `id` = ? LIMIT 1;");
-		stmt->setUInt64(1, ugcId);
-		auto* res = stmt->executeQuery();
-		if (res->next()) modelName = Wtf8ToUtf16(res->getString(1));
-		delete res;
-		delete stmt;
-	} catch (sql::SQLException& e) {
-		Game::logger->Log("GameMessages", "ExhibitPlacement: ugc lookup failed: %s\n", e.what());
+	uint64_t shownSubKey = 0;
+	std::u16string modelName;
+	ExhibitModeration::Lookup(instanceName, player, false, shownSubKey, modelName);
+	if (live) {
+		SendExhibitModelQueryResponse(exhibit->GetObjectID(), shownSubKey, modelName, UNASSIGNED_SYSTEM_ADDRESS, true);
+	} else {
+		SendExhibitModelQueryResponse(exhibit->GetObjectID(), shownSubKey, modelName, sysAddr, false);
+		ChatPackets::SendSystemMessage(sysAddr, u"Your model is waiting for a moderator. Other players will see it once it is approved.");
 	}
-
-	SendExhibitModelQueryResponse(exhibit->GetObjectID(), blueprintSubKey, modelName, UNASSIGNED_SYSTEM_ADDRESS, true);
 }
 
 void GameMessages::HandleOldUseItemOn(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr) {
@@ -6332,26 +6299,11 @@ void GameMessages::HandleExhibitQueryCurrentModel(Entity* exhibit, const SystemA
 	if (exhibit == nullptr) return;
 	const std::string instanceName = exhibit->GetVarAsString(u"exhibit_instance_name");
 
-	EnsureExhibitModelsTable();
-
+	// The approved model, or the asking player's own pending one. An exhibit that was cleared (row, no model) gets an
+	// empty list so a model shown before disappears; one that never had a row is left as the level made it.
 	uint64_t blueprintSubKey = 0;
-	std::u16string modelName = u"";
-	try {
-		auto* stmt = Database::CreatePreppedStmt(
-			"SELECT m.`blueprint_id`, u.`filename` FROM `exhibit_models` m LEFT JOIN `ugc` u ON u.`id` = m.`blueprint_id` WHERE m.`exhibit_instance` = ? LIMIT 1;");
-		stmt->setString(1, instanceName);
-		auto* res = stmt->executeQuery();
-		if (res->next()) {
-			blueprintSubKey = res->getUInt64(1) | (1ULL << 32) | (1ULL << 60); // restore the flag bits used as subkey
-			modelName = Wtf8ToUtf16(res->getString(2));
-		}
-		delete res;
-		delete stmt;
-	} catch (sql::SQLException& e) {
-		Game::logger->Log("GameMessages", "ExhibitQueryCurrentModel: DB error: %s\n", e.what());
-	}
-
-	if (blueprintSubKey == 0) return; // nothing displayed on this exhibit yet
+	std::u16string modelName;
+	if (!ExhibitModeration::Lookup(instanceName, Player::GetPlayer(sysAddr), false, blueprintSubKey, modelName)) return;
 	SendExhibitModelQueryResponse(exhibit->GetObjectID(), blueprintSubKey, modelName, sysAddr, false);
 }
 
@@ -6359,7 +6311,9 @@ void GameMessages::SendExhibitModelQueryResponse(LWOOBJID exhibitId, uint64_t bl
 	// Alpha ExhibitModelQueryResponse (643, Serialize 0x00b471f0): 5 u32 header counts, u32 element count,
 	// then per element (stride 0x1a8) the field list from reference_only/gamemessages/serialization/0500-0749.md.
 	// The client (FUN_00c98bf0) stores the counts, copies the vector, and spawns the display model with
-	// u_subkey = element e1 when the pending/current model ids differ.
+	// u_subkey = element e1 when the pending/current model ids differ. Every response first removes the shown model
+	// (LWOExhibitComponent::removeModel, 0x00c97860) and spawns one only if the vector is not empty, so
+	// blueprintSubKey 0 sends an empty list, which clears the pedestal.
 	const auto writeWString = [](RakNet::BitStream& bs, const std::u16string& s) {
 		bs.Write(static_cast<uint32_t>(s.size()));
 		for (size_t i = 0; i < s.size(); ++i) bs.Write(static_cast<uint16_t>(s[i]));
@@ -6369,12 +6323,17 @@ void GameMessages::SendExhibitModelQueryResponse(LWOOBJID exhibitId, uint64_t bl
 	CMSGHEADER;
 	bitStream.Write(exhibitId);
 	bitStream.Write(static_cast<uint16_t>(GAME_MSG::GAME_MSG_EXHIBIT_MODEL_QUERY_RESPONSE));
-	bitStream.Write<uint32_t>(1); // header count 1 ("mine" models; exhibit_include_models_mine=1)
+	const bool empty = blueprintSubKey == 0;
+	bitStream.Write<uint32_t>(empty ? 0 : 1); // header count 1 ("mine" models; exhibit_include_models_mine=1)
 	bitStream.Write<uint32_t>(0);
 	bitStream.Write<uint32_t>(0);
 	bitStream.Write<uint32_t>(0);
 	bitStream.Write<uint32_t>(0);
-	bitStream.Write<uint32_t>(1); // element count
+	bitStream.Write<uint32_t>(empty ? 0 : 1); // element count
+	if (empty) {
+		Game::server->Send(&bitStream, broadcast ? UNASSIGNED_SYSTEM_ADDRESS : sysAddr, broadcast);
+		return;
+	}
 	// element (stride 0x1a8):
 	bitStream.Write<LWOOBJID>(blueprintSubKey); // e1 +0x00: blueprint id, used as u_subkey of the display model
 	bitStream.Write<uint32_t>(0);                // e2 +0x08
@@ -6409,8 +6368,7 @@ void GameMessages::SendExhibitModelQueryResponse(LWOOBJID exhibitId, uint64_t bl
 	writeWString(bitStream, u"");                // e27 +0x178
 	bitStream.Write(false);                      // e28 +0x1a0 bit
 	bitStream.Write<uint32_t>(0);                // e29 +0x1a4
-	if (broadcast) SEND_PACKET_BROADCAST;
-	SEND_PACKET;
+	Game::server->Send(&bitStream, broadcast ? UNASSIGNED_SYSTEM_ADDRESS : sysAddr, broadcast);
 }
 
 void GameMessages::SendExhibitPlacementResponse(LWOOBJID exhibitId, uint32_t result, const SystemAddress& sysAddr) {
@@ -6676,10 +6634,7 @@ void GameMessages::HandleRemoveItemFromInventory(RakNet::BitStream* inStream, En
 					del->setUInt64(1, ugcId);
 					del->execute();
 					delete del;
-					auto* delEx = Database::CreatePreppedStmt("DELETE FROM `exhibit_models` WHERE `blueprint_id` = ?;");
-					delEx->setUInt64(1, ugcId);
-					delEx->execute();
-					delete delEx;
+					ExhibitModeration::OnBlueprintDeleted(ugcId);
 					Game::logger->Log("GameMessages", "RemoveItemFromInventory: deleted ugc row %llu + exhibit refs\n", ugcId);
 				} catch (sql::SQLException& e) {
 					Game::logger->Log("GameMessages", "RemoveItemFromInventory: DB error: %s\n", e.what());

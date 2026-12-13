@@ -181,6 +181,7 @@ endif(WIN32)
 include_directories(${PROJECT_SOURCE_DIR}/thirdparty/tinyxml2/)
 include_directories(${PROJECT_SOURCE_DIR}/thirdparty/recastnavigation/Recast/Include)
 include_directories(${PROJECT_SOURCE_DIR}/thirdparty/recastnavigation/Detour/Include)
+include_directories(${PROJECT_SOURCE_DIR}/thirdparty/recastnavigation/DetourCrowd/Include)
 include_directories(${ZLIB_INCLUDE_DIRS})
 
 # Bcrypt
@@ -288,6 +289,7 @@ GLOB SOURCES_DETOUR
 LIST_DIRECTORIES false
 RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
 ${PROJECT_SOURCE_DIR}/thirdparty/recastnavigation/Detour/Source/*.cpp
+${PROJECT_SOURCE_DIR}/thirdparty/recastnavigation/DetourCrowd/Source/*.cpp
 )
 
 # Source Code for tinyxml2
