@@ -290,22 +290,10 @@ void InventoryComponent::AddItem(
 
 			outOfSpace += size;
 
-			switch (sourceType)
+			// Alpha has no mail: overflow always drops at the player's feet.
+			for (size_t i = 0; i < size; i++)
 			{
-			case 0:
-				player->SendMail(LWOOBJID_EMPTY, "Darkflame Universe", "Lost Reward", "You received an item and didn&apos;t have room for it.", lot, size);
-				break;
-
-			case 1:
-				for (size_t i = 0; i < size; i++)
-				{
-					GameMessages::SendDropClientLoot(this->m_Parent, this->m_Parent->GetObjectID(), lot, 0, this->m_Parent->GetPosition(), 1);
-				}
-				
-				break;
-			
-			default:
-				break;
+				GameMessages::SendDropClientLoot(this->m_Parent, this->m_Parent->GetObjectID(), lot, 0, this->m_Parent->GetPosition(), 1);
 			}
 
 			continue;

@@ -84,7 +84,7 @@ public:
      * @param isModMoveAndEquip equips the item
      * @param subKey optional sub ID of a related object, used by pets
      * @param inventorySourceType if the inventory was moved, the source inventory
-     * @param sourceType the source of the item, used to determine if the item is dropped or mailed if the inventory is full
+     * @param sourceType the source of the item, used to no longer affects overflow: items that don't fit are always dropped (alpha has no mail)
      * @param bound whether this item is bound
      * @param preferredSlot the preferred slot to store this item
      */
