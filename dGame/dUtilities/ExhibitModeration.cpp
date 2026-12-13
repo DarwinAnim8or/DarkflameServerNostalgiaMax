@@ -145,7 +145,12 @@ void ExhibitModeration::EnsureTable() {
 			"`placed_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,"
 			"`pending_blueprint_id` BIGINT UNSIGNED NOT NULL DEFAULT 0,"
 			"`pending_character_id` INT NOT NULL DEFAULT 0,"
-			"`pending_at` TIMESTAMP NULL DEFAULT NULL)");
+			"`pending_at` TIMESTAMP NULL DEFAULT NULL,"
+			// written by NexusDashboard-Alpha's AI pre-screen (migrations/dlu/8_exhibit_ai_review.sql)
+			"`ai_checked_blueprint` BIGINT UNSIGNED NOT NULL DEFAULT 0,"
+			"`ai_verdict` VARCHAR(16) NULL DEFAULT NULL,"
+			"`ai_reason` TEXT NULL,"
+			"`ai_checked_at` TIMESTAMP NULL DEFAULT NULL)");
 		ensure->execute();
 		delete ensure;
 		done = true;

@@ -6253,7 +6253,7 @@ void GameMessages::HandleExhibitPlacement(Entity* player, Entity* exhibit, LWOOB
 		SendExhibitModelQueryResponse(exhibit->GetObjectID(), shownSubKey, modelName, UNASSIGNED_SYSTEM_ADDRESS, true);
 	} else {
 		SendExhibitModelQueryResponse(exhibit->GetObjectID(), shownSubKey, modelName, sysAddr, false);
-		ChatPackets::SendSystemMessage(sysAddr, u"Your model is waiting for a moderator. Other players will see it once it is approved.");
+		ChatPackets::SendSystemMessage(sysAddr, u"Your model is being reviewed. Other players will see it once it passes.");
 	}
 }
 
