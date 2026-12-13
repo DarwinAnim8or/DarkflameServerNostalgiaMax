@@ -2,7 +2,10 @@
 #include "dpEntity.h"
 #include "dpGrid.h"
 #include "DetourCommon.h"
+#include "DetourCrowd.h"
+#include "NiPoint3.h"
 
+#include <cstring>
 #include <fstream>
 #include <string>
 
@@ -25,7 +28,10 @@ void dpWorld::Initialize(unsigned int zoneID) {
 	Game::logger->Log("dpWorld", "Physics world initialized!\n");
 
 	if (ShouldLoadNavmesh(zoneID)) {
-		if (LoadNavmeshByZoneID(zoneID)) Game::logger->Log("dpWorld", "Loaded navmesh!\n");
+		if (LoadNavmeshByZoneID(zoneID)) {
+			Game::logger->Log("dpWorld", "Loaded navmesh!\n");
+			InitializeCrowd();
+		}
 		else Game::logger->Log("dpWorld", "Error(s) occurred during navmesh load.\n");
 	}
 	else Game::logger->Log("dpWorld", "No navmesh file for zone %i\n", zoneID);
@@ -45,6 +51,8 @@ dpWorld::~dpWorld() {
 }
 
 void dpWorld::StepWorld(float deltaTime) {
+	UpdateCrowd(deltaTime);
+
 	if (m_Grid) { 
 		m_Grid->Update(deltaTime); 
 		return; 
@@ -123,10 +131,14 @@ void dpWorld::RecastCleanup() {
 	dtFreeNavMesh(m_navMesh);
 	m_navMesh = 0;
 
+	dtFreeCrowd(m_Crowd);
+	m_Crowd = nullptr;
+
 	dtFreeNavMeshQuery(m_navQuery);
 	m_navQuery = 0;
 
 	if (m_ctx) delete m_ctx;
+	m_ctx = nullptr;
 }
 
 bool dpWorld::LoadNavmeshByZoneID(unsigned int zoneID) {
@@ -361,4 +373,129 @@ std::vector<NiPoint3> dpWorld::GetPath(const NiPoint3& startPos, const NiPoint3&
 	}
 
 	return path;
+}
+
+
+static float ConfigFloat(const std::string& key, float fallback) {
+	const auto value = Game::config->GetValue(key);
+	if (value.empty()) return fallback;
+	try { return std::stof(value); } catch (...) { return fallback; }
+}
+
+void dpWorld::InitializeCrowd() {
+	if (m_navMesh == nullptr || ConfigFloat("ai_crowd_enabled", 1.0f) == 0.0f) return;
+
+	const int maxAgents = static_cast<int>(ConfigFloat("ai_crowd_max_agents", 256.0f));
+	m_CrowdAgentRadius = ConfigFloat("ai_crowd_agent_radius", 1.0f);
+	m_CrowdAgentHeight = ConfigFloat("ai_crowd_agent_height", 4.0f);
+	if (maxAgents <= 0 || m_CrowdAgentRadius <= 0.0f) return;
+
+	m_Crowd = dtAllocCrowd();
+	if (m_Crowd == nullptr || !m_Crowd->init(maxAgents, m_CrowdAgentRadius, m_navMesh)) {
+		Game::logger->Log("dpWorld", "DetourCrowd init failed, AI keeps plain navmesh paths\n");
+		dtFreeCrowd(m_Crowd);
+		m_Crowd = nullptr;
+		return;
+	}
+
+	// Same presets as the Recast demo: 0 low .. 3 high quality avoidance. Agents use preset 1 (medium).
+	dtObstacleAvoidanceParams params;
+	memcpy(&params, m_Crowd->getObstacleAvoidanceParams(0), sizeof(dtObstacleAvoidanceParams));
+	params.velBias = 0.5f;
+	params.adaptiveDivs = 5;
+	params.adaptiveRings = 2;
+	params.adaptiveDepth = 1;
+	m_Crowd->setObstacleAvoidanceParams(0, &params);
+	params.adaptiveDivs = 5;
+	params.adaptiveRings = 2;
+	params.adaptiveDepth = 2;
+	m_Crowd->setObstacleAvoidanceParams(1, &params);
+
+	Game::logger->Log("dpWorld", "DetourCrowd ready (%i agents, radius %.2f)\n", maxAgents, m_CrowdAgentRadius);
+}
+
+int dpWorld::AddCrowdAgent(const NiPoint3& position, float maxSpeed, NiPoint3& snapped) {
+	if (m_Crowd == nullptr) return -1;
+
+	// The crowd's own placement search is only ~2 radii wide; snap with the same wide extents GetPath uses so
+	// spawners that sit a little above or beside the mesh still get an agent.
+	float pos[3] = { position.x, position.y, position.z };
+	float extents[3] = { 8.0f, 8.0f, 8.0f };
+	dtPolyRef ref = 0;
+	float nearest[3] = {};
+	const dtQueryFilter* filter = m_Crowd->getFilter(0);
+	if (dtStatusFailed(m_navQuery->findNearestPoly(pos, extents, filter, &ref, nearest)) || ref == 0) return -1;
+
+	dtCrowdAgentParams params{};
+	params.radius = m_CrowdAgentRadius;
+	params.height = m_CrowdAgentHeight;
+	params.maxSpeed = maxSpeed;
+	params.maxAcceleration = maxSpeed * 8.0f;
+	params.collisionQueryRange = m_CrowdAgentRadius * 12.0f;
+	params.pathOptimizationRange = m_CrowdAgentRadius * 30.0f;
+	params.separationWeight = 2.0f;
+	params.updateFlags = DT_CROWD_ANTICIPATE_TURNS | DT_CROWD_OBSTACLE_AVOIDANCE | DT_CROWD_SEPARATION
+		| DT_CROWD_OPTIMIZE_VIS | DT_CROWD_OPTIMIZE_TOPO;
+	params.obstacleAvoidanceType = 1;
+	params.queryFilterType = 0;
+
+	const int index = m_Crowd->addAgent(nearest, &params);
+	if (index < 0) return -1;
+
+	snapped = NiPoint3(nearest[0], nearest[1], nearest[2]);
+	return index;
+}
+
+void dpWorld::RemoveCrowdAgent(int index) {
+	if (m_Crowd == nullptr || index < 0) return;
+	m_Crowd->removeAgent(index);
+}
+
+bool dpWorld::SetCrowdAgentTarget(int index, const NiPoint3& target) {
+	if (m_Crowd == nullptr || index < 0) return false;
+
+	float pos[3] = { target.x, target.y, target.z };
+	float extents[3] = { 32.0f, 32.0f, 32.0f };
+	dtPolyRef ref = 0;
+	float nearest[3] = {};
+	const dtQueryFilter* filter = m_Crowd->getFilter(0);
+	if (dtStatusFailed(m_navQuery->findNearestPoly(pos, extents, filter, &ref, nearest)) || ref == 0) return false;
+
+	return m_Crowd->requestMoveTarget(index, ref, nearest);
+}
+
+void dpWorld::ResetCrowdAgentTarget(int index) {
+	if (m_Crowd == nullptr || index < 0) return;
+	m_Crowd->resetMoveTarget(index);
+
+	// resetMoveTarget only clears the desired velocity, so the agent would coast a little; AI stops are instant.
+	dtCrowdAgent* agent = m_Crowd->getEditableAgent(index);
+	if (agent != nullptr) {
+		dtVset(agent->vel, 0.0f, 0.0f, 0.0f);
+		dtVset(agent->nvel, 0.0f, 0.0f, 0.0f);
+		dtVset(agent->dvel, 0.0f, 0.0f, 0.0f);
+	}
+}
+
+void dpWorld::SetCrowdAgentMaxSpeed(int index, float maxSpeed) {
+	if (m_Crowd == nullptr || index < 0) return;
+	const dtCrowdAgent* agent = m_Crowd->getAgent(index);
+	if (agent == nullptr || !agent->active || agent->params.maxSpeed == maxSpeed) return;
+
+	dtCrowdAgentParams params = agent->params;
+	params.maxSpeed = maxSpeed;
+	params.maxAcceleration = maxSpeed * 8.0f;
+	m_Crowd->updateAgentParameters(index, &params);
+}
+
+const dtCrowdAgent* dpWorld::GetCrowdAgent(int index) const {
+	if (m_Crowd == nullptr || index < 0) return nullptr;
+	const dtCrowdAgent* agent = m_Crowd->getAgent(index);
+	return agent != nullptr && agent->active ? agent : nullptr;
+}
+
+void dpWorld::UpdateCrowd(float deltaTime) {
+	if (m_Crowd == nullptr || m_Crowd->getAgentCount() == 0 || deltaTime <= 0.0f) return;
+	// A long hitch would teleport agents through walls in one integrate step.
+	m_Crowd->update(deltaTime > 0.1f ? 0.1f : deltaTime, nullptr);
 }

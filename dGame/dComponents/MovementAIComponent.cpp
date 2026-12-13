@@ -1,5 +1,6 @@
 ﻿#include "MovementAIComponent.h"
 
+#include <algorithm>
 #include <utility>
 #include <cmath>
 
@@ -9,6 +10,8 @@
 #include "dpWorld.h"
 #include "EntityManager.h"
 #include "SimplePhysicsComponent.h"
+#include "DetourCrowd.h"
+#include "DetourNavMeshQuery.h"
 
 std::map<LOT, float> MovementAIComponent::m_PhysicsSpeedCache = {};
 
@@ -39,7 +42,9 @@ MovementAIComponent::MovementAIComponent(Entity* parent, MovementAIInfo info) : 
 	m_LockRotation = false;
 }
 
-MovementAIComponent::~MovementAIComponent() = default;
+MovementAIComponent::~MovementAIComponent() {
+	ReleaseCrowdAgent();
+}
 
 void MovementAIComponent::Update(const float deltaTime) {
 	if (m_Interrupted)
@@ -60,6 +65,13 @@ void MovementAIComponent::Update(const float deltaTime) {
 		{
 			m_Interrupted = false;
 		}
+
+		return;
+	}
+
+	if (m_CrowdAgent >= 0)
+	{
+		UpdateCrowd(deltaTime);
 
 		return;
 	}
@@ -151,6 +163,8 @@ void MovementAIComponent::Update(const float deltaTime) {
 			// We have reached our final waypoint
 			Stop();
 
+			m_ScriptedPath = false;
+
 			if (m_PathFinishedCallback) {
 				const auto callback = m_PathFinishedCallback;
 				callback();
@@ -208,7 +222,7 @@ NiPoint3 MovementAIComponent::ApproximateLocation() const
 {
 	auto source = GetCurrentPosition();
 	
-	if (m_Done)
+	if (m_Done || m_CrowdAgent >= 0) // The crowd moves the entity every frame, so its position is already current.
 	{
 		return source;
 	}
@@ -234,6 +248,8 @@ NiPoint3 MovementAIComponent::ApproximateLocation() const
 bool MovementAIComponent::Warp(const NiPoint3& point) 
 {
 	Stop();
+
+	ReleaseCrowdAgent(); // Re-placed at the new spot on the next SetDestination.
 	
 	NiPoint3 destination = point;
 
@@ -271,6 +287,16 @@ void MovementAIComponent::Stop()
 		return;
 	}
 
+	if (m_CrowdAgent >= 0)
+	{
+		dpWorld::Instance().ResetCrowdAgentTarget(m_CrowdAgent);
+
+		m_LastSentVelocity = NiPoint3::ZERO;
+		m_LastSentPosition = GetCurrentPosition();
+		m_CrowdSyncTimer = 0.5f;
+		m_CrowdSinceSync = 0.0f;
+	}
+
 	SetPosition(ApproximateLocation());
 
 	SetVelocity(NiPoint3::ZERO);
@@ -291,6 +317,8 @@ void MovementAIComponent::Stop()
 void MovementAIComponent::PullToPoint(const NiPoint3& point)
 {
 	Stop();
+
+	ReleaseCrowdAgent();
 	
 	m_Interrupted = true;
 	m_PullPoint = point;
@@ -298,6 +326,20 @@ void MovementAIComponent::PullToPoint(const NiPoint3& point)
 
 void MovementAIComponent::SetPath(std::vector<NiPoint3> path) 
 {
+	if (path.empty())
+	{
+		return;
+	}
+
+	// Scripted routes may leave the navmesh on purpose: walk them waypoint by waypoint as before.
+	if (m_CrowdAgent >= 0)
+	{
+		Stop();
+		ReleaseCrowdAgent();
+	}
+
+	m_ScriptedPath = true;
+
 	std::reverse(path.begin(), path.end());
 
 	for (const auto& point : path)
@@ -436,6 +478,34 @@ void MovementAIComponent::SetDestination(const NiPoint3& value)
 		return;
 	}*/
 
+	if (CanUseCrowd() && (m_CrowdAgent >= 0 || AcquireCrowdAgent()))
+	{
+		auto& world = dpWorld::Instance();
+
+		world.SetCrowdAgentMaxSpeed(m_CrowdAgent, GetCrowdMaxSpeed());
+
+		// Combat AI re-sends the target every half second; the crowd is already steering there.
+		if (!m_Done && Vector3::DistanceSquared(value, m_CrowdTarget) < 0.5f * 0.5f)
+		{
+			return;
+		}
+
+		if (!world.SetCrowdAgentTarget(m_CrowdAgent, value)) // No navmesh near the target, same as an empty path
+		{
+			return;
+		}
+
+		m_CrowdTarget = value;
+		m_CrowdStallTimer = 0;
+		m_CurrentPath = { GetCurrentPosition(), value };
+		m_PathIndex = 0;
+		m_TotalTime = m_Timer = 0;
+		m_CurrentSpeed = m_Speed;
+		m_Done = false;
+
+		return;
+	}
+
 	const auto location = ApproximateLocation();
 
 	if (!AtFinalWaypoint())
@@ -555,4 +625,223 @@ void MovementAIComponent::SetLockRotation(bool value)
 bool MovementAIComponent::GetLockRotation() const
 {
 	return m_LockRotation;
+}
+
+bool MovementAIComponent::CanUseCrowd() const
+{
+	return dpWorld::Instance().HasCrowd()
+		&& !m_ScriptedPath
+		&& m_Parent->GetComponent<BaseCombatAIComponent>() != nullptr;
+}
+
+float MovementAIComponent::GetCrowdMaxSpeed() const
+{
+	return m_Speed * m_BaseSpeed;
+}
+
+bool MovementAIComponent::AcquireCrowdAgent()
+{
+	if (m_CrowdAgent >= 0)
+	{
+		return true;
+	}
+
+	auto& world = dpWorld::Instance();
+
+	const auto position = GetCurrentPosition();
+
+	NiPoint3 snapped;
+
+	const auto index = world.AddCrowdAgent(position, GetCrowdMaxSpeed(), snapped);
+
+	if (index < 0)
+	{
+		return false;
+	}
+
+	// Spawned somewhere the navmesh does not cover (a ledge, a building): keep the old pathing for this one.
+	const auto dx = snapped.x - position.x;
+	const auto dz = snapped.z - position.z;
+
+	if (dx * dx + dz * dz > 3 * 3 || std::abs(snapped.y - position.y) > 3)
+	{
+		world.RemoveCrowdAgent(index);
+
+		return false;
+	}
+
+	m_CrowdAgent = index;
+
+	SetPosition(snapped);
+
+	m_LastCrowdPosition = snapped;
+	m_LastSentPosition = snapped;
+	m_LastSentVelocity = NiPoint3::ZERO;
+	m_CrowdSyncTimer = 0;
+	m_CrowdSinceSync = 0;
+	m_CrowdStallTimer = 0;
+
+	return true;
+}
+
+void MovementAIComponent::ReleaseCrowdAgent()
+{
+	if (m_CrowdAgent < 0)
+	{
+		return;
+	}
+
+	dpWorld::Instance().RemoveCrowdAgent(m_CrowdAgent);
+
+	m_CrowdAgent = -1;
+}
+
+void MovementAIComponent::UpdateCrowd(const float deltaTime)
+{
+	auto& world = dpWorld::Instance();
+
+	const auto* agent = world.GetCrowdAgent(m_CrowdAgent);
+
+	if (agent == nullptr || m_Parent->GetIsDead())
+	{
+		// Dead enemies must not keep blocking the living ones.
+		Stop();
+		ReleaseCrowdAgent();
+
+		return;
+	}
+
+	// Something other than the crowd moved us (warp, knockback, a script): put the agent where the entity is.
+	if (Vector3::DistanceSquared(GetCurrentPosition(), m_LastCrowdPosition) > 0.5f * 0.5f)
+	{
+		const auto wasMoving = !m_Done;
+		const auto target = m_CrowdTarget;
+
+		ReleaseCrowdAgent();
+
+		if (!AcquireCrowdAgent())
+		{
+			m_Done = true;
+			m_CurrentPath = {};
+			SetVelocity(NiPoint3::ZERO);
+			EntityManager::Instance()->SerializeEntity(m_Parent);
+
+			return;
+		}
+
+		if (wasMoving && !world.SetCrowdAgentTarget(m_CrowdAgent, target))
+		{
+			Stop();
+		}
+
+		return;
+	}
+
+	world.SetCrowdAgentMaxSpeed(m_CrowdAgent, GetCrowdMaxSpeed());
+
+	const NiPoint3 position(agent->npos[0], agent->npos[1], agent->npos[2]);
+
+	if (Vector3::DistanceSquared(position, m_LastCrowdPosition) > 0.0001f)
+	{
+		SetPosition(position);
+
+		m_LastCrowdPosition = position;
+	}
+
+	m_CrowdSinceSync += deltaTime;
+	m_CrowdSyncTimer -= deltaTime;
+
+	if (m_Done)
+	{
+		// Idle agents still get nudged aside by passing ones; tell clients when that adds up.
+		if (Vector3::DistanceSquared(position, m_LastSentPosition) > 0.5f * 0.5f && m_CrowdSinceSync >= 0.25f)
+		{
+			m_LastSentPosition = position;
+			m_CrowdSinceSync = 0;
+
+			EntityManager::Instance()->SerializeEntity(m_Parent);
+		}
+
+		return;
+	}
+
+	// Arrival checks
+	auto arrived = false;
+	auto reachedGoal = false;
+
+	if (m_HaltDistance > 0 && Vector3::DistanceSquared(position, m_CrowdTarget) < m_HaltDistance * m_HaltDistance)
+	{
+		arrived = true; // Prevent us from hugging the target
+	}
+	else if (agent->targetState == DT_CROWDAGENT_TARGET_FAILED)
+	{
+		arrived = true; // No path at all
+	}
+	else if (agent->targetState == DT_CROWDAGENT_TARGET_VALID && agent->state == DT_CROWDAGENT_STATE_WALKING)
+	{
+		// The last corner carries the END flag once the corridor reaches the goal (or the closest reachable point).
+		if (agent->ncorners == 0)
+		{
+			arrived = reachedGoal = true;
+		}
+		else if ((agent->cornerFlags[agent->ncorners - 1] & DT_STRAIGHTPATH_END) != 0)
+		{
+			const auto* corner = &agent->cornerVerts[(agent->ncorners - 1) * 3];
+			const auto dx = corner[0] - position.x;
+			const auto dz = corner[2] - position.z;
+			const auto arriveRadius = world.GetCrowdAgentRadius() * 0.75f;
+
+			if (dx * dx + dz * dz < arriveRadius * arriveRadius)
+			{
+				arrived = reachedGoal = true;
+			}
+		}
+
+		// Wedged against other agents or a partial path's dead end
+		const auto speedSquared = agent->vel[0] * agent->vel[0] + agent->vel[2] * agent->vel[2];
+
+		m_CrowdStallTimer = speedSquared < 0.1f * 0.1f ? m_CrowdStallTimer + deltaTime : 0;
+
+		if (m_CrowdStallTimer > 1.5f)
+		{
+			arrived = true;
+		}
+	}
+
+	if (arrived)
+	{
+		Stop();
+
+		if (reachedGoal && m_PathFinishedCallback)
+		{
+			const auto callback = m_PathFinishedCallback;
+			callback();
+		}
+
+		return;
+	}
+
+	// Clients extrapolate from position + velocity, so only resend when the velocity turns or every half second.
+	const NiPoint3 velocity(agent->vel[0], agent->vel[1], agent->vel[2]);
+	const auto threshold = std::max(1.0f, agent->params.maxSpeed * 0.2f);
+	const auto velocityChanged = Vector3::DistanceSquared(velocity, m_LastSentVelocity) > threshold * threshold;
+
+	if (m_CrowdSyncTimer > 0 && !(velocityChanged && m_CrowdSinceSync >= 0.1f))
+	{
+		return;
+	}
+
+	if (velocity.x * velocity.x + velocity.z * velocity.z > 0.25f)
+	{
+		SetRotation(NiQuaternion::LookAt(position, NiPoint3(position.x + velocity.x, position.y, position.z + velocity.z)));
+	}
+
+	SetVelocity(velocity);
+
+	m_LastSentVelocity = velocity;
+	m_LastSentPosition = position;
+	m_CrowdSyncTimer = 0.5f;
+	m_CrowdSinceSync = 0;
+
+	EntityManager::Instance()->SerializeEntity(m_Parent);
 }

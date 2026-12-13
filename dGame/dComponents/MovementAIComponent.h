@@ -225,6 +225,27 @@ public:
 
 private:
 
+	/**
+	 * DetourCrowd movement, used for combat AI on zones with a navmesh. Scripted paths (SetPath), pets and zones
+	 * without a navmesh keep the waypoint stepping below.
+	 */
+	bool CanUseCrowd() const;
+	bool AcquireCrowdAgent();
+	void ReleaseCrowdAgent();
+	void UpdateCrowd(float deltaTime);
+	float GetCrowdMaxSpeed() const;
+
+	int m_CrowdAgent = -1;
+	NiPoint3 m_CrowdTarget = NiPoint3::ZERO;
+	// Where the crowd last put the entity; anything else moving it (warp, knockback, scripts) re-places the agent.
+	NiPoint3 m_LastCrowdPosition = NiPoint3::ZERO;
+	NiPoint3 m_LastSentPosition = NiPoint3::ZERO;
+	NiPoint3 m_LastSentVelocity = NiPoint3::ZERO;
+	float m_CrowdSyncTimer = 0.0f;
+	float m_CrowdSinceSync = 0.0f;
+	float m_CrowdStallTimer = 0.0f;
+	bool m_ScriptedPath = false;
+
     /**
      * Sets the current position of the entity
      * @param value the position to set

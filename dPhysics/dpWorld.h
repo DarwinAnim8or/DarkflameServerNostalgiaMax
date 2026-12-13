@@ -30,6 +30,8 @@ static const int MAX_POLYS = 256;
 static const int MAX_SMOOTH = 2048;
 
 class NiPoint3;
+class dtCrowd;
+struct dtCrowdAgent;
 class dpEntity;
 class dpGrid;
 
@@ -51,6 +53,21 @@ public:
 	bool TryGetNavmeshHeight(const NiPoint3& location, float verticalExtent, float& height);
 	std::vector<NiPoint3> GetPath(const NiPoint3& startPos, const NiPoint3& endPos, float speed = 10.0f);
 	bool IsLoaded() const { return m_navMesh != nullptr; }
+
+	// DetourCrowd: steering, local avoidance and replanning for AI movers on the zone navmesh.
+	// Only available when the zone has a navmesh and ai_crowd_enabled is not 0.
+	bool HasCrowd() const { return m_Crowd != nullptr; }
+	float GetCrowdAgentRadius() const { return m_CrowdAgentRadius; }
+	// Adds an agent at the navmesh point nearest to position; returns the agent index, or -1 when the crowd is full
+	// or no navmesh polygon is close enough. snapped receives the position the agent was placed at.
+	int AddCrowdAgent(const NiPoint3& position, float maxSpeed, NiPoint3& snapped);
+	void RemoveCrowdAgent(int index);
+	// Returns false when the target has no navmesh polygon nearby.
+	bool SetCrowdAgentTarget(int index, const NiPoint3& target);
+	void ResetCrowdAgentTarget(int index);
+	void SetCrowdAgentMaxSpeed(int index, float maxSpeed);
+	const dtCrowdAgent* GetCrowdAgent(int index) const;
+	void UpdateCrowd(float deltaTime);
 
 	void StepWorld(float deltaTime);
 
@@ -80,4 +97,9 @@ private:
 	class dtNavMeshQuery* m_navQuery = nullptr;
 	unsigned char m_navMeshDrawFlags;
 	rcContext* m_ctx = nullptr;
+
+	void InitializeCrowd();
+	dtCrowd* m_Crowd = nullptr;
+	float m_CrowdAgentRadius = 1.0f;
+	float m_CrowdAgentHeight = 4.0f;
 };
