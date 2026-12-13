@@ -196,8 +196,6 @@ void PetComponent::OnUse(Entity* originator)
     const auto& cached = buildCache.find(m_Parent->GetLOT());
     int32_t imaginationCost = 0;
 
-    std::string buildFile;
-
     if (cached == buildCache.end())
     {
         std::stringstream query;
@@ -213,32 +211,9 @@ void PetComponent::OnUse(Entity* originator)
             return;
         }
 
-        if (result.fieldIsNull(0))
-        {
-            result.finalize();
-
-            return;
-        }
-
-        auto lxfAsset = std::string(result.getStringField(0));
-
-        std::vector<std::string> lxfAssetSplit = GeneralUtils::SplitString(lxfAsset, '\\');
-
-        lxfAssetSplit.erase(lxfAssetSplit.begin());
-
-        buildFile = "res/BrickModels";
-
-        for (auto part: lxfAssetSplit)
-        {
-            std::transform(part.begin(), part.end(), part.begin(), [](unsigned char c) {
-                return std::tolower(c);
-            });
-
-            buildFile += "/" + part;
-        }
-
+        // The alpha client loads the puzzle model (ValidPiecesLXF) and checks the pieces itself
+        // (LWOPlayerPetTamingComponent::TryBuild), so the server never reads the .lxfml.
         PetPuzzleData data;
-        data.buildFile = buildFile;
         data.puzzleModelLot = result.getIntField(1);
         data.timeLimit = result.getFloatField(2);
         data.numValidPieces = result.getIntField(3);
@@ -252,7 +227,6 @@ void PetComponent::OnUse(Entity* originator)
     }
     else
     {
-        buildFile = cached->second.buildFile;
         imaginationCost = cached->second.imaginationCost;
     }
 
@@ -267,16 +241,6 @@ void PetComponent::OnUse(Entity* originator)
 
     if (imagination < imaginationCost)
     {
-        return;
-    }
-
-    auto& bricks = BrickDatabase::Instance()->GetBricks(buildFile);
-
-    if (bricks.empty())
-    {
-        ChatPackets::SendSystemMessage(originator->GetSystemAddress(), u"Failed to load the puzzle minigame for this pet.");
-        Game::logger->Log("PetComponent", "Couldn't find %s for minigame!\n", buildFile.c_str());
-
         return;
     }
 
@@ -380,8 +344,6 @@ void PetComponent::OnUse(Entity* originator)
         rotation,
         UNASSIGNED_SYSTEM_ADDRESS
     );
-
-    GameMessages::SendNotifyPetTamingPuzzleSelected(originator->GetObjectID(), bricks, originator->GetSystemAddress());
 
     m_Tamer = originator->GetObjectID();
     SetStatus(5);
@@ -619,6 +581,8 @@ void PetComponent::TryBuild(std::vector<Brick>& bricks, bool clientFailed)
 
     EntityManager::Instance()->SerializeEntity(tamer);
 
+    // Live-client path only: the alpha checks the build itself and never sends PetTamingTryBuild. buildFile is no
+    // longer filled in, so this would always fail if something did send it.
     const auto& trueBricks = BrickDatabase::Instance()->GetBricks(cached->second.buildFile);
 
     if (trueBricks.empty() || bricks.empty())
