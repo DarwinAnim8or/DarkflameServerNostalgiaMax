@@ -14,9 +14,34 @@
 #include "Player.h"
 
 #include <cfloat>
+#include <cstdlib>
 #include <sstream>
+#include <thread>
+
+#include "../thirdparty/cpp-httplib/httplib.h"
 
 namespace {
+	// Tells NexusDashboard-Alpha to run its showcase AI review now instead of at its next 30 s poll. Off unless
+	// dashboard_review_token is set (it must match the dashboard's SHOWCASE_REVIEW_TOKEN). Runs on its own thread with
+	// short timeouts so a slow or stopped dashboard never holds up the world; a missed request is caught by the poll.
+	void RequestDashboardReview() {
+		const auto token = Game::config->GetValue("dashboard_review_token");
+		if (token.empty()) return;
+
+		auto host = Game::config->GetValue("dashboard_review_host");
+		if (host.empty()) host = "127.0.0.1";
+		int port = std::atoi(Game::config->GetValue("dashboard_review_port").c_str());
+		if (port <= 0) port = 8000;
+
+		std::thread([host, port, token]() {
+			httplib::Client client(host, port);
+			client.set_connection_timeout(2);
+			client.set_read_timeout(5);
+			client.set_write_timeout(2);
+			client.Post("/showcases/review-now", httplib::Headers{ { "X-Review-Token", token } }, std::string(), "text/plain");
+		}).detach();
+	}
+
 	constexpr uint64_t SubkeyFlags = (1ULL << 32) | (1ULL << 60); // OBJECT_BIT_PERSISTENT | OBJECT_BIT_CHARACTER
 
 	// `ugc.filename` is stored WTF8 (UTF-8 compatible); decode back to UTF-16 for the wire.
@@ -204,6 +229,7 @@ bool ExhibitModeration::Place(const std::string& instance, uint64_t ugcId, Entit
 			delete stmt;
 
 			Game::logger->Log("ExhibitModeration", "%s queued blueprint %llu for %s\n", NameOf(player).c_str(), ugcId, instance.c_str());
+			RequestDashboardReview();
 			NotifyModerators("[Showcase] " + NameOf(player) + " submitted a model for " + instance + ". /exhibit preview|approve|reject " + instance);
 		}
 	} catch (sql::SQLException& e) {
