@@ -72,9 +72,16 @@ void ClientPackets::HandleChatMessage(const SystemAddress& sysAddr, Packet* pack
 	std::string playerName = user->GetLastUsedChar()->GetName();
 	bool isMythran = user->GetLastUsedChar()->GetGMLevel() > 0;
 
-	if (!user->GetLastChatMessageApproved() && !isMythran) return;
-
 	std::string sMessage = GeneralUtils::UTF16ToWTF8(message);
+
+	// The alpha client only sends a STRING_CHECK first in some chat modes; otherwise the line arrives here unchecked,
+	// and requiring an earlier approval silently dropped all non-GM chat. Filter the line itself in that case.
+	if (!isMythran && !user->GetLastChatMessageApproved() &&
+		!Game::chatFilter->IsSentenceOkay(sMessage, user->GetLastUsedChar()->GetGMLevel())) {
+		Game::logger->Log("Chat", "Blocked by the word filter: %s: %s\n", playerName.c_str(), sMessage.c_str());
+		return;
+	}
+
 	Game::logger->Log("Chat", "%s: %s\n", playerName.c_str(), sMessage.c_str());
 	ChatPackets::SendChatMessage(sysAddr, chatChannel, playerName, user->GetLoggedInChar(), isMythran, message);
 }
@@ -340,6 +347,7 @@ void ClientPackets::HandleChatModerationRequest(const SystemAddress& sysAddr, Pa
 		bAllClean = false;
 	}
 
+	Game::logger->Log("ChatModeration", "%s (mode %i, channel %i): \"%s\" -> %s\n", user->GetLastUsedChar()->GetName().c_str(), int(chatMode), int(chatChannel), message.c_str(), bAllClean ? "ok" : "blocked");
 	user->SetLastChatMessageApproved(bAllClean);
 	WorldPackets::SendChatModerationResponse(sysAddr, bAllClean, chatChannel, receiver, unacceptedItems, chatMode);
 }

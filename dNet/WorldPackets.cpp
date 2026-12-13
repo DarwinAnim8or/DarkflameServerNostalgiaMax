@@ -219,21 +219,21 @@ void WorldPackets::SendCreateCharacter(const SystemAddress& sysAddr, const LWOOB
 
 void WorldPackets::SendChatModerationResponse(const SystemAddress& sysAddr, bool requestAccepted, uint32_t requestID, const std::string& receiver, std::unordered_map<char, char> unacceptedItems, uint8_t chatMode) {
 	CBITSTREAM
-	PacketUtils::WriteHeader(bitStream, CLIENT, MSG_CLIENT_CHAT_MODERATION_STRING);
+	// Process_World_ChatStringModeration (0x009aa4b0) reads bAcceptable @0x07, ucChatChannel @0x0a, ucChatMode @0x0b and
+	// wsWhisperName[33] @0x0c, so the header is the 7 bytes before bAcceptable: WriteHeader's padding byte would sit at
+	// 0x07 and make every line read as rejected (and shift the rest), which blocked all non-GM chat.
+	// Rejected words would follow from 0x4e as u16-length strings; none are sent (the chat box doesn't need them).
+	(void)unacceptedItems;
+	bitStream.Write(MessageID(ID_USER_PACKET_ENUM));
+	bitStream.Write(static_cast<uint16_t>(CLIENT));
+	bitStream.Write(static_cast<uint32_t>(MSG_CLIENT_CHAT_MODERATION_STRING));
 
-	// Process_World_ChatStringModeration (0x009aa4b0) reads bAcceptable @0x07, ucChatChannel @0x0a and
-	// ucChatMode @0x0b and hands them back to the chat box with wsWhisperName @0x0c, which then sends the line.
-	bitStream.Write(static_cast<char>(requestAccepted));
-	bitStream.Write(static_cast<uint16_t>(0));
-	bitStream.Write(static_cast<uint8_t>(requestID)); // ucChatChannel: callers pass the request's channel here
-	bitStream.Write(static_cast<uint8_t>(chatMode));  // ucChatMode, echoed from the request
+	bitStream.Write(static_cast<uint8_t>(requestAccepted)); // 0x07 bAcceptable
+	bitStream.Write(static_cast<uint16_t>(0));              // 0x08
+	bitStream.Write(static_cast<uint8_t>(requestID));       // 0x0a ucChatChannel: callers pass the request's channel here
+	bitStream.Write(static_cast<uint8_t>(chatMode));        // 0x0b ucChatMode, echoed from the request
 
-	PacketUtils::WriteWString(bitStream, receiver, 33);
-
-	for (std::unordered_map<char, char>::iterator it = unacceptedItems.begin(); it != unacceptedItems.end(); ++it) {
-		bitStream.Write(it->first);
-		bitStream.Write(it->second);
-	}
+	PacketUtils::WriteWString(bitStream, receiver, 33);     // 0x0c..0x4d
 
 	SEND_PACKET
 }

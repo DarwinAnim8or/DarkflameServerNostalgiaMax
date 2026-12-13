@@ -62,6 +62,7 @@
 #include "BuffComponent.h"
 #include "SkillComponent.h"
 #include "VanityUtilities.h"
+#include "ExhibitModeration.h"
 #include "GameConfig.h"
 #include "ScriptedActivityComponent.h"
 
@@ -472,6 +473,12 @@ void SlashCommandHandler::HandleChatCommand(const std::u16string& command, Entit
 		GameMessages::SendToggleGMInvis(entity->GetObjectID(), false, UNASSIGNED_SYSTEM_ADDRESS); // need to retoggle because it gets reenabled on creation of new character
 	}
 
+	// Showcase moderation: /exhibit [pending | preview | approve | reject | clear] [instance]
+	if (chatCommand == "exhibit" && entity->GetGMLevel() >= ExhibitModeration::ModeratorLevel) {
+		ExhibitModeration::HandleCommand(entity, args, sysAddr);
+		return;
+	}
+
 	if (chatCommand == "list-spawns" && entity->GetGMLevel() >= GAME_MASTER_LEVEL_DEVELOPER) {
 		for (const auto& pair : EntityManager::Instance()->GetSpawnPointEntities()) {
 			ChatPackets::SendSystemMessage(sysAddr, GeneralUtils::ASCIIToUTF16(pair.first));
@@ -725,6 +732,10 @@ void SlashCommandHandler::HandleChatCommand(const std::u16string& command, Entit
 		}
 
         entity->GetCharacter()->SetPlayerFlag(flagId, false);
+
+		// Alpha tooltip flags share ids 0-63 with player flags (GameMessages::HandleSetFlag) and the client restores them
+		// at login, so clear the saved tooltip bit too (e.g. /clearflag 1 replays the Pet Ranch intro after a relog).
+		if (flagId < 64) entity->GetCharacter()->SetTooltipFlag(flagId, false);
 	}
 
 	if (chatCommand == "resetmission" && entity->GetGMLevel() >= GAME_MASTER_LEVEL_DEVELOPER) {
