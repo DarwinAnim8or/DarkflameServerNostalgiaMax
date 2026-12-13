@@ -4,6 +4,7 @@
 #include "GeneralUtils.h"
 
 // C++
+#include <cstdlib>
 #include <sstream>
 #include <vector>
 
@@ -59,12 +60,14 @@ LDFBaseData * LDFBaseData::DataFromString(const std::string& format) {
                 }
                     
                 case LDF_TYPE_FLOAT: {
-                    float data = static_cast<float>(stof(dataArray[1]));
+                    // strtof, not stof: glibc's stof throws out_of_range on denormals such as 1e-40 that some level files contain
+                    // (MSVC returns them), which crashed zones like Avant Gardens on Linux. strtof returns the nearest float.
+                    float data = std::strtof(dataArray[1].c_str(), nullptr);
                     return new LDFData<float>(key, data);
                 }
                     
                 case LDF_TYPE_DOUBLE: {
-                    double data = static_cast<float>(stod(dataArray[1]));
+                    double data = static_cast<float>(std::strtod(dataArray[1].c_str(), nullptr)); // see LDF_TYPE_FLOAT; float cast kept as before
                     return new LDFData<double>(key, data);
                 }
                     
