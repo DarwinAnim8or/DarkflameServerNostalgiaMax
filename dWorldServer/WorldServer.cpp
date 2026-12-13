@@ -179,6 +179,7 @@ static std::vector<LDFBaseData*> BuildAlphaSaveData(const std::string& xmlData) 
 #include "Game.h"
 #include "MasterPackets.h"
 #include "Player.h"
+#include "SlashCommandHandler.h"
 #include "PropertyManagementComponent.h"
 #include "InventoryComponent.h"
 #include <sstream>
@@ -741,21 +742,7 @@ void HandlePacketChat(Packet* packet) {
 				inStream.Read(msg);
 
 				//Send to our clients:
-				AMFArrayValue args;
-				auto* titleValue = new AMFStringValue();
-				titleValue->SetStringValue(title.C_String());
-				auto* messageValue = new AMFStringValue();
-				messageValue->SetStringValue(msg.C_String());
-
-				args.InsertValue("title", titleValue);
-				args.InsertValue("message", messageValue);
-
-				GameMessages::SendUIMessageServerToAllClients("ToggleAnnounce", &args);
-
-				delete titleValue;
-				delete messageValue;
-				titleValue = nullptr;
-				messageValue = nullptr;
+				SlashCommandHandler::ShowAnnouncementToLocalPlayers(title.C_String(), msg.C_String());
 
 				break;
 			}

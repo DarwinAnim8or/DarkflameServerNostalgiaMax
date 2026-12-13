@@ -5,6 +5,7 @@
 
 #include "SlashCommandHandler.h"
 
+#include <algorithm>
 #include <sstream>
 #include <iostream>
 #include <fstream>
@@ -808,7 +809,8 @@ void SlashCommandHandler::HandleChatCommand(const std::u16string& command, Entit
 		ChatPackets::SendSystemMessage(sysAddr, u"Sent universe shutdown notification to master.");
 
 		//Tell chat to send an announcement to all servers
-		SendAnnouncement("Servers Closing Soon!", "DLU servers will close for maintenance in 10 minutes from now.");
+		// Locale keys: "Restarting Servers" / "The servers will be going down momentarily; ..." (see ShowAnnouncementToLocalPlayers).
+		SendAnnouncement("UI_ANNOUNCEMENT_SERVER_TITLE", "UI_ANNOUNCEMENT_SERVER");
 		return;
 	}
 
@@ -2039,22 +2041,41 @@ bool SlashCommandHandler::CheckIfAccessibleZone(const unsigned int zoneID) {
 	return false;
 }
 
+void SlashCommandHandler::ShowAnnouncementToLocalPlayers(const std::string& title, const std::string& message) {
+	// The 0.179.12 alpha Announce.gfx listens for "ToggleAnnounce" like live, but shows title and message through
+	// getLocalizedText("%[" + value + "]"), so they must be locale keys (e.g. UI_ANNOUNCEMENT_SERVER_TITLE); live
+	// showed raw text. Free text can't go through that window, so it goes out as a system chat line instead.
+	const auto isLocaleKey = [](const std::string& value) {
+		return !value.empty() && std::all_of(value.begin(), value.end(), [](const char c) {
+			return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+		});
+	};
+
+	if (isLocaleKey(title) && isLocaleKey(message)) {
+		AMFArrayValue args;
+		auto* titleValue = new AMFStringValue();
+		titleValue->SetStringValue(title);
+		auto* messageValue = new AMFStringValue();
+		messageValue->SetStringValue(message);
+
+		args.InsertValue("title", titleValue);
+		args.InsertValue("message", messageValue);
+
+		GameMessages::SendUIMessageServerToAllClients("ToggleAnnounce", &args);
+
+		delete titleValue;
+		delete messageValue;
+		return;
+	}
+
+	const auto chatLine = GeneralUtils::ASCIIToUTF16("[" + title + "] " + message);
+	for (auto* player : Player::GetAllPlayers()) {
+		if (player != nullptr) ChatPackets::SendSystemMessage(player->GetSystemAddress(), chatLine);
+	}
+}
+
 void SlashCommandHandler::SendAnnouncement(const std::string& title, const std::string& message) {
-	AMFArrayValue args;
-	auto* titleValue = new AMFStringValue();
-	titleValue->SetStringValue(title);
-	auto* messageValue = new AMFStringValue();
-	messageValue->SetStringValue(message);
-
-	args.InsertValue("title", titleValue);
-	args.InsertValue("message", messageValue);
-
-	GameMessages::SendUIMessageServerToAllClients("ToggleAnnounce", &args);
-
-	delete titleValue;
-	delete messageValue;
-	titleValue = nullptr;
-	messageValue = nullptr;
+	ShowAnnouncementToLocalPlayers(title, message);
 
 	//Notify chat about it 
 	CBITSTREAM;
