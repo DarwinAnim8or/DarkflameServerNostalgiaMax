@@ -300,15 +300,17 @@ void ClientPackets::HandleChatModerationRequest(const SystemAddress& sysAddr, Pa
 	stream.Read(header);
 
 	// Data
-	uint8_t chatLevel;
-	uint8_t requestID;
 	uint16_t messageLength;
 
 	std::string receiver = "";
 	std::string message = "";
 
-	stream.Read(chatLevel);
-	stream.Read(requestID);
+	// The alpha header is 7 bytes, so the u64 header read above also took ucChatMode (+0x07, its top byte). There is
+	// no request id byte (live has one): reading it shifted the name, length and text by one byte, so every non-GM
+	// line failed the word filter.
+	const auto chatMode = static_cast<uint8_t>(header >> 56);
+	uint8_t chatChannel;
+	stream.Read(chatChannel);
 
 	// Alpha WORLD STRING_CHECK (LwoChatBox::RequestStringAcceptable @ 0x008c7940):
 	//   +0x07 u8 ucChatMode, +0x08 u8 ucChatChannel, +0x09 wchar wsWhisperName[33], +0x4b u16 length,
@@ -339,5 +341,5 @@ void ClientPackets::HandleChatModerationRequest(const SystemAddress& sysAddr, Pa
 	}
 
 	user->SetLastChatMessageApproved(bAllClean);
-	WorldPackets::SendChatModerationResponse(sysAddr, bAllClean, requestID, receiver, unacceptedItems, chatLevel);
+	WorldPackets::SendChatModerationResponse(sysAddr, bAllClean, chatChannel, receiver, unacceptedItems, chatMode);
 }

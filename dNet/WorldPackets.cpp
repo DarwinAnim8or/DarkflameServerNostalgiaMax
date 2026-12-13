@@ -225,7 +225,7 @@ void WorldPackets::SendChatModerationResponse(const SystemAddress& sysAddr, bool
 	// ucChatMode @0x0b and hands them back to the chat box with wsWhisperName @0x0c, which then sends the line.
 	bitStream.Write(static_cast<char>(requestAccepted));
 	bitStream.Write(static_cast<uint16_t>(0));
-	bitStream.Write(static_cast<uint8_t>(requestID)); // ucChatChannel (the request's channel byte)
+	bitStream.Write(static_cast<uint8_t>(requestID)); // ucChatChannel: callers pass the request's channel here
 	bitStream.Write(static_cast<uint8_t>(chatMode));  // ucChatMode, echoed from the request
 
 	PacketUtils::WriteWString(bitStream, receiver, 33);
