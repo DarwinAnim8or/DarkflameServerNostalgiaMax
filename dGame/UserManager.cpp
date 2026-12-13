@@ -1,4 +1,6 @@
 #include "UserManager.h"
+#include "NameModeration.h"
+#include "ExhibitModeration.h"
 #include <fstream>
 #include <future>
 #include <sstream>
@@ -219,6 +221,12 @@ void UserManager::CreateCharacter(const SystemAddress& sysAddr, Packet* packet) 
 	std::string sMinifigTempName = "Minifig" + std::to_string(result);
 	std::cout << "Randomly generated minifig temp name: " << sMinifigTempName << std::endl;
     
+    if (name != "" && NameModeration::IsBlocked(name)) {
+        Game::logger->Log("UserManager", "AccountID: %i asked for a blocked character name: %s\n", u->GetAccountID(), name.c_str());
+        WorldPackets::SendCharacterCreationResponse(sysAddr, CREATION_RESPONSE_NAME_NOT_ALLOWED);
+        return;
+    }
+
     if (name != "" && !UserManager::IsNameAvailable(name)) {
         WorldPackets::SendCharacterCreationResponse(sysAddr, CREATION_RESPONSE_CUSTOM_NAME_IN_USE);
         return;
@@ -277,8 +285,11 @@ void UserManager::CreateCharacter(const SystemAddress& sysAddr, Packet* packet) 
                 xml3 << "</in></items></inv><lvl l=\"1\" cv=\"1\" sb=\"500\"/><flag></flag></obj>";
                 
                 //Check to see if our name was pre-approved:
-                bool nameOk = IsNamePreapproved(name);
+                // Anything else waits in pending_name for NexusDashboard-Alpha's AI review or a moderator; the
+                // character is "Minifig<time>" until then, and a rejected name sets needs_rename (NameModeration).
+                bool nameOk = IsNamePreapproved(name) || !NameModeration::Enabled();
                 if (!nameOk && u->GetMaxGMLevel() > 1) nameOk = true;
+                if (!nameOk && name != "") ExhibitModeration::RequestDashboardReview();
                 
                 sql::PreparedStatement* stmt = Database::CreatePreppedStmt("INSERT INTO `charinfo`(`id`, `account_id`, `name`, `pending_name`, `needs_rename`, `last_login`) VALUES (?,?,?,?,?,?)");
                 stmt->setUInt(1, objectID);
@@ -441,8 +452,13 @@ void UserManager::RenameCharacter(const SystemAddress& sysAddr, Packet* packet) 
             return;
         }
         
+        if (NameModeration::IsBlocked(newName)) {
+            WorldPackets::SendCharacterRenameResponse(sysAddr, RENAME_RESPONSE_NAME_UNAVAILABLE);
+            return;
+        }
+
         if (IsNameAvailable(newName)) {
-            if (IsNamePreapproved(newName)) {
+            if (IsNamePreapproved(newName) || !NameModeration::Enabled() || u->GetMaxGMLevel() > 1) {
                 sql::PreparedStatement* stmt = Database::CreatePreppedStmt("UPDATE charinfo SET name=?, pending_name='', needs_rename=0, last_login=? WHERE id=? LIMIT 1");
                 stmt->setString(1, newName);
                 stmt->setUInt64(2, time(NULL));
@@ -462,6 +478,7 @@ void UserManager::RenameCharacter(const SystemAddress& sysAddr, Packet* packet) 
                 delete stmt;
                 
                 Game::logger->Log("UserManager", "Character %s has been renamed to %s and is pending approval by a moderator.\n", character->GetName().c_str(), newName.c_str());
+                ExhibitModeration::RequestDashboardReview();
                 WorldPackets::SendCharacterRenameResponse(sysAddr, RENAME_RESPONSE_SUCCESS);
                 UserManager::RequestCharacterList(sysAddr);
             }

@@ -4320,6 +4320,19 @@ void GameMessages::SendSetPetName(LWOOBJID objectId, std::u16string name, LWOOBJ
 }
 
 
+void GameMessages::SendPetNameRejected(LWOOBJID objectId, const SystemAddress& sysAddr)
+{
+	CBITSTREAM;
+	CMSGHEADER;
+
+	// Alpha PetNameRejected (620) has no fields (Ser 0x00b3dda0 writes nothing). LWOPetControlComponent, on the
+	// player, shows MSG_PET_NAME_REJECTED.
+	bitStream.Write(objectId);
+	bitStream.Write(GAME_MSG::GAME_MSG_PET_NAME_REJECTED);
+
+	SEND_PACKET;
+}
+
 void GameMessages::SendSetPetNameModerated(LWOOBJID objectId, LWOOBJID petDBID, int32_t nModerationStatus, const SystemAddress& sysAddr) 
 {
 	CBITSTREAM;
@@ -4496,10 +4509,9 @@ void GameMessages::HandleCommandPet(RakNet::BitStream* inStream, Entity* entity,
 
 void GameMessages::HandleDespawnPet(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr) 
 {
-	bool bDeletePet;
-
-	bDeletePet = inStream->ReadBit();
-
+	// Alpha DespawnPet (0x1b8) has no bDeletePet: its serializer (0x00affb50) writes nothing. Reading the bit took
+	// whatever was past the end of the packet, and a 1 there released the pet for good (deleting the database pet
+	// and its Models item) when the player only hibernated it. Despawning never deletes.
 	auto* petComponent = PetComponent::GetActivePet(entity->GetObjectID());
 
 	if (petComponent == nullptr)
@@ -4507,14 +4519,7 @@ void GameMessages::HandleDespawnPet(RakNet::BitStream* inStream, Entity* entity,
 		return;
 	}
 
-	if (bDeletePet)
-	{
-		petComponent->Release();
-	}
-	else
-	{
-		petComponent->Deactivate();
-	}
+	petComponent->Deactivate();
 }
 
 void GameMessages::HandleMessageBoxResponse(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr) 
@@ -6224,7 +6229,7 @@ void GameMessages::HandleExhibitPlacement(Entity* player, Entity* exhibit, LWOOB
 
 	const LWOOBJID blueprintSubKey = item->GetSubKey();
 	const uint64_t ugcId = blueprintSubKey & ~((1ULL << 32) | (1ULL << 60));
-	const std::string instanceName = exhibit->GetVarAsString(u"exhibit_instance_name");
+	const std::string instanceName = ExhibitModeration::InstanceOf(exhibit);
 	Game::logger->Log("GameMessages", "ExhibitPlacement: placing blueprint %llu on exhibit %llu (%s)\n",
 		blueprintSubKey, exhibit->GetObjectID(), instanceName.c_str());
 
@@ -6297,7 +6302,7 @@ void GameMessages::HandleExhibitQueryCurrentModel(Entity* exhibit, const SystemA
 	// Alpha ExhibitQueryCurrentModel (642) is payload-less; sent to the exhibit entity on load and by the
 	// showcaseRefresh timer. Answer with ExhibitModelQueryResponse (643) carrying the stored model, if any.
 	if (exhibit == nullptr) return;
-	const std::string instanceName = exhibit->GetVarAsString(u"exhibit_instance_name");
+	const std::string instanceName = ExhibitModeration::InstanceOf(exhibit);
 
 	// The approved model, or the asking player's own pending one. An exhibit that was cleared (row, no model) gets an
 	// empty list so a model shown before disappears; one that never had a row is left as the level made it.
@@ -7094,7 +7099,7 @@ void GameMessages::HandleUseNonEquipmentItem(RakNet::BitStream* inStream, Entity
 	if (item->GetInventory() != nullptr && item->GetInventory()->GetType() == eInventoryType::BRICKS) {
 		auto* exhibit = FindBuildAreaExhibit(entity->GetPosition());
 		if (exhibit != nullptr) {
-			Game::logger->Log("GameMessages", "%llu opens brick-by-brick in build area %s (exhibit %llu)\n", entity->GetObjectID(), exhibit->GetVarAsString(u"exhibit_instance_name").c_str(), exhibit->GetObjectID());
+			Game::logger->Log("GameMessages", "%llu opens brick-by-brick in build area %s (exhibit %llu)\n", entity->GetObjectID(), ExhibitModeration::InstanceOf(exhibit).c_str(), exhibit->GetObjectID());
 			SendToggleBBB(entity->GetObjectID(), entity->GetSystemAddress(), 0, true);
 			return;
 		}

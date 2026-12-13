@@ -191,10 +191,24 @@ public:
     Entity* GetParentEntity() const;
 
     /**
-     * Sets the name of the pet to be moderated
-     * @param petName the name of the pet to set
+     * Submits a name for this pet (see NameModeration): blocked names are refused, others are approved at once or
+     * stored for review, which NameModeration then follows.
+     * @param petName the name the player asked for
+     * @param player the player naming the pet
+     * @return 2 approved, 1 waiting for review, 0 refused by the blocklist (nothing stored)
      */
-    void SetPetNameForModeration(const std::string& petName);
+    int32_t SetPetNameForModeration(const std::string& petName, Entity* player);
+
+    /**
+     * Applies a review verdict to an owned pet: the saved pet, the spawned pet (if it is out) and the owner's pet
+     * list. A rejected name becomes "<Owner>'s Pet".
+     */
+    static void OnNameModerated(LWOOBJID owner, LWOOBJID petDatabaseId, bool approved, const std::string& name);
+
+    /**
+     * The name a pet shows while its own name waits for review or after it was rejected.
+     */
+    static std::string DefaultName(Entity* owner);
 
     /**
      * Loads the pet name up for moderation along with the moderation status from the database and sets them for this

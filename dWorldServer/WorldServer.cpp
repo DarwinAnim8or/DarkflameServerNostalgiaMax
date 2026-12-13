@@ -102,6 +102,25 @@ static std::vector<LDFBaseData*> BuildAlphaSaveData(const std::string& xmlData) 
 		}
 	}
 
+	// Owned pets (LWOPetControlComponent load 0x00cfd090, save 0x00cfced0): "playerPet.[%d]" = pet DB ID,
+	// ".PetLotID", ".PetTameness", ".PetName". The client stops at the first index missing any of the first three,
+	// and an entry without a name shows as "Pet". This list is what GetNameForPetByDBID / GetLotForPetByDBID answer
+	// from, e.g. for the Models tab tooltip (FillinDetailsPet 0x00cc4c40). AddPetToPlayer would also fill it, but in
+	// alpha that opens the naming dialog, so it is only sent at taming. From <pet><p id l m n t/></pet>.
+	if (auto* pets = obj->FirstChildElement("pet")) {
+		int index = 0;
+		for (auto* p = pets->FirstChildElement("p"); p != nullptr; p = p->NextSiblingElement("p")) {
+			const auto prefix = "playerPet.[" + std::to_string(index++) + "]";
+			data.push_back(new LDFData<LWOOBJID>(key(prefix), p->Int64Attribute("id")));
+			data.push_back(new LDFData<int32_t>(key(prefix + ".PetLotID"), p->IntAttribute("l")));
+			data.push_back(new LDFData<int32_t>(key(prefix + ".PetTameness"), p->IntAttribute("t")));
+			const char* name = p->Attribute("n");
+			if (name != nullptr && name[0] != '\0') {
+				data.push_back(new LDFData<std::u16string>(key(prefix + ".PetName"), GeneralUtils::ASCIIToUTF16(name)));
+			}
+		}
+	}
+
 	// Character (LWOCharacterComponent::LoadConfigData 0x00c699a0) and minifig (0x00cca9a0, all 12 ints read
 	// unconditionally). Key strings checked against the UTF-16 literals in lego_mmog.exe.
 	if (auto* character = obj->FirstChildElement("char")) {
@@ -180,6 +199,8 @@ static std::vector<LDFBaseData*> BuildAlphaSaveData(const std::string& xmlData) 
 #include "MasterPackets.h"
 #include "Player.h"
 #include "SlashCommandHandler.h"
+#include "ExhibitModeration.h"
+#include "NameModeration.h"
 #include "PropertyManagementComponent.h"
 #include "InventoryComponent.h"
 #include <sstream>
@@ -478,6 +499,9 @@ int main(int argc, char** argv) {
 			Metrics::StartMeasurement(MetricVariable::UpdateSpawners);
 			dZoneManager::Instance()->Update(deltaTime);
 			Metrics::EndMeasurement(MetricVariable::UpdateSpawners);
+
+			ExhibitModeration::Update(deltaTime);
+			NameModeration::Update(deltaTime);
 		}
 
 		Metrics::StartMeasurement(MetricVariable::PacketHandling);
@@ -943,6 +967,7 @@ static void HandleAlphaBlueprintSaveRequest(Packet* packet) {
 			upd->setUInt64(3, blueprintIdSmall);
 			upd->execute();
 			delete upd;
+			ExhibitModeration::OnBlueprintEdited(blueprintIdSmall, player);
 		} else {
 			auto* insert = Database::CreatePreppedStmt("INSERT INTO `ugc`(`id`, `account_id`, `character_id`, `is_optimized`, `lxfml`, `bake_ao`, `filename`) VALUES (?,?,?,?,?,?,?)");
 			insert->setUInt(1, blueprintIdSmall);

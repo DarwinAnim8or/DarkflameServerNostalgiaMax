@@ -21,6 +21,8 @@
 #include "Game.h"
 #include "dChatFilter.h"
 #include "Database.h"
+#include "NameModeration.h"
+#include "ExhibitModeration.h"
 
 std::unordered_map<LOT, PetComponent::PetPuzzleData> PetComponent::buildCache {};
 std::unordered_map<LWOOBJID, LWOOBJID> PetComponent::currentActivities {};
@@ -785,11 +787,27 @@ void PetComponent::RequestSetPetName(std::u16string name)
 
             if (owner == nullptr) return;
 
-            SetPetNameForModeration(GeneralUtils::UTF16ToWTF8(name));
+            // Approved: shown at once. Waiting: keeps its current name until the verdict (NameModeration::Update).
+            // Blocked: refused, keeps its current name.
+            const auto requested = GeneralUtils::UTF16ToWTF8(name);
+            const auto status = SetPetNameForModeration(requested, owner);
+
+            if (status == 0)
+            {
+                GameMessages::SendPetNameRejected(m_Owner, owner->GetSystemAddress());
+                return;
+            }
+
+            if (status == 1)
+            {
+                ChatPackets::SendSystemMessage(owner->GetSystemAddress(), u"Your pet's new name is waiting for review.");
+                return;
+            }
 
             m_ModerationStatus = 2;
-            m_Name = GeneralUtils::UTF16ToWTF8(name);
+            m_Name = requested;
             m_Parent->SetVar<std::string>(u"npcName", m_Name);
+            EntityManager::Instance()->SerializeEntity(m_Parent);
 
             auto* ownerInventory = owner->GetComponent<InventoryComponent>();
             if (ownerInventory != nullptr)
@@ -828,11 +846,13 @@ void PetComponent::RequestSetPetName(std::u16string name)
         return;
     }
 
-    // Alpha has no pet name moderation: the name given is used at once (see SetPetNameForModeration).
-    SetPetNameForModeration(GeneralUtils::UTF16ToWTF8(name));
+    // Approved names are used at once. A name waiting for review (or refused by the blocklist) leaves the pet as
+    // "<Tamer>'s Pet" until NameModeration applies the verdict; taming finishes either way.
+    const auto requested = GeneralUtils::UTF16ToWTF8(name);
+    const auto status = SetPetNameForModeration(requested, tamer);
 
-    m_ModerationStatus = 2;
-    m_Name = GeneralUtils::UTF16ToWTF8(name);
+    m_ModerationStatus = status == 1 ? 1 : 2;
+    m_Name = status == 2 ? requested : DefaultName(tamer);
 
     // Keep the saved pet in step, so the name comes back with it.
     auto databasePet = inventoryComponent->GetDatabasePet(m_DatabaseId);
@@ -852,6 +872,9 @@ void PetComponent::RequestSetPetName(std::u16string name)
     GameMessages::SendSetPetName(m_Tamer, GeneralUtils::ASCIIToUTF16(m_Name), m_DatabaseId, tamer->GetSystemAddress());
     GameMessages::SendPetNameChanged(m_Parent->GetObjectID(), m_ModerationStatus, GeneralUtils::ASCIIToUTF16(m_Name), GeneralUtils::ASCIIToUTF16(m_OwnerName), UNASSIGNED_SYSTEM_ADDRESS);
     GameMessages::SendSetPetNameModerated(m_Tamer, m_DatabaseId, m_ModerationStatus, tamer->GetSystemAddress());
+
+    if (status == 0) GameMessages::SendPetNameRejected(m_Tamer, tamer->GetSystemAddress());
+    else if (status == 1) ChatPackets::SendSystemMessage(tamer->GetSystemAddress(), u"Your pet's name is waiting for review. Until then it's called \"" + GeneralUtils::ASCIIToUTF16(m_Name) + u"\".");
 
     GameMessages::SendNotifyPetTamingMinigame(
         m_Tamer,
@@ -1047,6 +1070,7 @@ void PetComponent::Activate(Item* item, bool registerPet)
     auto databaseData = inventoryComponent->GetDatabasePet(m_DatabaseId);
 
     m_ModerationStatus = databaseData.moderationState;
+    m_Name = databaseData.name; // what it showed last; LoadPetNameFromModeration replaces it once a review is done
 
     bool updatedModerationStatus = false;
 
@@ -1271,25 +1295,45 @@ PetComponent::~PetComponent()
 {
 }
 
-void PetComponent::SetPetNameForModeration(const std::string& petName) {
-    // Alpha has no pet name moderation (no SetPetNameModerated) and the chat filter is a whitelist that refuses any
-    // made-up name, so a pending name would never be approved: the name given is the name.
-    const int approved = 2;
+int32_t PetComponent::SetPetNameForModeration(const std::string& petName, Entity* player) {
+    if (NameModeration::IsBlocked(petName))
+    {
+        Game::logger->Log("PetComponent", "Pet name \"%s\" refused by the blocklist\n", petName.c_str());
+        return 0;
+    }
 
-    auto deleteStmt = Database::CreatePreppedStmt("DELETE FROM pet_names WHERE id = ? LIMIT 1;");
-    deleteStmt->setUInt64(1, m_DatabaseId);
+    // pet_names.approved: 2 approved, 1 waiting for review, 0 rejected (NexusDashboard-Alpha's moderation page and
+    // AI review use the same values).
+    const int32_t approved = NameModeration::SkipsReview(player) ? 2 : 1;
 
-    deleteStmt->execute();
+    try
+    {
+        auto deleteStmt = Database::CreatePreppedStmt("DELETE FROM pet_names WHERE id = ? LIMIT 1;");
+        deleteStmt->setUInt64(1, m_DatabaseId);
+        deleteStmt->execute();
+        delete deleteStmt;
 
-    delete deleteStmt;
+        auto stmt = Database::CreatePreppedStmt("INSERT INTO `pet_names` (`id`, `pet_name`, `approved`, `owner_id`) VALUES (?, ?, ?, ?);");
+        stmt->setUInt64(1, m_DatabaseId);
+        stmt->setString(2, petName);
+        stmt->setInt(3, approved);
+        stmt->setUInt64(4, player != nullptr && player->GetCharacter() != nullptr ? player->GetCharacter()->GetID() : 0);
+        stmt->execute();
+        delete stmt;
+    }
+    catch (sql::SQLException& e)
+    {
+        Game::logger->Log("PetComponent", "Storing pet name failed: %s\n", e.what());
+        return 0;
+    }
 
-    //Save to db:
-    auto stmt = Database::CreatePreppedStmt("INSERT INTO `pet_names` (`id`, `pet_name`, `approved`) VALUES (?, ?, ?);");
-    stmt->setUInt64(1, m_DatabaseId);
-    stmt->setString(2, petName);
-    stmt->setInt(3, approved);
-    stmt->execute();
-    delete stmt;
+    if (approved == 1)
+    {
+        NameModeration::WatchPet(m_DatabaseId, player != nullptr ? player->GetObjectID() : LWOOBJID_EMPTY);
+        ExhibitModeration::RequestDashboardReview();
+    }
+
+    return approved;
 }
 
 void PetComponent::LoadPetNameFromModeration() {
@@ -1297,14 +1341,69 @@ void PetComponent::LoadPetNameFromModeration() {
     stmt->setUInt64(1, m_DatabaseId);
 
     auto res = stmt->executeQuery();
-    while (res->next()) {
-        // Names left pending by older builds were never going to be approved (see SetPetNameForModeration).
-        m_ModerationStatus = 2;
-        m_Name = res->getString(1);
+
+    // No row: nothing to review, keep the saved name.
+    m_ModerationStatus = 2;
+
+    if (res->next()) {
+        const int approved = res->getInt(2);
+        if (approved == 2) {
+            m_Name = res->getString(1).c_str();
+        } else if (approved == 1) {
+            // Still waiting: keep showing the saved name and follow the review.
+            m_ModerationStatus = 1;
+            NameModeration::WatchPet(m_DatabaseId, m_Owner);
+        } else {
+            // Rejected. Stays 0 so every summon re-reads the row: a moderator may still approve it on the dashboard.
+            m_ModerationStatus = 0;
+            auto* owner = GetOwner();
+            if (owner != nullptr) m_Name = DefaultName(owner);
+        }
     }
 
     delete res;
     delete stmt;
+}
+
+std::string PetComponent::DefaultName(Entity* owner) {
+    const auto* character = owner != nullptr ? owner->GetCharacter() : nullptr;
+    return (character != nullptr ? character->GetName() : std::string("Your")) + "'s Pet";
+}
+
+void PetComponent::OnNameModerated(LWOOBJID ownerId, LWOOBJID petDatabaseId, bool approved, const std::string& name) {
+    auto* owner = EntityManager::Instance()->GetEntity(ownerId);
+    if (owner == nullptr) return; // offline: Activate reads the verdict next time the pet comes out
+
+    auto* inventoryComponent = owner->GetComponent<InventoryComponent>();
+    if (inventoryComponent == nullptr) return;
+
+    auto databasePet = inventoryComponent->GetDatabasePet(petDatabaseId);
+    if (databasePet.lot == LOT_NULL) return;
+
+    const auto shown = approved ? name : DefaultName(owner);
+    databasePet.name = shown;
+    databasePet.moderationState = approved ? 2 : 0; // 0: re-checked at each summon (see LoadPetNameFromModeration)
+    inventoryComponent->SetDatabasePet(petDatabaseId, databasePet);
+
+    auto* active = GetActivePet(ownerId);
+    if (active != nullptr && active->m_DatabaseId == petDatabaseId)
+    {
+        active->m_Name = shown;
+        active->m_ModerationStatus = databasePet.moderationState;
+        active->m_Parent->SetVar<std::string>(u"npcName", shown);
+        EntityManager::Instance()->SerializeEntity(active->m_Parent);
+    }
+
+    // SetPetName names the client's current pet, so only send it while this one is out; otherwise the pet list
+    // catches up at the next login (playerPet.[N].PetName) or when the pet is summoned.
+    if (active != nullptr && active->m_DatabaseId == petDatabaseId)
+    {
+        GameMessages::SendSetPetName(ownerId, GeneralUtils::ASCIIToUTF16(shown), petDatabaseId, owner->GetSystemAddress());
+    }
+
+    ChatPackets::SendSystemMessage(owner->GetSystemAddress(), approved
+        ? u"Your pet's name \"" + GeneralUtils::ASCIIToUTF16(name) + u"\" was approved."
+        : u"Your pet's name wasn't approved, so it's called \"" + GeneralUtils::ASCIIToUTF16(shown) + u"\".");
 }
 
 void PetComponent::SetPreconditions(std::string& preconditions) {

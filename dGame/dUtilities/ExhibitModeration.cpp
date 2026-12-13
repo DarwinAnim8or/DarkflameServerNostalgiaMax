@@ -12,7 +12,9 @@
 #include "GameMessages.h"
 #include "GeneralUtils.h"
 #include "Player.h"
+#include "dZoneManager.h"
 
+#include <algorithm>
 #include <cfloat>
 #include <cstdlib>
 #include <sstream>
@@ -20,28 +22,29 @@
 
 #include "../thirdparty/cpp-httplib/httplib.h"
 
+// Tells NexusDashboard-Alpha to run its AI reviews (showcase models, pet and character names) now instead of at
+// their next 30 s poll. Off unless dashboard_review_token is set (it must match the dashboard's SHOWCASE_REVIEW_TOKEN).
+// Runs on its own thread with short timeouts so a slow or stopped dashboard never holds up the world; a missed
+// request is caught by the poll.
+void ExhibitModeration::RequestDashboardReview() {
+	const auto token = Game::config->GetValue("dashboard_review_token");
+	if (token.empty()) return;
+
+	auto host = Game::config->GetValue("dashboard_review_host");
+	if (host.empty()) host = "127.0.0.1";
+	int port = std::atoi(Game::config->GetValue("dashboard_review_port").c_str());
+	if (port <= 0) port = 8000;
+
+	std::thread([host, port, token]() {
+		httplib::Client client(host, port);
+		client.set_connection_timeout(2);
+		client.set_read_timeout(5);
+		client.set_write_timeout(2);
+		client.Post("/showcases/review-now", httplib::Headers{ { "X-Review-Token", token } }, std::string(), "text/plain");
+	}).detach();
+}
+
 namespace {
-	// Tells NexusDashboard-Alpha to run its showcase AI review now instead of at its next 30 s poll. Off unless
-	// dashboard_review_token is set (it must match the dashboard's SHOWCASE_REVIEW_TOKEN). Runs on its own thread with
-	// short timeouts so a slow or stopped dashboard never holds up the world; a missed request is caught by the poll.
-	void RequestDashboardReview() {
-		const auto token = Game::config->GetValue("dashboard_review_token");
-		if (token.empty()) return;
-
-		auto host = Game::config->GetValue("dashboard_review_host");
-		if (host.empty()) host = "127.0.0.1";
-		int port = std::atoi(Game::config->GetValue("dashboard_review_port").c_str());
-		if (port <= 0) port = 8000;
-
-		std::thread([host, port, token]() {
-			httplib::Client client(host, port);
-			client.set_connection_timeout(2);
-			client.set_read_timeout(5);
-			client.set_write_timeout(2);
-			client.Post("/showcases/review-now", httplib::Headers{ { "X-Review-Token", token } }, std::string(), "text/plain");
-		}).detach();
-	}
-
 	constexpr uint64_t SubkeyFlags = (1ULL << 32) | (1ULL << 60); // OBJECT_BIT_PERSISTENT | OBJECT_BIT_CHARACTER
 
 	// `ugc.filename` is stored WTF8 (UTF-8 compatible); decode back to UTF-16 for the wire.
@@ -100,7 +103,7 @@ namespace {
 
 	Entity* FindExhibit(const std::string& instance) {
 		for (auto* exhibit : EntityManager::Instance()->GetEntitiesByComponent(COMPONENT_TYPE_EXHIBIT)) {
-			if (exhibit->GetVarAsString(u"exhibit_instance_name") == instance) return exhibit;
+			if (ExhibitModeration::InstanceOf(exhibit) == instance) return exhibit;
 		}
 		return nullptr;
 	}
@@ -127,6 +130,69 @@ namespace {
 		if (!ExhibitModeration::Lookup(instance, nullptr, false, subkey, name)) return;
 		GameMessages::SendExhibitModelQueryResponse(exhibit->GetObjectID(), subkey, name, UNASSIGNED_SYSTEM_ADDRESS, true);
 	}
+
+	// A blueprint that passed review once (moderator, dashboard AI, or placed by a moderator) goes live on any
+	// showcase without another review, until it is edited (OnBlueprintEdited) or a moderator clears it.
+	bool IsApproved(uint64_t ugcId) {
+		try {
+			auto* stmt = Database::CreatePreppedStmt(
+				"SELECT 1 FROM `exhibit_approved_blueprints` WHERE `blueprint_id` = ? "
+				"UNION ALL SELECT 1 FROM `exhibit_models` WHERE `blueprint_id` = ? LIMIT 1;");
+			stmt->setUInt64(1, ugcId);
+			stmt->setUInt64(2, ugcId);
+			auto* res = stmt->executeQuery();
+			const bool approved = res->next();
+			delete res;
+			delete stmt;
+			return approved;
+		} catch (sql::SQLException& e) {
+			Game::logger->Log("ExhibitModeration", "approval check failed: %s\n", e.what());
+			return false;
+		}
+	}
+
+	void SetApproved(uint64_t ugcId, bool approved) {
+		if (ugcId == 0) return;
+		try {
+			auto* stmt = Database::CreatePreppedStmt(approved
+				? "INSERT IGNORE INTO `exhibit_approved_blueprints`(`blueprint_id`) VALUES (?);"
+				: "DELETE FROM `exhibit_approved_blueprints` WHERE `blueprint_id` = ?;");
+			stmt->setUInt64(1, ugcId);
+			stmt->execute();
+			delete stmt;
+		} catch (sql::SQLException& e) {
+			Game::logger->Log("ExhibitModeration", "storing approval failed: %s\n", e.what());
+		}
+	}
+
+	// One blueprint column of one exhibit row (0 if none).
+	uint64_t RowBlueprint(const std::string& instance, const char* column) {
+		uint64_t id = 0;
+		try {
+			auto* stmt = Database::CreatePreppedStmt(std::string("SELECT `") + column + "` FROM `exhibit_models` WHERE `exhibit_instance` = ? LIMIT 1;");
+			stmt->setString(1, instance);
+			auto* res = stmt->executeQuery();
+			if (res->next()) id = res->getUInt64(1);
+			delete res;
+			delete stmt;
+		} catch (sql::SQLException& e) {
+			Game::logger->Log("ExhibitModeration", "row read failed: %s\n", e.what());
+		}
+		return id;
+	}
+
+	// Placements made in this world that wait for review. The dashboard decides them in the database only, so
+	// Update() watches these rows and shows the outcome here.
+	struct Waiting {
+		std::string instance;
+		uint64_t ugcId;
+		LWOOBJID player;
+		float age;
+	};
+	std::vector<Waiting> waiting;
+	float sinceCheck = 0;
+	constexpr float CheckInterval = 3.0f;
+	constexpr float GiveUpAfter = 30.0f * 60.0f; // a moderator may still decide it later; the pedestal refresh shows that
 
 	void NotifyModerators(const std::string& message) {
 		for (auto* player : Player::GetAllPlayers()) {
@@ -178,10 +244,26 @@ void ExhibitModeration::EnsureTable() {
 			"`ai_checked_at` TIMESTAMP NULL DEFAULT NULL)");
 		ensure->execute();
 		delete ensure;
+		// migrations/dlu/10_exhibit_approved_blueprints.sql
+		auto* approved = Database::CreatePreppedStmt(
+			"CREATE TABLE IF NOT EXISTS `exhibit_approved_blueprints` ("
+			"`blueprint_id` BIGINT UNSIGNED NOT NULL PRIMARY KEY,"
+			"`approved_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)");
+		approved->execute();
+		delete approved;
 		done = true;
 	} catch (sql::SQLException& e) {
 		Game::logger->Log("ExhibitModeration", "EnsureTable failed: %s\n", e.what());
 	}
+}
+
+std::string ExhibitModeration::InstanceOf(Entity* exhibit) {
+	if (exhibit == nullptr) return "";
+	auto name = exhibit->GetVarAsString(u"exhibit_instance_name");
+	if (!name.empty()) return name;
+	const auto* zone = dZoneManager::Instance()->GetZone();
+	const auto mapId = zone != nullptr ? zone->GetZoneID().GetMapID() : 0;
+	return "zone" + std::to_string(mapId) + "_" + std::to_string(exhibit->GetObjectID());
 }
 
 bool ExhibitModeration::Enabled() {
@@ -191,7 +273,9 @@ bool ExhibitModeration::Enabled() {
 bool ExhibitModeration::Place(const std::string& instance, uint64_t ugcId, Entity* player) {
 	EnsureTable();
 	const uint32_t characterId = CharacterIdOf(player);
-	const bool live = !Enabled() || (player != nullptr && player->GetGMLevel() >= ModeratorLevel);
+	const bool moderator = player != nullptr && player->GetGMLevel() >= ModeratorLevel;
+	const bool live = !Enabled() || moderator || IsApproved(ugcId);
+	if (live && Enabled()) SetApproved(ugcId, true);
 
 	try {
 		if (live) {
@@ -204,20 +288,8 @@ bool ExhibitModeration::Place(const std::string& instance, uint64_t ugcId, Entit
 			stmt->setInt(3, characterId);
 			stmt->execute();
 			delete stmt;
+			waiting.erase(std::remove_if(waiting.begin(), waiting.end(), [&](const Waiting& w) { return w.instance == instance; }), waiting.end());
 		} else {
-			// Putting back the model that is already approved needs no review.
-			auto* check = Database::CreatePreppedStmt("SELECT 1 FROM `exhibit_models` WHERE `exhibit_instance` = ? AND `blueprint_id` = ? LIMIT 1;");
-			check->setString(1, instance);
-			check->setUInt64(2, ugcId);
-			auto* res = check->executeQuery();
-			const bool alreadyApproved = res->next();
-			delete res;
-			delete check;
-			if (alreadyApproved) {
-				UpdateRow("UPDATE `exhibit_models` SET `pending_blueprint_id` = 0, `pending_character_id` = 0, `pending_at` = NULL WHERE `exhibit_instance` = ?;", instance);
-				return true;
-			}
-
 			auto* stmt = Database::CreatePreppedStmt(
 				"INSERT INTO `exhibit_models`(`exhibit_instance`, `blueprint_id`, `character_id`, `pending_blueprint_id`, `pending_character_id`, `pending_at`) "
 				"VALUES (?,0,0,?,?,NOW()) "
@@ -229,6 +301,8 @@ bool ExhibitModeration::Place(const std::string& instance, uint64_t ugcId, Entit
 			delete stmt;
 
 			Game::logger->Log("ExhibitModeration", "%s queued blueprint %llu for %s\n", NameOf(player).c_str(), ugcId, instance.c_str());
+			waiting.erase(std::remove_if(waiting.begin(), waiting.end(), [&](const Waiting& w) { return w.instance == instance; }), waiting.end());
+			waiting.push_back({ instance, ugcId, player != nullptr ? player->GetObjectID() : LWOOBJID_EMPTY, 0 });
 			RequestDashboardReview();
 			NotifyModerators("[Showcase] " + NameOf(player) + " submitted a model for " + instance + ". /exhibit preview|approve|reject " + instance);
 		}
@@ -236,6 +310,64 @@ bool ExhibitModeration::Place(const std::string& instance, uint64_t ugcId, Entit
 		Game::logger->Log("ExhibitModeration", "Place failed: %s\n", e.what());
 	}
 	return live;
+}
+
+void ExhibitModeration::Update(float deltaTime) {
+	if (waiting.empty()) return;
+	sinceCheck += deltaTime;
+	if (sinceCheck < CheckInterval) return;
+	const float elapsed = sinceCheck;
+	sinceCheck = 0;
+
+	for (auto it = waiting.begin(); it != waiting.end();) {
+		it->age += elapsed;
+		uint64_t approved = 0, pending = 0;
+		bool found = false;
+		try {
+			auto* stmt = Database::CreatePreppedStmt("SELECT `blueprint_id`, `pending_blueprint_id` FROM `exhibit_models` WHERE `exhibit_instance` = ? LIMIT 1;");
+			stmt->setString(1, it->instance);
+			auto* res = stmt->executeQuery();
+			if (res->next()) {
+				found = true;
+				approved = res->getUInt64(1);
+				pending = res->getUInt64(2);
+			}
+			delete res;
+			delete stmt;
+		} catch (sql::SQLException& e) {
+			Game::logger->Log("ExhibitModeration", "review check failed: %s\n", e.what());
+			++it;
+			continue; // try again next time
+		}
+
+		if (found && pending == it->ugcId) {
+			if (it->age >= GiveUpAfter) it = waiting.erase(it);
+			else ++it;
+			continue;
+		}
+
+		auto* player = EntityManager::Instance()->GetEntity(it->player);
+		if (found && approved == it->ugcId) {
+			Game::logger->Log("ExhibitModeration", "blueprint %llu on %s was approved\n", it->ugcId, it->instance.c_str());
+			SetApproved(it->ugcId, true);
+			BroadcastApproved(it->instance);
+			if (player != nullptr) Tell(player->GetSystemAddress(), "Your model passed review. Everyone can see it on the showcase now.");
+		} else if (found && pending == 0) {
+			Game::logger->Log("ExhibitModeration", "blueprint %llu on %s was not approved\n", it->ugcId, it->instance.c_str());
+			if (player != nullptr) {
+				Tell(player->GetSystemAddress(), "Your model didn't pass review, so it won't be shown on the showcase.");
+				// Take it off the pedestal for them: they were the only one seeing it.
+				auto* exhibit = FindExhibit(it->instance);
+				uint64_t subkey = 0;
+				std::u16string name;
+				if (exhibit != nullptr && ExhibitModeration::Lookup(it->instance, player, false, subkey, name)) {
+					GameMessages::SendExhibitModelQueryResponse(exhibit->GetObjectID(), subkey, name, player->GetSystemAddress(), false);
+				}
+			}
+		}
+		// Otherwise someone else placed a newer model there, or the row was cleared: nothing to report.
+		it = waiting.erase(it);
+	}
 }
 
 bool ExhibitModeration::Lookup(const std::string& instance, Entity* viewer, bool pendingOnly, uint64_t& subkey, std::u16string& name) {
@@ -289,6 +421,53 @@ void ExhibitModeration::OnBlueprintDeleted(uint64_t ugcId) {
 	}
 }
 
+void ExhibitModeration::OnBlueprintEdited(uint64_t ugcId, Entity* editor) {
+	EnsureTable();
+	SetApproved(ugcId, false);
+	try {
+		// Showcases showing the old version: take it down and queue the new one, unless another model already
+		// waits there (then it just comes down).
+		std::vector<std::string> requeued;
+		auto* find = Database::CreatePreppedStmt("SELECT `exhibit_instance` FROM `exhibit_models` WHERE `blueprint_id` = ? AND `pending_blueprint_id` = 0;");
+		find->setUInt64(1, ugcId);
+		auto* res = find->executeQuery();
+		while (res->next()) requeued.push_back(res->getString(1).c_str());
+		delete res;
+		delete find;
+
+		auto* requeue = Database::CreatePreppedStmt(
+			"UPDATE `exhibit_models` SET `pending_blueprint_id` = `blueprint_id`, `pending_character_id` = `character_id`, `pending_at` = NOW(), "
+			"`blueprint_id` = 0, `character_id` = 0 WHERE `blueprint_id` = ? AND `pending_blueprint_id` = 0;");
+		requeue->setUInt64(1, ugcId);
+		requeue->execute();
+		delete requeue;
+
+		auto* takeDown = Database::CreatePreppedStmt("UPDATE `exhibit_models` SET `blueprint_id` = 0, `character_id` = 0 WHERE `blueprint_id` = ?;");
+		takeDown->setUInt64(1, ugcId);
+		takeDown->execute();
+		delete takeDown;
+
+		// The dashboard skips a blueprint it already has a verdict for; the new version needs a fresh one.
+		auto* forget = Database::CreatePreppedStmt("UPDATE `exhibit_models` SET `ai_checked_blueprint` = 0 WHERE `ai_checked_blueprint` = ?;");
+		forget->setUInt64(1, ugcId);
+		const int stale = forget->executeUpdate();
+		delete forget;
+
+		for (const auto& instance : requeued) {
+			Game::logger->Log("ExhibitModeration", "blueprint %llu was edited; %s needs review again\n", ugcId, instance.c_str());
+			BroadcastApproved(instance); // others now see the pedestal empty
+			waiting.erase(std::remove_if(waiting.begin(), waiting.end(), [&](const Waiting& w) { return w.instance == instance; }), waiting.end());
+			waiting.push_back({ instance, ugcId, editor != nullptr ? editor->GetObjectID() : LWOOBJID_EMPTY, 0 });
+		}
+		if (!requeued.empty() || stale > 0) RequestDashboardReview();
+		if (!requeued.empty() && editor != nullptr) {
+			Tell(editor->GetSystemAddress(), "You changed a model that is on a showcase, so it is being reviewed again. Other players will see it once it passes.");
+		}
+	} catch (sql::SQLException& e) {
+		Game::logger->Log("ExhibitModeration", "OnBlueprintEdited failed: %s\n", e.what());
+	}
+}
+
 void ExhibitModeration::HandleCommand(Entity* moderator, const std::vector<std::string>& args, const SystemAddress& sysAddr) {
 	EnsureTable();
 	const std::string action = args.empty() ? "pending" : args[0];
@@ -307,7 +486,7 @@ void ExhibitModeration::HandleCommand(Entity* moderator, const std::vector<std::
 			Tell(sysAddr, "No showcase in this world; give the instance name (see /exhibit pending).");
 			return;
 		}
-		instance = nearest->GetVarAsString(u"exhibit_instance_name");
+		instance = InstanceOf(nearest);
 	}
 
 	const std::string who = NameOf(moderator);
@@ -330,6 +509,7 @@ void ExhibitModeration::HandleCommand(Entity* moderator, const std::vector<std::
 	int changed = -1;
 	std::string done;
 	if (action == "approve") {
+		SetApproved(RowBlueprint(instance, "pending_blueprint_id"), true);
 		changed = UpdateRow(
 			"UPDATE `exhibit_models` SET `blueprint_id` = `pending_blueprint_id`, `character_id` = `pending_character_id`, `placed_at` = NOW(), "
 			"`pending_blueprint_id` = 0, `pending_character_id` = 0, `pending_at` = NULL WHERE `exhibit_instance` = ? AND `pending_blueprint_id` <> 0;", instance);
@@ -340,6 +520,8 @@ void ExhibitModeration::HandleCommand(Entity* moderator, const std::vector<std::
 			"WHERE `exhibit_instance` = ? AND `pending_blueprint_id` <> 0;", instance);
 		done = "Rejected the pending model on " + instance + ".";
 	} else if (action == "clear") {
+		// Taken down by a moderator: it has to pass review again before it can go back up.
+		SetApproved(RowBlueprint(instance, "blueprint_id"), false);
 		changed = UpdateRow(
 			"UPDATE `exhibit_models` SET `blueprint_id` = 0, `character_id` = 0, `pending_blueprint_id` = 0, `pending_character_id` = 0, `pending_at` = NULL "
 			"WHERE `exhibit_instance` = ?;", instance);
