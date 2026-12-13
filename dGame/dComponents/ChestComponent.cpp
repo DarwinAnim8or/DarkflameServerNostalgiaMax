@@ -62,12 +62,16 @@ ChestComponent* ChestComponent::GetOpenChest(const LWOOBJID& player) {
     return chest != nullptr ? chest->GetComponent<ChestComponent>() : nullptr;
 }
 
+bool ChestComponent::IsFloorLoot(LOT lot) {
+    return IsPowerup(lot) || Inventory::FindInventoryTypeForLot(lot) == BRICKS;
+}
+
 bool ChestComponent::SpawnLootChest(Entity* owner, Entity* source, const std::unordered_map<LOT, int32_t>& items) {
     if (owner == nullptr || source == nullptr) return false;
 
     std::vector<std::pair<LOT, int32_t>> chestItems;
     for (const auto& pair : items) {
-        if (pair.second <= 0 || IsPowerup(pair.first)) continue;
+        if (pair.second <= 0 || IsFloorLoot(pair.first)) continue;
         chestItems.emplace_back(pair.first, pair.second);
     }
     if (chestItems.empty()) return false;

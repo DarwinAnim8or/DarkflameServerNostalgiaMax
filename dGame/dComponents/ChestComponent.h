@@ -65,10 +65,13 @@ public:
     bool IsEmpty() const { return m_Loot.empty(); }
 
     /**
-     * Drops a chest holding these items at the source's position, owned by the player. Powerups are not items and
-     * are left out: the caller drops those on the floor. Returns false (no chest) if nothing went in.
+     * Drops a chest holding these items at the source's position, owned by the player. Floor loot (see IsFloorLoot)
+     * is left out: the caller drops that on the floor. Returns false (no chest) if nothing went in.
      */
     static bool SpawnLootChest(Entity* owner, Entity* source, const std::unordered_map<LOT, int32_t>& items);
+
+    /** Loot that never goes into a chest and drops loose on the floor: powerups and bricks. */
+    static bool IsFloorLoot(LOT lot);
 
     /** Whether new loot should go into chests (worldconfig "loot_chests", default on). */
     static bool LootChestsEnabled();
