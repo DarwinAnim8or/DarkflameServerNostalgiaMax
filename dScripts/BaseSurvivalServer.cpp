@@ -41,7 +41,7 @@ void BaseSurvivalServer::BasePlayerLoaded(Entity* self, Entity* player) {
             NotifyZone(self, u"Update_ScoreBoard", 0, 0, playerID, "0");
         }
 
-        NotifyZone(self, u"Show_ScoreBoard", 0, 0, LWOOBJID_EMPTY, std::to_string(player->GetObjectID()));
+        ShowScoreBoard(self, player->GetObjectID());
     }
 
     SetPlayerSpawnPoints();
@@ -77,6 +77,9 @@ void BaseSurvivalServer::BasePlayerExit(Entity* self, Entity* player) {
 
     const auto wasWaiting = waitingIter != state.waitingPlayers.end();
     const auto wasPlaying = playersIter != state.players.end();
+
+    state.frozenPlayers.erase(player->GetObjectID());
+    state.diedThisRound.erase(player->GetObjectID());
 
     if (wasWaiting) state.waitingPlayers.erase(waitingIter);
     if (wasPlaying) state.players.erase(std::find(state.players.begin(), state.players.end(), player->GetObjectID()));
@@ -145,6 +148,7 @@ void BaseSurvivalServer::BasePlayerDied(Entity* self, Entity* player) {
         const auto finalTime = ActivityTimerGetCurrentTime(self, ClockTickTimer);
         SetActivityValue(self, player->GetObjectID(), 1, finalTime);
 
+        state.diedThisRound.insert(player->GetObjectID());
         GameOver(self);
     } else {
         player->Resurrect();
@@ -157,7 +161,12 @@ void BaseSurvivalServer::BasePlayerResurrected(Entity *self, Entity *player) {
     if (!self->GetVar<bool>(WavesStartedVariable))
         return;
 
-    NotifyZone(self, u"Show_ScoreBoard", 0, 0, LWOOBJID_EMPTY, std::to_string(player->GetObjectID()));
+    // The client's own auto-respawn after a game-ending death can land after a quick replay (AG startDelay is 2s);
+    // freezing then would push a stun that the already-sent Start_Wave_Message never pops. Only deaths in this round count.
+    if (state.diedThisRound.erase(player->GetObjectID()) == 0)
+        return;
+
+    ShowScoreBoard(self, player->GetObjectID());
 }
 
 void BaseSurvivalServer::BaseMessageBoxResponse(Entity* self, Entity* sender, int32_t button,
@@ -244,6 +253,8 @@ void BaseSurvivalServer::OnActivityTimerDone(Entity *self, const std::string &na
 
         StartWaves(self);
     } else if (name == StartDelayTimer) {
+        // Again once the first wave spawns, in case a client was still re-freezing when the waves started
+        ClearLeftoverFreezes();
         ActivityTimerStart(self, ClockTickTimer, 1);
         ActivityTimerStart(self, SpawnTickTimer, constants.waveTime);
         SpawnMobs(self);
@@ -291,6 +302,13 @@ void BaseSurvivalServer::ResetStats(LWOOBJID playerID) {
             destroyableComponent->SetImagination(destroyableComponent->GetMaxImagination());
         }
     }
+}
+
+void BaseSurvivalServer::ShowScoreBoard(Entity* self, LWOOBJID playerID) {
+    // paramStr names the player the client freezes; a player already frozen only gets the board refreshed,
+    // since Start_Wave_Message pops a single stun
+    const auto freeze = state.frozenPlayers.insert(playerID).second;
+    NotifyZone(self, u"Show_ScoreBoard", 0, 0, LWOOBJID_EMPTY, freeze ? std::to_string(playerID) : "0");
 }
 
 void BaseSurvivalServer::PlayerConfirmed(Entity* self) {
@@ -364,8 +382,30 @@ void BaseSurvivalServer::StartWaves(Entity *self) {
     // Alpha only starts the smashables here; rewards drop one per cooldown (OnActivityTimerDone CoolDownStart)
     ActivateSpawnerNetwork(spawnerNetworks.smashNetworks);
     self->SetVar<bool>(WavesStartedVariable, true);
+    state.diedThisRound.clear();
+    state.frozenPlayers.clear();
     // Client: activity countdown, timer UI, team UI, unfreeze
     NotifyZone(self, u"Start_Wave_Message", 0, 0, LWOOBJID_EMPTY, "Start!");
+    ClearLeftoverFreezes();
+}
+
+void BaseSurvivalServer::ClearLeftoverFreezes() {
+    // The client's freezePlayer re-pushes its stun every 0.1s while GetStunned still reports bCanMove, which happens
+    // when Show_ScoreBoard lands before the character's controls are ready on load, while Start_Wave_Message pops once.
+    // Live logs (mop-hel, AG 1101) show players stuck this way. LWOControllablePhysComponent::msgSetStunned clamps
+    // each counter at 0, so surplus POPs of the same flags are harmless.
+    constexpr auto maxLeftoverStuns = 100;
+
+    for (const auto& playerID : state.players) {
+        auto* player = EntityManager::Instance()->GetEntity(playerID);
+        if (player == nullptr)
+            continue;
+
+        for (auto i = 0; i < maxLeftoverStuns; i++) {
+            GameMessages::SendSetStunned(playerID, POP, player->GetSystemAddress(), LWOOBJID_EMPTY,
+                                         true, false, true, false, true);
+        }
+    }
 }
 
 bool BaseSurvivalServer::CheckAllPlayersDead() {
@@ -423,7 +463,7 @@ void BaseSurvivalServer::GameOver(Entity *self) {
         player->Resurrect();
         // Alpha shows the scoreboard from its server-side PlayerResurrected; here that hook only fires when the
         // client asks to respawn, which a server-started Resurrect never does, so show it directly.
-        NotifyZone(self, u"Show_ScoreBoard", 0, 0, LWOOBJID_EMPTY, std::to_string(playerID));
+        ShowScoreBoard(self, playerID);
 
         // Update all mission progression
         auto* missionComponent = player->GetComponent<MissionComponent>();
@@ -451,6 +491,7 @@ void BaseSurvivalServer::GameOver(Entity *self) {
     state.totalSpawned = 0;
 
     self->SetVar<bool>(WavesStartedVariable, false);
+    state.diedThisRound.clear();
 
     if (constants.useMobLots) {
         constants.lotPhase = 0;

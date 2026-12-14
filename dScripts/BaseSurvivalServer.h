@@ -1,6 +1,7 @@
 #pragma once
 #include "ActivityManager.h"
 #include "CppScripts.h"
+#include <set>
 
 /**
  * State for each active game
@@ -8,6 +9,10 @@
 struct GameState {
     std::vector<LWOOBJID> players {};
     std::vector<LWOOBJID> waitingPlayers {};
+    // The client freeze is a stun stack: each Show_ScoreBoard naming a player pushes, Start_Wave_Message pops once
+    std::set<LWOOBJID> frozenPlayers {};
+    // Died during the running round; only these may get the mid-round scoreboard from their own resurrect
+    std::set<LWOOBJID> diedThisRound {};
     uint32_t totalSpawned = 0;
     uint32_t rewardTick = 1;
     uint32_t waveNumber = 1;
@@ -141,6 +146,8 @@ private:
     void SetPlayerSpawnPoints();
 	void UpdateMobLots(SpawnerNetworkCollection& spawnerNetworkCollection);
 	void PlayerConfirmed(Entity* self);
+	void ShowScoreBoard(Entity* self, LWOOBJID playerID);
+	void ClearLeftoverFreezes();
 	void PlayerAccepted(Entity* self, LWOOBJID playerID);
 	void SendPlayerToReturnZone(Entity* player);
 	// The alpha survival client UI (L_ZONE_SURVIVAL_CLIENT.lua) only listens to NotifyClientZoneObject on the zone control object.
