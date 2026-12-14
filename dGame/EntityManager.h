@@ -87,6 +87,13 @@ private:
 	static std::vector<LWOMAPID> m_GhostingExcludedZones;
 	static std::vector<LOT> m_GhostingExcludedLOTs;
 
+	// Quickbuild activators (LOT 6604) are ghosted together with their quickbuild: the alpha client links the
+	// brick pile to its activator only when the quickbuild's state or activator id changes, so the activator
+	// has to be on the client before the quickbuild that names it.
+	Entity* GetQuickBuildOfActivator(Entity* entity);
+	void ObserveQuickBuildActivator(Player* player, Entity* quickbuild);
+	bool UpdateActivatorGhosting(Player* player, Entity* entity);
+
     std::unordered_map<LWOOBJID, Entity*> m_Entities;
 	std::vector<LWOOBJID> m_EntitiesToKill;
 	std::vector<LWOOBJID> m_EntitiesToDelete;

@@ -16,6 +16,7 @@
 #include "Metrics.hpp"
 #include "dZoneManager.h"
 #include "MissionComponent.h"
+#include "RebuildComponent.h"
 #include "Game.h"
 #include "dLogger.h"
 
@@ -161,8 +162,16 @@ void EntityManager::DestroyEntity(Entity* entity) {
 }
 
 void EntityManager::UpdateEntities(const float deltaTime) {
+	// Updates can create entities (e.g. quickbuild activators), which inserts into m_Entities and may rehash it,
+	// so iterate a snapshot. Removal is deferred to the end of this function, so the pointers stay valid.
+	std::vector<Entity*> toUpdate;
+	toUpdate.reserve(m_Entities.size());
 	for (const auto& e : m_Entities) {
-	    e.second->Update(deltaTime);
+		toUpdate.push_back(e.second);
+	}
+
+	for (auto* entity : toUpdate) {
+	    entity->Update(deltaTime);
 	}
 
 	// Held entities keep their queued update until the hold ends.
@@ -451,8 +460,12 @@ void EntityManager::ConstructAllEntities(const SystemAddress& sysAddr) {
 	//ZoneControl is special:
 	ConstructEntity(m_ZoneControlEntity, sysAddr);
 
+	auto* joiningPlayer = Player::GetPlayer(sysAddr);
+
     for (const auto& e : m_Entities) {
 		if (e.second && (e.second->GetSpawnerID() != 0 || e.second->GetLOT() == 1) && !e.second->GetIsGhostingCandidate()) {
+			ObserveQuickBuildActivator(joiningPlayer, e.second);
+
 			ConstructEntity(e.second, sysAddr);
 		}
     }
@@ -573,6 +586,11 @@ void EntityManager::UpdateGhosting(Player* player)
 
 	for (auto* entity : m_EntitiesToGhost)
 	{
+		if (UpdateActivatorGhosting(player, entity))
+		{
+			continue;
+		}
+
 		const auto isAudioEmitter = entity->GetLOT() == 6368;
 
 		const auto& entityPoint = entity->GetPosition();
@@ -614,16 +632,108 @@ void EntityManager::UpdateGhosting(Player* player)
 				}
 			}
 
+			ObserveQuickBuildActivator(player, entity);
+
 			player->ObserveEntity(id);
-			
+
 			ConstructEntity(entity, player->GetSystemAddress());
-			
+
 			entity->SetObservers(entity->GetObservers() + 1);
 		}
 	}
 }
 
-void EntityManager::CheckGhosting(Entity* entity) 
+Entity* EntityManager::GetQuickBuildOfActivator(Entity* entity)
+{
+	if (entity == nullptr || entity->GetLOT() != 6604 || entity->GetSpawnerID() == LWOOBJID_EMPTY)
+	{
+		return nullptr;
+	}
+
+	// The activator's spawner id is its quickbuild (RebuildComponent::SpawnActivator). Look it up by id rather
+	// than through the parent pointer, which dangles while a killed quickbuild's activator waits for its own kill.
+	auto* quickbuild = GetEntity(entity->GetSpawnerID());
+	if (quickbuild == nullptr)
+	{
+		return nullptr;
+	}
+
+	auto* rebuild = quickbuild->GetComponent<RebuildComponent>();
+	if (rebuild == nullptr || rebuild->GetActivator() != entity)
+	{
+		return nullptr;
+	}
+
+	return quickbuild;
+}
+
+void EntityManager::ObserveQuickBuildActivator(Player* player, Entity* quickbuild)
+{
+	if (player == nullptr || quickbuild == nullptr)
+	{
+		return;
+	}
+
+	auto* rebuild = quickbuild->GetComponent<RebuildComponent>();
+	if (rebuild == nullptr)
+	{
+		return;
+	}
+
+	auto* activator = rebuild->GetActivator();
+	if (activator == nullptr || !activator->GetIsGhostingCandidate() || activator->GetNetworkId() == 0)
+	{
+		return;
+	}
+
+	const int32_t activatorId = activator->GetObjectID();
+	if (player->IsObserved(activatorId))
+	{
+		return;
+	}
+
+	player->ObserveEntity(activatorId);
+
+	ConstructEntity(activator, player->GetSystemAddress());
+
+	activator->SetObservers(activator->GetObservers() + 1);
+}
+
+bool EntityManager::UpdateActivatorGhosting(Player* player, Entity* entity)
+{
+	auto* quickbuild = GetQuickBuildOfActivator(entity);
+	if (quickbuild == nullptr)
+	{
+		return false;
+	}
+
+	// A quickbuild that isn't ghosted is on every client, so its activator should be too.
+	const bool wanted = !quickbuild->GetIsGhostingCandidate() || player->IsObserved(quickbuild->GetObjectID());
+
+	const int32_t id = entity->GetObjectID();
+	const bool observed = player->IsObserved(id);
+
+	if (wanted && !observed)
+	{
+		player->ObserveEntity(id);
+
+		ConstructEntity(entity, player->GetSystemAddress());
+
+		entity->SetObservers(entity->GetObservers() + 1);
+	}
+	else if (!wanted && observed)
+	{
+		player->GhostEntity(id);
+
+		DestructEntity(entity, player->GetSystemAddress());
+
+		entity->SetObservers(entity->GetObservers() - 1);
+	}
+
+	return true;
+}
+
+void EntityManager::CheckGhosting(Entity* entity)
 {
 	if (entity == nullptr)
 	{
@@ -639,6 +749,11 @@ void EntityManager::CheckGhosting(Entity* entity)
 
 	for (auto* player : Player::GetAllPlayers())
 	{
+		if (UpdateActivatorGhosting(player, entity))
+		{
+			continue;
+		}
+
 		const auto& entityPoint = player->GetGhostReferencePoint();
 
 		const int32_t id = entity->GetObjectID();
@@ -657,10 +772,12 @@ void EntityManager::CheckGhosting(Entity* entity)
 		}
 		else if (!observed && ghostingDistanceMin > distance)
 		{
+			ObserveQuickBuildActivator(player, entity);
+
 			player->ObserveEntity(id);
-			
+
 			ConstructEntity(entity, player->GetSystemAddress());
-			
+
 			entity->SetObservers(entity->GetObservers() + 1);
 		}
 	}
