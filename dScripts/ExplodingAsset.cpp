@@ -49,6 +49,12 @@ void ExplodingAsset::OnHit(Entity* self, Entity* attacker) {
 	// Progress all scripted missions related to this asset
 	auto* missionComponent = attacker->GetComponent<MissionComponent>();
 	if (missionComponent != nullptr) {
+	    // Alpha levels give the crate spawners no missionID/achieveID config, so nothing progressed. Their missions
+	    // (e.g. GF "Working for Peanuts" 333: script task on LOTs 4894/7844) simply target the crate LOT.
+	    if (missionID == 0 && achievementIDs.empty()) {
+	        missionComponent->Progress(MissionTaskType::MISSION_TASK_TYPE_SCRIPT, self->GetLOT());
+	    }
+
 	    if (missionID != 0) {
 	        missionComponent->ForceProgressValue(missionID,
                                                  static_cast<uint32_t>(MissionTaskType::MISSION_TASK_TYPE_SCRIPT),
