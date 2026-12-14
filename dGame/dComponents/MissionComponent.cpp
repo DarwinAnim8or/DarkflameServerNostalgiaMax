@@ -533,6 +533,24 @@ void MissionComponent::FixStuckReadyMissions() {
         auto* mission = pair.second;
         if (mission == nullptr || mission->IsAchievement()) continue;
 
+        // Repair minigame tasks previously saved with info->target (e.g. 7583) instead of info->targetValue (e.g. 15000).
+        if (mission->IsReadyToComplete()) {
+            bool fixedTask = false;
+            for (auto* task : mission->GetTasks()) {
+                if (task->GetType() == MissionTaskType::MISSION_TASK_TYPE_MINIGAME &&
+                    task->GetClientInfo().targetValue > 0 &&
+                    !task->IsComplete()) {
+                    task->Complete();
+                    fixedTask = true;
+                }
+            }
+            if (fixedTask) {
+                Game::logger->Log("MissionComponent", "Mission %u was ready with outdated minigame task progress; resyncing to client\n", pair.first);
+                mission->MakeReadyToComplete();
+            }
+            continue;
+        }
+
         const auto state = mission->GetMissionState();
         if (state != MissionState::MISSION_STATE_ACTIVE && state != MissionState::MISSION_STATE_COMPLETE_ACTIVE) continue;
 

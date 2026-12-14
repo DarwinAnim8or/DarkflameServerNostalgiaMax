@@ -907,17 +907,6 @@ void SGCannon::StopGame(Entity *self, bool cancel) {
 
         auto* missionComponent = player->GetComponent<MissionComponent>();
 
-        if (missionComponent != nullptr && constants.cannonLot == 1864 && self->GetVar<uint32_t>(TotalScoreVariable) >= 25000)
-        {
-            // For some reason the client thinks this mission is not complete?
-            auto* mission = missionComponent->GetMission(229);
-
-            if (mission != nullptr && !mission->IsComplete())
-            {
-                mission->Complete();
-            }
-        }
-
         if (missionComponent != nullptr) {
             missionComponent->Progress(
                 MissionTaskType::MISSION_TASK_TYPE_MINIGAME,

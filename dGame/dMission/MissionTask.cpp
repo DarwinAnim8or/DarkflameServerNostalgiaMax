@@ -190,15 +190,27 @@ bool MissionTask::InParameters(const uint32_t value) const
 
 bool MissionTask::IsComplete() const
 {
-    // Minigames are the only ones where the target value is a score they need to get but the actual target is the act ID
-	return GetType() == MissionTaskType::MISSION_TASK_TYPE_MINIGAME ? progress == info->target : progress >= info->targetValue;
+    // Negative-targetValue minigame tasks (e.g. Obstacle Course performact_time) cannot store a negative progress in uint32_t,
+    // so they use info->target as their completed sentinel. Positive-targetValue minigame tasks (e.g. SG score missions 229/495)
+    // must store info->targetValue so the client recognizes the task as complete after reloading from save data.
+	if (GetType() == MissionTaskType::MISSION_TASK_TYPE_MINIGAME && info->targetValue <= 0)
+	{
+		return progress == static_cast<uint32_t>(info->target);
+	}
+
+	return progress >= static_cast<uint32_t>(info->targetValue);
 }
 
 
 void MissionTask::Complete()
 {
-    // Minigames are the only ones where the target value is a score they need to get but the actual target is the act ID
-	SetProgress(GetType() == MissionTaskType::MISSION_TASK_TYPE_MINIGAME ? info->target : info->targetValue);
+	if (GetType() == MissionTaskType::MISSION_TASK_TYPE_MINIGAME && info->targetValue <= 0)
+	{
+		SetProgress(static_cast<uint32_t>(info->target));
+		return;
+	}
+
+	SetProgress(static_cast<uint32_t>(info->targetValue));
 }
 
 
@@ -353,8 +365,8 @@ void MissionTask::Progress(int32_t value, LWOOBJID associate, const std::string&
 			break;
 		}
 
-		if(info->targetGroup == targets && value >= info->targetValue) {
-			SetProgress(info->target);
+		if (info->targetGroup == targets && value >= info->targetValue) {
+			SetProgress(info->targetValue > 0 ? static_cast<uint32_t>(info->targetValue) : static_cast<uint32_t>(info->target));
 			break;
 		}
 		break;
