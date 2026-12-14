@@ -9,31 +9,33 @@ void NsGetFactionMissionServer::OnRespondToMission(Entity* self, int missionID, 
 	if (missionID != 474) return;
 
 	if (reward != LOT_NULL) {
+		// Alpha L_NS_GET_FACTION_MISSION.lua (client) fires "doMission" for each of: joining prereq, join
+		// achievement and the three rank 1 achievements. Those events are not handled here; see the delay below.
 		std::vector<int> factionMissions;
 		int celebrationID = -1;
 		int flagID = -1;
 
 		if (reward == 6980) {
 			// Venture League
-			factionMissions = { 555, 556 };
+			factionMissions = { 555, 556, 557, 560, 563 };
 			celebrationID = 14;
 			flagID = 46;
 		}
 		else if (reward == 6979) {
 			// Assembly
-			factionMissions = { 544, 545 };
+			factionMissions = { 544, 545, 546, 549, 552 };
 			celebrationID = 15;
 			flagID = 47;
 		}
 		else if (reward == 6981) {
 			// Paradox
-			factionMissions = { 577, 578 };
+			factionMissions = { 577, 578, 579, 582, 585 };
 			celebrationID = 16;
 			flagID = 48;
 		}
 		else if (reward == 6978) {
 			// Sentinel
-			factionMissions = { 566, 567 };
+			factionMissions = { 566, 567, 568, 571, 574 };
 			celebrationID = 17;
 			flagID = 49;
 		}
