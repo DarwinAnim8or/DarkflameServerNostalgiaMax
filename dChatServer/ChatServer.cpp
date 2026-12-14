@@ -181,13 +181,21 @@ dLogger * SetupLogger() {
 }
 
 void HandlePacket(Packet* packet) {
+	if (packet->length < 1) return;
+
 	if (packet->data[0] == ID_DISCONNECTION_NOTIFICATION || packet->data[0] == ID_CONNECTION_LOST) {
 		Game::logger->Log("ChatServer", "A server has disconnected, erasing their connected players from the list.\n");
+		return;
 	}
 
 	if (packet->data[0] == ID_NEW_INCOMING_CONNECTION) {
 		Game::logger->Log("ChatServer", "A server is connecting, awaiting user list.\n");
+		return;
 	}
+
+	// RakNet system packets are a single byte: reading data[1]/data[3] past them picked up stale memory,
+	// which once looked like a player-added notification (player 0, zone 65535) and crashed chat.
+	if (packet->length < 4) return;
 
 	if (packet->data[1] == CHAT_INTERNAL) {
 		switch (packet->data[3]) {

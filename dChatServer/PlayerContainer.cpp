@@ -2,6 +2,7 @@
 #include "dNetCommon.h"
 #include <iostream>
 #include <algorithm>
+#include <memory>
 #include "Game.h"
 #include "dLogger.h"
 #include "ChatPacketHandler.h"
@@ -10,6 +11,21 @@
 #include "dMessageIdentifiers.h"
 #include "PacketUtils.h"
 #include "Database.h"
+
+// activity_log is bookkeeping only: a failed insert (e.g. a character_id that does not exist) must not
+// take the chat server down with an uncaught sql::SQLException.
+static void LogActivity(LWOOBJID playerID, int activity, uint32_t mapID) {
+	try {
+		std::unique_ptr<sql::PreparedStatement> insertLog(Database::CreatePreppedStmt("INSERT INTO activity_log (character_id, activity, time, map_id) VALUES (?, ?, ?, ?);"));
+		insertLog->setInt(1, playerID);
+		insertLog->setInt(2, activity);
+		insertLog->setUInt64(3, time(nullptr));
+		insertLog->setInt(4, mapID);
+		insertLog->executeUpdate();
+	} catch (const std::exception& e) {
+		Game::logger->Log("PlayerContainer", "activity_log insert failed for %llu: %s\n", playerID, e.what());
+	}
+}
 
 PlayerContainer::PlayerContainer() {
 }
@@ -22,26 +38,22 @@ void PlayerContainer::InsertPlayer(Packet* packet) {
 	CINSTREAM;
 	PlayerData* data = new PlayerData();
 	inStream.Read(data->playerID);
-	inStream.Read(data->playerID);
-	inStream.Read(data->playerName);
-	inStream.Read(data->zoneID);
+	const bool readOk = inStream.Read(data->playerID) && inStream.Read(data->playerName) && inStream.Read(data->zoneID);
 	inStream.Read(data->muteExpire);
 	data->sysAddr = packet->systemAddress;
+
+	if (!readOk || data->playerID == LWOOBJID_EMPTY) {
+		Game::logger->Log("PlayerContainer", "Ignoring malformed player-added packet (%u bytes, player %llu)\n", packet->length, data->playerID);
+		delete data;
+		return;
+	}
 
 	mNames[data->playerID] = GeneralUtils::ASCIIToUTF16(std::string(data->playerName.C_String()));
 
 	mPlayers.insert(std::make_pair(data->playerID, data));
 	Game::logger->Log("PlayerContainer", "Added user: %s (%llu), zone: %i\n", data->playerName.C_String(), data->playerID, data->zoneID.GetMapID());
 
-	auto* insertLog = Database::CreatePreppedStmt("INSERT INTO activity_log (character_id, activity, time, map_id) VALUES (?, ?, ?, ?);");
-
-	insertLog->setInt(1, data->playerID);
-	insertLog->setInt(2, 0);
-	insertLog->setUInt64(3, time(nullptr));
-	insertLog->setInt(4, data->zoneID.GetMapID());
-
-	insertLog->executeUpdate();
-	delete insertLog;
+	LogActivity(data->playerID, 0, data->zoneID.GetMapID());
 
 	ChatGuilds::OnPlayerOnline(data);
 }
@@ -75,14 +87,7 @@ void PlayerContainer::RemovePlayer(Packet* packet) {
 	mPlayers.erase(playerID);
 	ChatGuilds::OnPlayerOffline(player); // after the erase, so the leaver is not counted as online
 
-	auto* insertLog = Database::CreatePreppedStmt("INSERT INTO activity_log (character_id, activity, time, map_id) VALUES (?, ?, ?, ?);");
-
-	insertLog->setInt(1, playerID);
-	insertLog->setInt(2, 1);
-	insertLog->setUInt64(3, time(nullptr));
-	insertLog->setInt(4, player->zoneID.GetMapID());
-
-	insertLog->executeUpdate();
+	LogActivity(playerID, 1, player->zoneID.GetMapID());
 }
 
 void PlayerContainer::MuteUpdate(Packet* packet) 
