@@ -381,7 +381,10 @@ void RebuildComponent::StartRebuild(Entity* user) {
 
 		EntityManager::Instance()->SerializeEntity(user);
 
-		GameMessages::SendRebuildNotifyState(m_Parent, m_State, eRebuildState::REBUILD_COMPLETED, user->GetObjectID());
+		// Was REBUILD_COMPLETED (stock DLU bug): alpha client scripts that act on the completed state (46 of them,
+		// e.g. L_NS_CONCERT_INSTRUMENT_QB_CLIENT) then ran their "built" logic at build start and again on completion.
+		// The concert instruments pushed SetStunned twice and popped it once, locking the player.
+		GameMessages::SendRebuildNotifyState(m_Parent, m_State, eRebuildState::REBUILD_BUILDING, user->GetObjectID());
 		GameMessages::SendEnableRebuild(m_Parent, true, false, false, eFailReason::REASON_NOT_GIVEN, 0.0f, user->GetObjectID());
 
 		m_State = eRebuildState::REBUILD_BUILDING;

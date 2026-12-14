@@ -146,9 +146,7 @@ private:
     void SetPlayerSpawnPoints();
 	void UpdateMobLots(SpawnerNetworkCollection& spawnerNetworkCollection);
 	void PlayerConfirmed(Entity* self);
-	void ShowScoreBoard(Entity* self, LWOOBJID playerID);
-	void ClearLeftoverFreezes();
-	void PlayerAccepted(Entity* self, LWOOBJID playerID);
+	void ShowScoreBoard(Entity* self, LWOOBJID playerID);	void PlayerAccepted(Entity* self, LWOOBJID playerID);
 	void SendPlayerToReturnZone(Entity* player);
 	// The alpha survival client UI (L_ZONE_SURVIVAL_CLIENT.lua) only listens to NotifyClientZoneObject on the zone control object.
 	static void NotifyZone(Entity* self, const std::u16string& name, int32_t param1 = 0, int32_t param2 = 0,

@@ -64,6 +64,14 @@ void NsGetFactionMissionServer::OnRespondToMission(Entity* self, int missionID, 
 				mis->AcceptMission(mission);
 				mis->CompleteMission(mission);
 			}
+
+			// The client offers the next faction mission (588-591) right away and the player may already have
+			// accepted it before its prerequisite above was done; HandleRespondToMission kept that accept pending.
+			const auto pending = player->GetVar<int32_t>(u"pendingMissionAccept");
+			if (pending != 0) {
+				player->SetVar<int32_t>(u"pendingMissionAccept", 0);
+				mis->AcceptMission(pending);
+			}
 		});
 	}
 }

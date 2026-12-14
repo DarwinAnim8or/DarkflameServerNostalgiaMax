@@ -253,8 +253,6 @@ void BaseSurvivalServer::OnActivityTimerDone(Entity *self, const std::string &na
 
         StartWaves(self);
     } else if (name == StartDelayTimer) {
-        // Again once the first wave spawns, in case a client was still re-freezing when the waves started
-        ClearLeftoverFreezes();
         ActivityTimerStart(self, ClockTickTimer, 1);
         ActivityTimerStart(self, SpawnTickTimer, constants.waveTime);
         SpawnMobs(self);
@@ -386,26 +384,6 @@ void BaseSurvivalServer::StartWaves(Entity *self) {
     state.frozenPlayers.clear();
     // Client: activity countdown, timer UI, team UI, unfreeze
     NotifyZone(self, u"Start_Wave_Message", 0, 0, LWOOBJID_EMPTY, "Start!");
-    ClearLeftoverFreezes();
-}
-
-void BaseSurvivalServer::ClearLeftoverFreezes() {
-    // The client's freezePlayer re-pushes its stun every 0.1s while GetStunned still reports bCanMove, which happens
-    // when Show_ScoreBoard lands before the character's controls are ready on load, while Start_Wave_Message pops once.
-    // Live logs (mop-hel, AG 1101) show players stuck this way. LWOControllablePhysComponent::msgSetStunned clamps
-    // each counter at 0, so surplus POPs of the same flags are harmless.
-    constexpr auto maxLeftoverStuns = 100;
-
-    for (const auto& playerID : state.players) {
-        auto* player = EntityManager::Instance()->GetEntity(playerID);
-        if (player == nullptr)
-            continue;
-
-        for (auto i = 0; i < maxLeftoverStuns; i++) {
-            GameMessages::SendSetStunned(playerID, POP, player->GetSystemAddress(), LWOOBJID_EMPTY,
-                                         true, false, true, false, true);
-        }
-    }
 }
 
 bool BaseSurvivalServer::CheckAllPlayersDead() {

@@ -116,7 +116,21 @@ uint32_t ActivityManager::GetActivityID(const Entity* self) {
 }
 
 void ActivityManager::GetLeaderboardData(Entity *self, const LWOOBJID playerID, const uint32_t activityID, uint32_t numResults) {
-    LeaderboardManager::SendLeaderboard(activityID, Standings, false, self->GetObjectID(), playerID);
+    // Standings is centred on the player, so it is empty until they have a score. The alpha survival client script
+    // (onSendActivitySummaryLeaderboardData) then sends nil to the TimedUI and dies on a script error before it
+    // handles Start_Wave_Message: the player stays frozen and the wave UI never comes back. Fall back to the top
+    // list, and send nothing when there are no scores at all.
+    auto* leaderboard = LeaderboardManager::GetLeaderboard(activityID, Standings, false, playerID);
+    if (leaderboard->GetEntries().empty()) {
+        delete leaderboard;
+        leaderboard = LeaderboardManager::GetLeaderboard(activityID, Top, false, playerID);
+    }
+
+    if (!leaderboard->GetEntries().empty()) {
+        leaderboard->Send(self->GetObjectID());
+    }
+
+    delete leaderboard;
 }
 
 void ActivityManager::ActivityTimerStart(Entity *self, const std::string& timerName, const float_t updateInterval,

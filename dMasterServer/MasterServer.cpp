@@ -51,6 +51,8 @@
 #include <iomanip>
 #include "ZCompression.h"
 #include "S3Upload.h"
+#include "MD5.h"
+#include <cctype>
 #include <ctime>
 
 #ifndef _WIN32
@@ -563,6 +565,203 @@ namespace UgcS3 {
 	}
 }
 
+// Keeps ./res/maps in step with the client patch, so server and clients load the same zones. Reads trunk.txt from
+// map_sync_url (the patch root, e.g. http://mop.s3.fr-par.scw.cloud/lwoclient/) and, for every client/res/maps/
+// .luz/.lvl/.lutriggers entry, fetches <url>/<md5[0]>/<md5[1]>/<md5>.sd0 into res/maps/<lower-case path> when the
+// local file is missing or is an unmodified copy of what was published at the previous sync. A file matching neither
+// is a local edit (e.g. a server-side fix not pushed to the patch yet): it is kept and logged, never overwritten.
+// The first sync has no previous publish to compare with, so it replaces only missing files.
+// State (published md5 per file + a size/mtime hash cache) is in res/maps/.map_sync_state.
+// Config: map_sync=1 to enable, map_sync_url, map_sync_interval_minutes (0 = only at startup).
+// Runs on its own thread; files are swapped in with a rename, so a world that starts mid-sync reads a whole file.
+namespace MapSync {
+	struct Entry { std::string published; uint64_t size = 0; int64_t mtime = 0; std::string localMd5; };
+
+	static const std::filesystem::path kRoot = "./res/maps";
+	static const std::filesystem::path kState = kRoot / ".map_sync_state";
+
+	static std::string Lower(std::string s) {
+		std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+		return s;
+	}
+
+	static bool Wanted(const std::string& relLower) {
+		for (const char* ext : { ".luz", ".lvl", ".lutriggers" }) {
+			const size_t n = std::strlen(ext);
+			if (relLower.size() > n && relLower.compare(relLower.size() - n, n, ext) == 0) return true;
+		}
+		return false;
+	}
+
+	static std::map<std::string, Entry> LoadState() {
+		std::map<std::string, Entry> state;
+		std::ifstream in(kState);
+		std::string line;
+		while (std::getline(in, line)) {
+			std::istringstream ss(line);
+			std::string rel, published, size, mtime, localMd5;
+			if (!std::getline(ss, rel, '\t') || !std::getline(ss, published, '\t') || !std::getline(ss, size, '\t')
+				|| !std::getline(ss, mtime, '\t') || !std::getline(ss, localMd5, '\t')) continue;
+			try {
+				state[rel] = Entry{ published, std::stoull(size), std::stoll(mtime), localMd5 };
+			} catch (...) {}
+		}
+		return state;
+	}
+
+	static void SaveState(const std::map<std::string, Entry>& state) {
+		const auto tmp = kState.string() + ".tmp";
+		{
+			std::ofstream out(tmp, std::ios::trunc);
+			for (const auto& kv : state)
+				out << kv.first << '\t' << kv.second.published << '\t' << kv.second.size << '\t' << kv.second.mtime << '\t' << kv.second.localMd5 << '\n';
+		}
+		std::error_code ec;
+		std::filesystem::rename(tmp, kState, ec);
+	}
+
+	static int64_t MTime(const std::filesystem::path& p) {
+		std::error_code ec;
+		const auto t = std::filesystem::last_write_time(p, ec);
+		return ec ? 0 : static_cast<int64_t>(t.time_since_epoch().count());
+	}
+
+	static std::string Md5File(const std::filesystem::path& p) {
+		std::ifstream in(p, std::ios::binary);
+		if (!in) return {};
+		MD5 md5;
+		std::vector<char> buf(1 << 20);
+		while (in) {
+			in.read(buf.data(), buf.size());
+			if (in.gcount() > 0) md5.update(buf.data(), static_cast<MD5::size_type>(in.gcount()));
+		}
+		return md5.finalize().hexdigest();
+	}
+
+	// md5 of the local file, re-hashed only when its size or mtime changed since the last sync.
+	static std::string LocalMd5(const std::filesystem::path& p, Entry& e) {
+		std::error_code ec;
+		const uint64_t size = std::filesystem::file_size(p, ec);
+		if (ec) return {};
+		const int64_t mtime = MTime(p);
+		if (e.localMd5.empty() || e.size != size || e.mtime != mtime) {
+			e.localMd5 = Md5File(p);
+			e.size = size;
+			e.mtime = mtime;
+		}
+		return e.localMd5;
+	}
+
+	static bool Fetch(httplib::Client& cli, const std::string& base, const std::string& md5, const std::filesystem::path& dest) {
+		auto res = cli.Get((base + md5.substr(0, 1) + "/" + md5.substr(1, 1) + "/" + md5 + ".sd0").c_str());
+		if (!res || res->status != 200) return false;
+		std::string data;
+		if (!Sd0::Decode(res->body, data)) data = res->body;
+		if (MD5(data).hexdigest() != md5) return false;
+
+		std::error_code ec;
+		std::filesystem::create_directories(dest.parent_path(), ec);
+		const auto tmp = dest.string() + ".sync_tmp";
+		{
+			std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+			out.write(data.data(), static_cast<std::streamsize>(data.size()));
+			if (!out) return false;
+		}
+		std::filesystem::rename(tmp, dest, ec);
+		if (ec) {
+			std::filesystem::remove(tmp, ec);
+			return false;
+		}
+		return true;
+	}
+
+	static void Run(const std::string& url) {
+		// url = http://host[:port]/prefix/ ; httplib wants the scheme+host apart from the path.
+		const auto hostEnd = url.find('/', url.find("://") + 3);
+		const std::string hostPart = url.substr(0, hostEnd);
+		std::string base = hostEnd == std::string::npos ? "/" : url.substr(hostEnd);
+		if (base.back() != '/') base += '/';
+
+		httplib::Client cli(hostPart);
+		cli.set_connection_timeout(15);
+		cli.set_read_timeout(120);
+		auto res = cli.Get((base + "trunk.txt").c_str());
+		if (!res || res->status != 200) {
+			Game::logger->Log("MapSync", "Could not fetch %strunk.txt (%s)\n", url.c_str(), res ? std::to_string(res->status).c_str() : "no response");
+			return;
+		}
+
+		auto state = LoadState();
+		const bool firstSync = state.empty();
+		size_t checked = 0, updated = 0, kept = 0, failed = 0;
+
+		std::istringstream manifest(res->body);
+		std::string line;
+		bool inFiles = false;
+		while (std::getline(manifest, line)) {
+			if (!line.empty() && line.back() == '\r') line.pop_back();
+			if (line == "[files]") { inFiles = true; continue; }
+			if (!inFiles || line.empty() || line[0] == '[') continue;
+
+			// path,size,md5,compressedSize,compressedMd5,...
+			std::istringstream ss(line);
+			std::string path, size, md5;
+			if (!std::getline(ss, path, ',') || !std::getline(ss, size, ',') || !std::getline(ss, md5, ',')) continue;
+			std::replace(path.begin(), path.end(), '\\', '/');
+			const std::string prefix = "client/res/maps/";
+			const std::string pathLower = Lower(path);
+			if (pathLower.compare(0, prefix.size(), prefix) != 0) continue;
+			const std::string rel = pathLower.substr(prefix.size());
+			if (!Wanted(rel) || md5.size() != 32) continue;
+			++checked;
+
+			auto& entry = state[rel];
+			const auto dest = kRoot / rel;
+			const bool exists = std::filesystem::exists(dest);
+			const std::string local = exists ? LocalMd5(dest, entry) : std::string();
+
+			if (local != md5) {
+				const bool unmodified = !exists || (!entry.published.empty() && local == entry.published);
+				if (!unmodified) {
+					if (firstSync || entry.published != md5) {
+						Game::logger->Log("MapSync", "Keeping local edit of %s (local %s, published %s)\n", rel.c_str(), local.c_str(), md5.c_str());
+					}
+					++kept;
+				} else if (Fetch(cli, base, md5, dest)) {
+					Game::logger->Log("MapSync", "Updated %s to %s\n", rel.c_str(), md5.c_str());
+					entry.localMd5.clear();
+					LocalMd5(dest, entry);
+					++updated;
+				} else {
+					Game::logger->Log("MapSync", "Failed to download %s (%s)\n", rel.c_str(), md5.c_str());
+					++failed;
+					continue; // keep the old published md5 so the next sync still sees the file as unmodified
+				}
+			}
+			entry.published = md5;
+		}
+
+		SaveState(state);
+		Game::logger->Log("MapSync", "Checked %zu map files: %zu updated, %zu local edits kept, %zu failed\n", checked, updated, kept, failed);
+	}
+
+	static void Start() {
+		if (Game::config->GetValue("map_sync") != "1") return;
+		std::string url = Game::config->GetValue("map_sync_url");
+		if (url.empty()) url = "http://mop.s3.fr-par.scw.cloud/lwoclient/";
+		int minutes = 0;
+		try { minutes = std::stoi(Game::config->GetValue("map_sync_interval_minutes")); } catch (...) {}
+
+		std::thread([url, minutes]() {
+			while (true) {
+				Run(url);
+				if (minutes <= 0) return;
+				std::this_thread::sleep_for(std::chrono::minutes(minutes));
+			}
+		}).detach();
+	}
+}
+
 int main(int argc, char** argv) {
 	Diagnostics::SetProcessName("Master");
 	Diagnostics::SetProcessFileName(argv[0]);
@@ -631,6 +830,7 @@ int main(int argc, char** argv) {
 	}
 
 	StartUgcHttpServer();
+	MapSync::Start();
 
 	//If the first command line argument is -a or --account then make the user
 	//input a username and password, with the password being hidden.

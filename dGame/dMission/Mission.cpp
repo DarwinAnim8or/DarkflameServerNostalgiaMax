@@ -482,6 +482,9 @@ void Mission::YieldRewards() {
             }
 
             inventoryComponent->AddItem(pair.first, count);
+
+            // A choice reward gives the chosen item once, even when several slots hold the same LOT.
+            if (info->isChoiceReward && m_Reward > 0) break;
         }
 
         if (info->reward_currency_repeatable > 0 || coinsToSend > 0) {
@@ -515,6 +518,10 @@ void Mission::YieldRewards() {
         }
 
         inventoryComponent->AddItem(pair.first, count);
+
+        // A choice reward gives the chosen item once. The faction kit missions (588-591) list the same kit in all
+        // three choice slots, so matching on the LOT alone handed out three kits.
+        if (info->isChoiceReward && m_Reward > 0) break;
     }
 
     if (info->reward_currency > 0 || coinsToSend > 0) {

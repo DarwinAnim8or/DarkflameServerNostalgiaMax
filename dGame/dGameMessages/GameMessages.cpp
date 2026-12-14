@@ -5876,6 +5876,14 @@ void GameMessages::HandleRespondToMission(RakNet::BitStream* inStream, Entity* e
 		missionComponent->AcceptMission(missionID);
 		mission = missionComponent->GetMission(missionID);
 		if (mission) mission->SetReward(reward);
+		else {
+			// Not acceptable yet (prerequisite still open). The alpha faction recruiter offers the next mission
+			// (588-591) 0.3 s after 474 while its prerequisite (544/555/566/577) is completed by
+			// NsGetFactionMissionServer 1.5 s later; dropping the accept left the client waiting with the player
+			// hidden in the faction cinematic. The script accepts this once it has completed the prerequisite.
+			Game::logger->Log("GameMessages", "RespondToMission: mission %i not acceptable yet for %llu, keeping it pending\n", missionID, playerID);
+			entity->SetVar<int32_t>(u"pendingMissionAccept", missionID);
+		}
 	}
 	else if (mission->IsReadyToComplete()) {
 		Game::logger->Log("GameMessages", "RespondToMission: completing mission %i for %llu (reward %i)\n", missionID, playerID, reward);

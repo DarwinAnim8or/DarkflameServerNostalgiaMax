@@ -2069,7 +2069,12 @@ void SlashCommandHandler::ShowAnnouncementToLocalPlayers(const std::string& titl
 	args.InsertValue("title", titleValue);
 	args.InsertValue("message", messageValue);
 
-	GameMessages::SendUIMessageServerToAllClients("ToggleAnnounce", &args);
+	// Per player, addressed to their own entity: UI_MESSAGE_SERVER_TO_ALL_CLIENTS goes to object 0, which the alpha
+	// client never delivers. hud.gfx then loads the "Announce" widget (hud.xml, loadOnToggle) on "ToggleAnnounce".
+	for (auto* player : Player::GetAllPlayers()) {
+		if (player == nullptr) continue;
+		GameMessages::SendUIMessageServerToSingleClient(player, player->GetSystemAddress(), "ToggleAnnounce", &args);
+	}
 
 	delete titleValue;
 	delete messageValue;
