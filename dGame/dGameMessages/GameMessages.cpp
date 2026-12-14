@@ -1951,7 +1951,9 @@ void GameMessages::SendActivitySummaryLeaderboardData(const LWOOBJID& objectID, 
     // Alpha 588 (Serialize 0x00b349d0): u32 gameID, u32 infoType, then the LWONameValue as "key=type:value" lines
     // (FUN_00638ec0): u32 length in wchars, and only when non-empty the wchars plus a NUL. No trailing flag bits.
     const auto leaderboardString = leaderboard->ToString();
-    Game::logger->Log("GameMessages", "Leaderboard 588 to %llu: %s\n", objectID, GeneralUtils::UTF16ToWTF8(leaderboardString).c_str());
+    // Only the size: the full dump grows with every entry and no longer fits a log line.
+    Game::logger->Log("GameMessages", "Leaderboard 588 to %llu: game %u, type %u, %zu chars\n", objectID,
+        static_cast<uint32_t>(leaderboard->GetGameID()), static_cast<uint32_t>(leaderboard->GetInfoType()), leaderboardString.size());
     bitStream.Write<uint32_t>(leaderboardString.size());
     for (const auto c : leaderboardString) {
         bitStream.Write<uint16_t>(c);

@@ -784,9 +784,10 @@ void SlashCommandHandler::HandleChatCommand(const std::u16string& command, Entit
 		if (args.size() < 0) return;
 
 		std::stringstream ss;
-		for (auto string : args)
-			ss << string << " ";
+		for (size_t i = 0; i < args.size(); i++)
+			ss << (i == 0 ? "" : " ") << args[i];
 
+		// No trailing space, so a typed locale key still matches.
 		entity->GetCharacter()->SetAnnouncementTitle(ss.str());
 		return;
 	}
@@ -795,9 +796,10 @@ void SlashCommandHandler::HandleChatCommand(const std::u16string& command, Entit
 		if (args.size() < 0) return;
 
 		std::stringstream ss;
-		for (auto string : args)
-			ss << string << " ";
+		for (size_t i = 0; i < args.size(); i++)
+			ss << (i == 0 ? "" : " ") << args[i];
 
+		// No trailing space, so a typed locale key still matches.
 		entity->GetCharacter()->SetAnnouncementMessage(ss.str());
 		return;
 	}
@@ -2053,36 +2055,24 @@ bool SlashCommandHandler::CheckIfAccessibleZone(const unsigned int zoneID) {
 }
 
 void SlashCommandHandler::ShowAnnouncementToLocalPlayers(const std::string& title, const std::string& message) {
-	// The 0.179.12 alpha Announce.gfx listens for "ToggleAnnounce" like live, but shows title and message through
-	// getLocalizedText("%[" + value + "]"), so they must be locale keys (e.g. UI_ANNOUNCEMENT_SERVER_TITLE); live
-	// showed raw text. Free text can't go through that window, so it goes out as a system chat line instead.
-	const auto isLocaleKey = [](const std::string& value) {
-		return !value.empty() && std::all_of(value.begin(), value.end(), [](const char c) {
-			return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
-		});
-	};
+	// The 0.179.12 alpha Announce.gfx listens for "ToggleAnnounce" like live. Its display() shows title and message through
+	// _global.getLocalizedText("%[" + value + "]") (hud.gfx UIManager), which strips the "%[...]" and asks the client's
+	// GetLocalizedString. The localizer (0x66ee10) returns the input unchanged when it isn't a locale key, so locale keys
+	// (e.g. UI_ANNOUNCEMENT_SERVER_TITLE) are translated and free text is shown as typed. The title lands in the
+	// window's subtitle line; the header is the window's own.
+	AMFArrayValue args;
+	auto* titleValue = new AMFStringValue();
+	titleValue->SetStringValue(title);
+	auto* messageValue = new AMFStringValue();
+	messageValue->SetStringValue(message);
 
-	if (isLocaleKey(title) && isLocaleKey(message)) {
-		AMFArrayValue args;
-		auto* titleValue = new AMFStringValue();
-		titleValue->SetStringValue(title);
-		auto* messageValue = new AMFStringValue();
-		messageValue->SetStringValue(message);
+	args.InsertValue("title", titleValue);
+	args.InsertValue("message", messageValue);
 
-		args.InsertValue("title", titleValue);
-		args.InsertValue("message", messageValue);
+	GameMessages::SendUIMessageServerToAllClients("ToggleAnnounce", &args);
 
-		GameMessages::SendUIMessageServerToAllClients("ToggleAnnounce", &args);
-
-		delete titleValue;
-		delete messageValue;
-		return;
-	}
-
-	const auto chatLine = GeneralUtils::ASCIIToUTF16("[" + title + "] " + message);
-	for (auto* player : Player::GetAllPlayers()) {
-		if (player != nullptr) ChatPackets::SendSystemMessage(player->GetSystemAddress(), chatLine);
-	}
+	delete titleValue;
+	delete messageValue;
 }
 
 void SlashCommandHandler::SendAnnouncement(const std::string& title, const std::string& message) {

@@ -295,6 +295,35 @@ void GameMessageHandler::HandleMessage(RakNet::BitStream* inStream, const System
 				}
 			}
 
+			// Alpha completes a faction's three rank 1 achievements when it is joined (NsGetFactionMissionServer).
+			// Characters that joined before the server did that get them here. Delayed so the HUD exists for the
+			// achievement popups.
+			if (auto* character = entity->GetCharacter()) {
+				std::vector<uint32_t> rankMissions;
+				if (character->GetPlayerFlag(ePlayerFlags::VENTURE_FACTION)) rankMissions = { 557, 560, 563 };
+				else if (character->GetPlayerFlag(ePlayerFlags::ASSEMBLY_FACTION)) rankMissions = { 546, 549, 552 };
+				else if (character->GetPlayerFlag(ePlayerFlags::PARADOX_FACTION)) rankMissions = { 579, 582, 585 };
+				else if (character->GetPlayerFlag(ePlayerFlags::SENTINEL_FACTION)) rankMissions = { 568, 571, 574 };
+
+				if (!rankMissions.empty()) {
+					const auto playerID = entity->GetObjectID();
+					entity->AddCallbackTimer(3.0f, [playerID, rankMissions]() {
+						auto* player = EntityManager::Instance()->GetEntity(playerID);
+						if (player == nullptr) return;
+
+						auto* missionComponent = player->GetComponent<MissionComponent>();
+						if (missionComponent == nullptr) return;
+
+						for (const auto missionID : rankMissions) {
+							if (missionComponent->GetMissionState(missionID) == MissionState::MISSION_STATE_COMPLETE) continue;
+
+							missionComponent->AcceptMission(missionID);
+							missionComponent->CompleteMission(missionID);
+						}
+					});
+				}
+			}
+
 			// Per-zone background music from a custom FMOD bank (worldconfig "zone_music_<mapID>" = event GUID, e.g.
 			// zone_music_1200 for Nimbus Station), after a short delay so the client's audio system is up.
 			if (!GameMessages::GetZoneMusicGUID().empty()) {

@@ -159,7 +159,10 @@ PhantomPhysicsComponent::PhantomPhysicsComponent(Entity* parent) : Component(par
 			// convex radius of 0.05 that scales with the object. The radius matters on the big kill planes: the VE ship
 			// plane (Trigger Wall, scale 85) only reaches the bottom deck (y 555) through its 4.25 unit radius.
 			// dpShapeBox spans x/z centred and y from 0 up, so grow it by the radius and shift it to the HKX centre.
-			constexpr float convexRadius = 0.05f;
+			// Not on "Contest - DeathPlane" (LOT 2929): the NS ones are 41+ units thick and rotated upright, so the
+			// scaled radius raised the Brick Annex plane's top to y 280.2 and the player sphere (r 1.5, centred on the
+			// feet) touched it while standing by the flag (ground ~281.5).
+			const float convexRadius = m_Parent->GetLOT() == 2929 ? 0.0f : 0.05f;
 			m_dpEntity = new dpEntity(m_Parent->GetObjectID(), 10.0f + 2 * convexRadius, 5.0f + 2 * convexRadius, 1.0f + 2 * convexRadius);
 
 			NiPoint3 localOffset = NiPoint3(-0.2644f, 0.005f - convexRadius, -0.0011f) * m_Scale;
