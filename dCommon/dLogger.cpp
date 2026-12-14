@@ -1,5 +1,7 @@
 #include "dLogger.h"
 
+#include <cstdio>
+
 dLogger::dLogger(const std::string& outpath, bool logToConsole, bool logDebugStatements) {
 	m_logToConsole = logToConsole;
 	m_logDebugStatements = logDebugStatements;
@@ -25,6 +27,24 @@ dLogger::~dLogger() {
 #endif
 }
 
+// Formats into a stack buffer, falling back to the heap for long messages (e.g. leaderboard dumps).
+// A fixed vsprintf buffer overflowed on those and aborted the process (glibc fortify, signal 6).
+static std::string FormatLogMessage(const char* format, va_list args) {
+	char stackBuffer[2048];
+	va_list argsCopy;
+	va_copy(argsCopy, args);
+	const int length = vsnprintf(stackBuffer, sizeof(stackBuffer), format, argsCopy);
+	va_end(argsCopy);
+
+	if (length < 0) return std::string("[dLogger] Failed to format log message\n");
+	if (static_cast<size_t>(length) < sizeof(stackBuffer)) return std::string(stackBuffer, length);
+
+	std::string message(static_cast<size_t>(length) + 1, '\0');
+	vsnprintf(&message[0], message.size(), format, args);
+	message.resize(length);
+	return message;
+}
+
 void dLogger::vLog(const char* format, va_list args) {
 #ifdef _WIN32
 	time_t t = time(NULL);
@@ -32,8 +52,8 @@ void dLogger::vLog(const char* format, va_list args) {
 	localtime_s(&time, &t);
 	char timeStr[70];
 	strftime(timeStr, sizeof(timeStr), "%d-%m-%y %H:%M:%S", &time);
-	char message[2048];
-	vsprintf_s(message, format, args);
+	const std::string messageStr = FormatLogMessage(format, args);
+	const char* message = messageStr.c_str();
 
 	if (m_logToConsole) std::cout << "[" << timeStr << "] " << message;
 	mFile << "[" << timeStr << "] " << message;
@@ -42,9 +62,9 @@ void dLogger::vLog(const char* format, va_list args) {
     struct tm * time = localtime(&t);
     char timeStr[70];
     strftime(timeStr, sizeof(timeStr), "%d-%m-%y %H:%M:%S", time);
-	char message[2048];
-    vsprintf(message, format, args);
-    
+	const std::string messageStr = FormatLogMessage(format, args);
+	const char* message = messageStr.c_str();
+
     if (m_logToConsole) {
 		fputs("[", stdout);
 		fputs(timeStr, stdout);
