@@ -30,6 +30,12 @@ namespace {
         const auto& object = objectsTable->GetByID(lot);
         return object.id != 0 && object.type == "Powerup";
     }
+
+    // Smashables hanging from ropes or masts ("GF - Hanging Shark" 2186, "NS - Hanging Crate" 6654). A chest spawned
+    // at their position floats in the air out of reach, so their chest loot goes straight into the killer's inventory.
+    bool IsHangingSource(LOT lot) {
+        return lot == 2186 || lot == 6654;
+    }
 }
 
 ChestComponent::ChestComponent(Entity* parent) : Component(parent) {
@@ -75,6 +81,17 @@ bool ChestComponent::SpawnLootChest(Entity* owner, Entity* source, const std::un
         chestItems.emplace_back(pair.first, pair.second);
     }
     if (chestItems.empty()) return false;
+
+    if (IsHangingSource(source->GetLOT())) {
+        auto* inventory = owner->GetComponent<InventoryComponent>();
+        if (inventory == nullptr) return false;
+        auto* character = owner->GetComponent<CharacterComponent>();
+        for (const auto& item : chestItems) {
+            if (character != nullptr) character->TrackLOTCollection(item.first);
+            inventory->AddItem(item.first, item.second, INVALID, {}, LWOOBJID_EMPTY, true, false, LWOOBJID_EMPTY, INVALID, 1);
+        }
+        return true;
+    }
 
     EntityInfo info;
     info.lot = LootChestLot;
