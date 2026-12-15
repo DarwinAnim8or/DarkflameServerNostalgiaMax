@@ -160,8 +160,10 @@ PhantomPhysicsComponent::PhantomPhysicsComponent(Entity* parent) : Component(par
 			// plane (Trigger Wall, scale 85) only reaches the bottom deck (y 555) through its 4.25 unit radius.
 			// dpShapeBox spans x/z centred and y from 0 up, so grow it by the radius and shift it to the HKX centre.
 			// Except the Brick Annex water plane (NS "Contest - DeathPlane", LOT 2929, scale 41.39 at -542.7, 257.4,
-			// 11.8): the scaled radius raises its top to y 280.2 and the player sphere (r 1.5, centred on the feet)
-			// touched it by the flag (ground ~281.5). The other NS water planes need the radius to reach the water.
+			// 11.8). The same plane lies under the water (players stand at y ~280) and the flag (ground ~281.5). The
+			// server's player sphere (r 1.5) is centred on the feet, so it reaches 1.5 below them: with the radius
+			// (top 280.2) the flag killed, without it (top 278.15) the water did not. Its top is set to 279.25, halfway
+			// between the sphere bottoms in the water (278.5) and at the flag (280.0). The other NS planes keep the radius.
 			const bool brickAnnexPlane = m_Parent->GetLOT() == 2929
 				&& Vector3::DistanceSquared(m_Position, NiPoint3(-542.71f, 257.42f, 11.81f)) < 1.0f;
 			const float convexRadius = brickAnnexPlane ? 0.0f : 0.05f;
@@ -171,7 +173,9 @@ PhantomPhysicsComponent::PhantomPhysicsComponent(Entity* parent) : Component(par
 
 			m_dpEntity->SetScale(m_Scale);
 			m_dpEntity->SetRotation(m_Rotation);
-			m_dpEntity->SetPosition(m_Position + localOffset.RotateByQuaternion(m_Rotation));
+			NiPoint3 worldOffset = localOffset.RotateByQuaternion(m_Rotation);
+			if (brickAnnexPlane) worldOffset.y += 1.1f; // top 278.15 -> 279.25 (see above)
+			m_dpEntity->SetPosition(m_Position + worldOffset);
 
 			dpWorld::Instance().AddEntity(m_dpEntity);
 		}
@@ -258,10 +262,6 @@ PhantomPhysicsComponent::~PhantomPhysicsComponent() {
 }
 
 void PhantomPhysicsComponent::CreatePhysics() {
-	unsigned char alpha;
-	unsigned char red;
-	unsigned char green;
-	unsigned char blue;
 	int type = -1;
 	float x = 0.0f;
 	float y = 0.0f;
