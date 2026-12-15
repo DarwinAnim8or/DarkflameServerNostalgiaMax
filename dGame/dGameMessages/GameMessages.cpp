@@ -6260,14 +6260,13 @@ void GameMessages::HandleExhibitPlacement(Entity* player, Entity* exhibit, LWOOB
 		missionComponent->Progress(MissionTaskType::MISSION_TASK_TYPE_NON_MISSION_INTERACTION, exhibit->GetLOT(), exhibit->GetObjectID());
 	}
 
-	// Model list for the exhibit: one candidate, the placed blueprint.
-	uint64_t shownSubKey = 0;
-	std::u16string modelName;
-	ExhibitModeration::Lookup(instanceName, player, false, shownSubKey, modelName);
+	// The pedestal cycles through everything it has shown so far; the new model is shown alone first, so the player
+	// sees it. The client asks for the list again when it gets the placement response (ModelsFor answers the same).
 	if (live) {
-		SendExhibitModelQueryResponse(exhibit->GetObjectID(), shownSubKey, modelName, UNASSIGNED_SYSTEM_ADDRESS, true);
+		ExhibitModeration::BroadcastModels(instanceName);
+		ExhibitModeration::Spotlight(exhibit, ugcId, nullptr);
 	} else {
-		SendExhibitModelQueryResponse(exhibit->GetObjectID(), shownSubKey, modelName, sysAddr, false);
+		ExhibitModeration::Spotlight(exhibit, ugcId, player);
 		ChatPackets::SendSystemMessage(sysAddr, u"Your model is being reviewed. Other players will see it once it passes.");
 	}
 }
@@ -6309,26 +6308,25 @@ void GameMessages::HandleOldUseItemOn(RakNet::BitStream* inStream, Entity* entit
 }
 
 void GameMessages::HandleExhibitQueryCurrentModel(Entity* exhibit, const SystemAddress& sysAddr) {
-	// Alpha ExhibitQueryCurrentModel (642) is payload-less; sent to the exhibit entity on load and by the
-	// showcaseRefresh timer. Answer with ExhibitModelQueryResponse (643) carrying the stored model, if any.
+	// Alpha ExhibitQueryCurrentModel (642) is payload-less; sent to the exhibit entity on load and after a placement
+	// (not by the showcaseRefresh timer). Answer with ExhibitModelQueryResponse (643) carrying the stored models, if any.
 	if (exhibit == nullptr) return;
-	const std::string instanceName = ExhibitModeration::InstanceOf(exhibit);
 
-	// The approved model, or the asking player's own pending one. An exhibit that was cleared (row, no model) gets an
+	// The approved models, and the asking player's own pending one. An exhibit that was cleared (row, no model) gets an
 	// empty list so a model shown before disappears; one that never had a row is left as the level made it.
-	uint64_t blueprintSubKey = 0;
-	std::u16string modelName;
-	if (!ExhibitModeration::Lookup(instanceName, Player::GetPlayer(sysAddr), false, blueprintSubKey, modelName)) return;
-	SendExhibitModelQueryResponse(exhibit->GetObjectID(), blueprintSubKey, modelName, sysAddr, false);
+	ExhibitModeration::ModelList models;
+	if (!ExhibitModeration::ModelsFor(exhibit, Player::GetPlayer(sysAddr), models)) return;
+	SendExhibitModelList(exhibit->GetObjectID(), models, sysAddr, false);
 }
 
-void GameMessages::SendExhibitModelQueryResponse(LWOOBJID exhibitId, uint64_t blueprintSubKey, const std::u16string& name, const SystemAddress& sysAddr, bool broadcast) {
+void GameMessages::SendExhibitModelList(LWOOBJID exhibitId, const std::vector<std::pair<uint64_t, std::u16string>>& models, const SystemAddress& sysAddr, bool broadcast) {
 	// Alpha ExhibitModelQueryResponse (643, Serialize 0x00b471f0): 5 u32 header counts, u32 element count,
 	// then per element (stride 0x1a8) the field list from reference_only/gamemessages/serialization/0500-0749.md.
-	// The client (FUN_00c98bf0) stores the counts, copies the vector, and spawns the display model with
-	// u_subkey = element e1 when the pending/current model ids differ. Every response first removes the shown model
-	// (LWOExhibitComponent::removeModel, 0x00c97860) and spawns one only if the vector is not empty, so
-	// blueprintSubKey 0 sends an empty list, which clears the pedestal.
+	// The client (FUN_00c98bf0) stores the counts and copies the vector; FUN_00c97960 then picks one element at random
+	// on every showcaseRefresh and spawns it with u_subkey = element e1. So the pedestal only cycles through what is
+	// in this list. Every response first removes the shown model (LWOExhibitComponent::removeModel, 0x00c97860) and
+	// spawns one only if the vector is not empty, so an empty list clears the pedestal. All models go in category 1
+	// ("mine"; exhibit_include_models_mine=1).
 	const auto writeWString = [](RakNet::BitStream& bs, const std::u16string& s) {
 		bs.Write(static_cast<uint32_t>(s.size()));
 		for (size_t i = 0; i < s.size(); ++i) bs.Write(static_cast<uint16_t>(s[i]));
@@ -6338,51 +6336,51 @@ void GameMessages::SendExhibitModelQueryResponse(LWOOBJID exhibitId, uint64_t bl
 	CMSGHEADER;
 	bitStream.Write(exhibitId);
 	bitStream.Write(static_cast<uint16_t>(GAME_MSG::GAME_MSG_EXHIBIT_MODEL_QUERY_RESPONSE));
-	const bool empty = blueprintSubKey == 0;
-	bitStream.Write<uint32_t>(empty ? 0 : 1); // header count 1 ("mine" models; exhibit_include_models_mine=1)
+	const uint32_t count = static_cast<uint32_t>(models.size());
+	bitStream.Write<uint32_t>(count); // header count 1
 	bitStream.Write<uint32_t>(0);
 	bitStream.Write<uint32_t>(0);
 	bitStream.Write<uint32_t>(0);
 	bitStream.Write<uint32_t>(0);
-	bitStream.Write<uint32_t>(empty ? 0 : 1); // element count
-	if (empty) {
-		Game::server->Send(&bitStream, broadcast ? UNASSIGNED_SYSTEM_ADDRESS : sysAddr, broadcast);
-		return;
+	bitStream.Write<uint32_t>(count); // element count
+	for (const auto& model : models) {
+		const uint64_t blueprintSubKey = model.first;
+		const std::u16string& name = model.second;
+		// element (stride 0x1a8):
+		bitStream.Write<LWOOBJID>(blueprintSubKey); // e1 +0x00: blueprint id, used as u_subkey of the display model
+		bitStream.Write<uint32_t>(0);                // e2 +0x08
+		bitStream.Write<uint32_t>(0);                // e3 +0x0c
+		bitStream.Write<uint32_t>(0);                // e4 +0x10
+		writeWString(bitStream, name);               // e5 +0x14: model name
+		writeWString(bitStream, u"");                // e6 +0x3c
+		bitStream.Write<LWOOBJID>(0);                // e7 +0x68
+		bitStream.Write<LWOOBJID>(0);                // e8 +0x70
+		writeWString(bitStream, u"");                // e9 +0x78
+		bitStream.Write<LWOOBJID>(0);                // e10 +0xa0
+		bitStream.Write<LWOOBJID>(0);                // e11 +0xa8
+		writeWString(bitStream, u"");                // e12 +0xb0
+		bitStream.Write<LWOOBJID>(0);                // e13 +0xd8
+		bitStream.Write<LWOOBJID>(0);                // e14 +0xe0
+		writeWString(bitStream, u"");                // e15 +0xe8
+		bitStream.Write(false);                      // e16 +0x110 bit
+		bitStream.Write(false);                      // e17 +0x111 bit
+		bitStream.Write<LWOOBJID>(0);                // e18 +0x118
+		bitStream.Write<LWOOBJID>(0);                // e19 +0x120
+		bitStream.Write<uint32_t>(0);                // e20 +0x128
+		bitStream.Write<uint32_t>(0);                // e21 +0x12c
+		bitStream.Write<uint32_t>(0);                // e22 +0x130
+		bitStream.Write<uint32_t>(0);                // e23 +0x134 vec3
+		bitStream.Write<uint32_t>(0);
+		bitStream.Write<uint32_t>(0);
+		bitStream.Write<uint32_t>(0);                // e24 +0x140 vec3
+		bitStream.Write<uint32_t>(0);
+		bitStream.Write<uint32_t>(0);
+		bitStream.Write(false);                      // e25 +0x14c bit
+		writeWString(bitStream, u"");                // e26 +0x150
+		writeWString(bitStream, u"");                // e27 +0x178
+		bitStream.Write(false);                      // e28 +0x1a0 bit
+		bitStream.Write<uint32_t>(0);                // e29 +0x1a4
 	}
-	// element (stride 0x1a8):
-	bitStream.Write<LWOOBJID>(blueprintSubKey); // e1 +0x00: blueprint id, used as u_subkey of the display model
-	bitStream.Write<uint32_t>(0);                // e2 +0x08
-	bitStream.Write<uint32_t>(0);                // e3 +0x0c
-	bitStream.Write<uint32_t>(0);                // e4 +0x10
-	writeWString(bitStream, name);               // e5 +0x14: model name
-	writeWString(bitStream, u"");                // e6 +0x3c
-	bitStream.Write<LWOOBJID>(0);                // e7 +0x68
-	bitStream.Write<LWOOBJID>(0);                // e8 +0x70
-	writeWString(bitStream, u"");                // e9 +0x78
-	bitStream.Write<LWOOBJID>(0);                // e10 +0xa0
-	bitStream.Write<LWOOBJID>(0);                // e11 +0xa8
-	writeWString(bitStream, u"");                // e12 +0xb0
-	bitStream.Write<LWOOBJID>(0);                // e13 +0xd8
-	bitStream.Write<LWOOBJID>(0);                // e14 +0xe0
-	writeWString(bitStream, u"");                // e15 +0xe8
-	bitStream.Write(false);                      // e16 +0x110 bit
-	bitStream.Write(false);                      // e17 +0x111 bit
-	bitStream.Write<LWOOBJID>(0);                // e18 +0x118
-	bitStream.Write<LWOOBJID>(0);                // e19 +0x120
-	bitStream.Write<uint32_t>(0);                // e20 +0x128
-	bitStream.Write<uint32_t>(0);                // e21 +0x12c
-	bitStream.Write<uint32_t>(0);                // e22 +0x130
-	bitStream.Write<uint32_t>(0);                // e23 +0x134 vec3
-	bitStream.Write<uint32_t>(0);
-	bitStream.Write<uint32_t>(0);
-	bitStream.Write<uint32_t>(0);                // e24 +0x140 vec3
-	bitStream.Write<uint32_t>(0);
-	bitStream.Write<uint32_t>(0);
-	bitStream.Write(false);                      // e25 +0x14c bit
-	writeWString(bitStream, u"");                // e26 +0x150
-	writeWString(bitStream, u"");                // e27 +0x178
-	bitStream.Write(false);                      // e28 +0x1a0 bit
-	bitStream.Write<uint32_t>(0);                // e29 +0x1a4
 	Game::server->Send(&bitStream, broadcast ? UNASSIGNED_SYSTEM_ADDRESS : sysAddr, broadcast);
 }
 

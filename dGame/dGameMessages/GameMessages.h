@@ -5,6 +5,8 @@
 #include "dCommonVars.h"
 #include "RakNetTypes.h"
 #include <string>
+#include <vector>
+#include <utility>
 #include "InventoryComponent.h"
 #include "dMessageIdentifiers.h"
 #include "AMFFormat.h"
@@ -242,7 +244,8 @@ namespace GameMessages {
 	void HandleExhibitQueryCurrentModel(Entity* exhibit, const SystemAddress& sysAddr);
 	void HandleExhibitPlacement(Entity* player, Entity* exhibit, LWOOBJID itemToUse, const SystemAddress& sysAddr);
 	void HandleOldUseItemOn(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);
-	void SendExhibitModelQueryResponse(LWOOBJID exhibitId, uint64_t blueprintSubKey, const std::u16string& name, const SystemAddress& sysAddr, bool broadcast);
+	/// Every model the pedestal may show; the client picks one at random on each showcaseRefresh. Empty list clears it.
+	void SendExhibitModelList(LWOOBJID exhibitId, const std::vector<std::pair<uint64_t, std::u16string>>& models, const SystemAddress& sysAddr, bool broadcast);
 	void SendExhibitPlacementResponse(LWOOBJID exhibitId, uint32_t result, const SystemAddress& sysAddr);
 	void HandleDownloadBlueprintMetadataRequest(RakNet::BitStream* inStream, const SystemAddress& sysAddr, LWOOBJID targetObjectID);
 	void SendDownloadBlueprintMetadataResponse(LWOOBJID targetObjectID, const SystemAddress& sysAddr, bool success, LWOOBJID blueprintSubKey, uint64_t ugcId, uint32_t accountId, uint32_t characterId, const std::u16string& name);

@@ -3,6 +3,7 @@
 #include "dCommonVars.h"
 
 #include <string>
+#include <utility>
 #include <vector>
 
 class Entity;
@@ -45,9 +46,28 @@ namespace ExhibitModeration {
 	 */
 	bool Lookup(const std::string& instance, Entity* viewer, bool pendingOnly, uint64_t& subkey, std::u16string& name);
 
+	using ModelList = std::vector<std::pair<uint64_t, std::u16string>>;
+
+	/**
+	 * Every model the exhibit should cycle through for `viewer`: all approved models it has shown (newest first, at most
+	 * worldconfig exhibit_max_models, default 20) plus the viewer's own pending one. The client shows a random one of
+	 * them on each refresh. @return false if the exhibit never had anything.
+	 */
+	bool LookupAll(const std::string& instance, Entity* viewer, ModelList& models);
+
+	/// Sends the approved list to every pedestal of `instance` in this world, to everyone. Ends its spotlights.
+	void BroadcastModels(const std::string& instance);
+
+	/// Shows one model alone on the pedestal for 30 seconds, to everyone or only to `onlyFor`; then the list returns.
+	void Spotlight(Entity* exhibit, uint64_t ugcId, Entity* onlyFor);
+
+	/// What to answer when `viewer`'s client asks for the pedestal's models: its spotlight, if any, else LookupAll.
+	bool ModelsFor(Entity* exhibit, Entity* viewer, ModelList& models);
+
 	/**
 	 * Call every frame. Every few seconds, checks this world's placements that wait for review: once the dashboard's
-	 * AI review (or a moderator elsewhere) decides one, shows the result in this world and tells the player.
+	 * AI review (or a moderator elsewhere) decides one, shows the result in this world and tells the player. Also sends
+	 * out lists that changed in the database (e.g. a model removed on the dashboard), because clients don't ask again.
 	 */
 	void Update(float deltaTime);
 

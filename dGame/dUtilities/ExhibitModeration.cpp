@@ -17,6 +17,8 @@
 #include <algorithm>
 #include <cfloat>
 #include <cstdlib>
+#include <map>
+#include <set>
 #include <sstream>
 #include <thread>
 
@@ -123,12 +125,7 @@ namespace {
 
 	// Re-sends the approved model (or "empty") to everyone in this world.
 	void BroadcastApproved(const std::string& instance) {
-		auto* exhibit = FindExhibit(instance);
-		if (exhibit == nullptr) return; // other worlds pick it up on their next showcaseRefresh query
-		uint64_t subkey = 0;
-		std::u16string name;
-		if (!ExhibitModeration::Lookup(instance, nullptr, false, subkey, name)) return;
-		GameMessages::SendExhibitModelQueryResponse(exhibit->GetObjectID(), subkey, name, UNASSIGNED_SYSTEM_ADDRESS, true);
+		ExhibitModeration::BroadcastModels(instance);
 	}
 
 	// A blueprint that passed review once (moderator, dashboard AI, or placed by a moderator) goes live on any
@@ -137,9 +134,11 @@ namespace {
 		try {
 			auto* stmt = Database::CreatePreppedStmt(
 				"SELECT 1 FROM `exhibit_approved_blueprints` WHERE `blueprint_id` = ? "
-				"UNION ALL SELECT 1 FROM `exhibit_models` WHERE `blueprint_id` = ? LIMIT 1;");
+				"UNION ALL SELECT 1 FROM `exhibit_models` WHERE `blueprint_id` = ? "
+				"UNION ALL SELECT 1 FROM `exhibit_displayed` WHERE `blueprint_id` = ? LIMIT 1;");
 			stmt->setUInt64(1, ugcId);
 			stmt->setUInt64(2, ugcId);
+			stmt->setUInt64(3, ugcId);
 			auto* res = stmt->executeQuery();
 			const bool approved = res->next();
 			delete res;
@@ -163,6 +162,32 @@ namespace {
 		} catch (sql::SQLException& e) {
 			Game::logger->Log("ExhibitModeration", "storing approval failed: %s\n", e.what());
 		}
+	}
+
+	// `exhibit_displayed` keeps every approved model a showcase has shown, so it keeps growing instead of holding only
+	// the last placement. The client picks one of the models we send at random on each refresh.
+	void AddDisplayed(const std::string& instance, uint64_t ugcId, uint32_t characterId) {
+		if (ugcId == 0) return;
+		try {
+			auto* stmt = Database::CreatePreppedStmt(
+				"INSERT INTO `exhibit_displayed`(`exhibit_instance`, `blueprint_id`, `character_id`, `placed_at`) VALUES (?,?,?,NOW()) "
+				"ON DUPLICATE KEY UPDATE `character_id` = VALUES(`character_id`), `placed_at` = NOW()");
+			stmt->setString(1, instance);
+			stmt->setUInt64(2, ugcId);
+			stmt->setInt(3, characterId);
+			stmt->execute();
+			delete stmt;
+		} catch (sql::SQLException& e) {
+			Game::logger->Log("ExhibitModeration", "storing displayed model failed: %s\n", e.what());
+		}
+	}
+
+	// Adds the row's current model to the history if it isn't there (approved by something that doesn't write the
+	// history). One statement, so it can't bring back a model that is being taken down at the same moment.
+	void KeepCurrent(const std::string& instance) {
+		UpdateRow(
+			"INSERT IGNORE INTO `exhibit_displayed`(`exhibit_instance`, `blueprint_id`, `character_id`, `placed_at`) "
+			"SELECT `exhibit_instance`, `blueprint_id`, `character_id`, `placed_at` FROM `exhibit_models` WHERE `exhibit_instance` = ? AND `blueprint_id` <> 0;", instance);
 	}
 
 	// One blueprint column of one exhibit row (0 if none).
@@ -193,6 +218,80 @@ namespace {
 	float sinceCheck = 0;
 	constexpr float CheckInterval = 3.0f;
 	constexpr float GiveUpAfter = 30.0f * 60.0f; // a moderator may still decide it later; the pedestal refresh shows that
+
+	// The approved blueprints (sorted) each instance in this world was last sent with. The client asks for the list
+	// only when a pedestal loads and after its own placement (0x00c97820); its showcaseRefresh timer (0x00c94b60) just
+	// picks again from the list it has. So Update() compares with the database and pushes changes made elsewhere: the
+	// dashboard, another world.
+	std::map<std::string, std::vector<uint64_t>> sent;
+
+	// A model shown alone for a while, so a player sees what they just placed (or a moderator what they preview)
+	// instead of a random pick. player: only for them, or LWOOBJID_EMPTY for everyone.
+	struct Spotlit {
+		std::string instance;
+		LWOOBJID exhibit;
+		uint64_t ugcId;
+		LWOOBJID player;
+		float left;
+	};
+	std::vector<Spotlit> spotlights;
+	constexpr float SpotlightTime = 30.0f;
+
+	std::vector<uint64_t> SortedIds(const ExhibitModeration::ModelList& models) {
+		std::vector<uint64_t> ids;
+		for (const auto& model : models) ids.push_back(model.first);
+		std::sort(ids.begin(), ids.end());
+		return ids;
+	}
+
+	// Sends every pedestal of the instance to one player, with their own pending model.
+	void SendModelsTo(const std::string& instance, Entity* player) {
+		ExhibitModeration::ModelList models;
+		if (player == nullptr || !ExhibitModeration::LookupAll(instance, player, models)) return;
+		for (auto* exhibit : EntityManager::Instance()->GetEntitiesByComponent(COMPONENT_TYPE_EXHIBIT)) {
+			if (ExhibitModeration::InstanceOf(exhibit) != instance) continue;
+			GameMessages::SendExhibitModelList(exhibit->GetObjectID(), models, player->GetSystemAddress(), false);
+		}
+	}
+
+	// Ends spotlights that ran out: back to the full list.
+	void UpdateSpotlights(float deltaTime) {
+		std::vector<Spotlit> ended;
+		for (auto it = spotlights.begin(); it != spotlights.end();) {
+			it->left -= deltaTime;
+			if (it->left > 0) { ++it; continue; }
+			ended.push_back(*it);
+			it = spotlights.erase(it);
+		}
+		for (const auto& spot : ended) {
+			if (spot.player == LWOOBJID_EMPTY) ExhibitModeration::BroadcastModels(spot.instance);
+			else SendModelsTo(spot.instance, EntityManager::Instance()->GetEntity(spot.player));
+		}
+	}
+
+	// Pushes lists that changed in the database since this world last sent them.
+	void PushChanges() {
+		if (Player::GetAllPlayers().empty()) return;
+
+		std::set<std::string> instances;
+		for (auto* exhibit : EntityManager::Instance()->GetEntitiesByComponent(COMPONENT_TYPE_EXHIBIT)) {
+			instances.insert(ExhibitModeration::InstanceOf(exhibit));
+		}
+		for (const auto& instance : instances) {
+			// Everyone sees the model that was just placed here; the full list goes out when that ends.
+			if (std::any_of(spotlights.begin(), spotlights.end(), [&](const Spotlit& s) { return s.instance == instance && s.player == LWOOBJID_EMPTY; })) continue;
+
+			ExhibitModeration::ModelList models;
+			const bool known = sent.find(instance) != sent.end();
+			if (!ExhibitModeration::LookupAll(instance, nullptr, models)) { // never used, or a database error
+				if (!known) sent[instance] = {};
+				continue;
+			}
+			const auto ids = SortedIds(models);
+			if (!known) sent[instance] = ids; // clients got this list when their pedestal loaded
+			else if (sent[instance] != ids) ExhibitModeration::BroadcastModels(instance);
+		}
+	}
 
 	void NotifyModerators(const std::string& message) {
 		for (auto* player : Player::GetAllPlayers()) {
@@ -251,6 +350,16 @@ void ExhibitModeration::EnsureTable() {
 			"`approved_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)");
 		approved->execute();
 		delete approved;
+		// migrations/dlu/11_exhibit_displayed.sql
+		auto* displayed = Database::CreatePreppedStmt(
+			"CREATE TABLE IF NOT EXISTS `exhibit_displayed` ("
+			"`exhibit_instance` VARCHAR(64) NOT NULL,"
+			"`blueprint_id` BIGINT UNSIGNED NOT NULL,"
+			"`character_id` INT NOT NULL DEFAULT 0,"
+			"`placed_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,"
+			"PRIMARY KEY (`exhibit_instance`, `blueprint_id`))");
+		displayed->execute();
+		delete displayed;
 		done = true;
 	} catch (sql::SQLException& e) {
 		Game::logger->Log("ExhibitModeration", "EnsureTable failed: %s\n", e.what());
@@ -288,6 +397,7 @@ bool ExhibitModeration::Place(const std::string& instance, uint64_t ugcId, Entit
 			stmt->setInt(3, characterId);
 			stmt->execute();
 			delete stmt;
+			AddDisplayed(instance, ugcId, characterId);
 			waiting.erase(std::remove_if(waiting.begin(), waiting.end(), [&](const Waiting& w) { return w.instance == instance; }), waiting.end());
 		} else {
 			auto* stmt = Database::CreatePreppedStmt(
@@ -313,7 +423,8 @@ bool ExhibitModeration::Place(const std::string& instance, uint64_t ugcId, Entit
 }
 
 void ExhibitModeration::Update(float deltaTime) {
-	if (waiting.empty()) return;
+	if (!spotlights.empty()) UpdateSpotlights(deltaTime);
+
 	sinceCheck += deltaTime;
 	if (sinceCheck < CheckInterval) return;
 	const float elapsed = sinceCheck;
@@ -350,24 +461,30 @@ void ExhibitModeration::Update(float deltaTime) {
 		if (found && approved == it->ugcId) {
 			Game::logger->Log("ExhibitModeration", "blueprint %llu on %s was approved\n", it->ugcId, it->instance.c_str());
 			SetApproved(it->ugcId, true);
+			AddDisplayed(it->instance, it->ugcId, CharacterIdOf(player));
+			// Still showing it to the player who just placed it: everyone gets to see it alone now, instead of the
+			// broadcast putting the player back on a random pick.
+			LWOOBJID shownOn = LWOOBJID_EMPTY;
+			for (const auto& s : spotlights) {
+				if (s.instance == it->instance && s.player == it->player && s.ugcId == it->ugcId) shownOn = s.exhibit;
+			}
 			BroadcastApproved(it->instance);
+			if (shownOn != LWOOBJID_EMPTY) Spotlight(EntityManager::Instance()->GetEntity(shownOn), it->ugcId, nullptr);
 			if (player != nullptr) Tell(player->GetSystemAddress(), "Your model passed review. Everyone can see it on the showcase now.");
 		} else if (found && pending == 0) {
 			Game::logger->Log("ExhibitModeration", "blueprint %llu on %s was not approved\n", it->ugcId, it->instance.c_str());
 			if (player != nullptr) {
 				Tell(player->GetSystemAddress(), "Your model didn't pass review, so it won't be shown on the showcase.");
 				// Take it off the pedestal for them: they were the only one seeing it.
-				auto* exhibit = FindExhibit(it->instance);
-				uint64_t subkey = 0;
-				std::u16string name;
-				if (exhibit != nullptr && ExhibitModeration::Lookup(it->instance, player, false, subkey, name)) {
-					GameMessages::SendExhibitModelQueryResponse(exhibit->GetObjectID(), subkey, name, player->GetSystemAddress(), false);
-				}
+				spotlights.erase(std::remove_if(spotlights.begin(), spotlights.end(), [&](const Spotlit& s) { return s.instance == it->instance && s.player == it->player; }), spotlights.end());
+				SendModelsTo(it->instance, player);
 			}
 		}
 		// Otherwise someone else placed a newer model there, or the row was cleared: nothing to report.
 		it = waiting.erase(it);
 	}
+
+	PushChanges();
 }
 
 bool ExhibitModeration::Lookup(const std::string& instance, Entity* viewer, bool pendingOnly, uint64_t& subkey, std::u16string& name) {
@@ -405,6 +522,115 @@ bool ExhibitModeration::Lookup(const std::string& instance, Entity* viewer, bool
 	return true;
 }
 
+void ExhibitModeration::BroadcastModels(const std::string& instance) {
+	// Every pedestal of the instance, not just one: AG's bat cave has a real pedestal plus six phantom ones, all named
+	// BattyShowcase, and each picks its own random model from the list.
+	if (FindExhibit(instance) == nullptr) return; // other worlds notice the change in their own Update()
+	ModelList models;
+	if (!LookupAll(instance, nullptr, models)) return;
+	sent[instance] = SortedIds(models);
+	spotlights.erase(std::remove_if(spotlights.begin(), spotlights.end(), [&](const Spotlit& s) { return s.instance == instance; }), spotlights.end());
+	for (auto* exhibit : EntityManager::Instance()->GetEntitiesByComponent(COMPONENT_TYPE_EXHIBIT)) {
+		if (InstanceOf(exhibit) != instance) continue;
+		GameMessages::SendExhibitModelList(exhibit->GetObjectID(), models, UNASSIGNED_SYSTEM_ADDRESS, true);
+	}
+
+	// That list has no pending model in it; the player who is waiting for theirs keeps seeing it.
+	if (RowBlueprint(instance, "pending_blueprint_id") == 0) return;
+	const auto pendingCharacter = RowBlueprint(instance, "pending_character_id");
+	for (auto* player : Player::GetAllPlayers()) {
+		if (pendingCharacter != 0 && CharacterIdOf(player) == pendingCharacter) SendModelsTo(instance, player);
+	}
+}
+
+void ExhibitModeration::Spotlight(Entity* exhibit, uint64_t ugcId, Entity* onlyFor) {
+	if (exhibit == nullptr || ugcId == 0) return;
+	const auto exhibitId = exhibit->GetObjectID();
+	const auto playerId = onlyFor != nullptr ? onlyFor->GetObjectID() : LWOOBJID_EMPTY;
+	spotlights.erase(std::remove_if(spotlights.begin(), spotlights.end(), [&](const Spotlit& s) {
+		return s.exhibit == exhibitId && (playerId == LWOOBJID_EMPTY || s.player == playerId);
+	}), spotlights.end());
+	spotlights.push_back({ InstanceOf(exhibit), exhibitId, ugcId, playerId, SpotlightTime });
+
+	const ModelList models{ { ugcId | SubkeyFlags, ModelName(ugcId) } };
+	if (onlyFor != nullptr) GameMessages::SendExhibitModelList(exhibitId, models, onlyFor->GetSystemAddress(), false);
+	else GameMessages::SendExhibitModelList(exhibitId, models, UNASSIGNED_SYSTEM_ADDRESS, true);
+}
+
+bool ExhibitModeration::ModelsFor(Entity* exhibit, Entity* viewer, ModelList& models) {
+	models.clear();
+	if (exhibit == nullptr) return false;
+	const Spotlit* spot = nullptr;
+	for (const auto& s : spotlights) {
+		if (s.exhibit != exhibit->GetObjectID()) continue;
+		if (viewer != nullptr && s.player == viewer->GetObjectID()) { spot = &s; break; } // their own goes first
+		if (s.player == LWOOBJID_EMPTY) spot = &s;
+	}
+	if (spot == nullptr) return LookupAll(InstanceOf(exhibit), viewer, models);
+	models.emplace_back(spot->ugcId | SubkeyFlags, ModelName(spot->ugcId));
+	return true;
+}
+
+bool ExhibitModeration::LookupAll(const std::string& instance, Entity* viewer, ModelList& models) {
+	EnsureTable();
+	models.clear();
+
+	int limit = std::atoi(Game::config->GetValue("exhibit_max_models").c_str());
+	if (limit <= 0) limit = 20;
+
+	uint64_t approved = 0, pending = 0;
+	uint32_t pendingCharacter = 0;
+	bool found = false;
+	ModelList history; // plain blueprint ids here; the subkey flags are added at the end
+	try {
+		auto* stmt = Database::CreatePreppedStmt(
+			"SELECT `blueprint_id`, `pending_blueprint_id`, `pending_character_id` FROM `exhibit_models` WHERE `exhibit_instance` = ? LIMIT 1;");
+		stmt->setString(1, instance);
+		auto* res = stmt->executeQuery();
+		if (res->next()) {
+			found = true;
+			approved = res->getUInt64(1);
+			pending = res->getUInt64(2);
+			pendingCharacter = res->getUInt(3);
+		}
+		delete res;
+		delete stmt;
+
+		// Newest first, so the limit drops the oldest. The row's current model is always included.
+		auto* displayed = Database::CreatePreppedStmt(
+			"SELECT d.`blueprint_id`, COALESCE(u.`filename`, '') FROM `exhibit_displayed` d LEFT JOIN `ugc` u ON u.`id` = d.`blueprint_id` "
+			"WHERE d.`exhibit_instance` = ? ORDER BY d.`placed_at` DESC, d.`blueprint_id` DESC LIMIT ?;");
+		displayed->setString(1, instance);
+		displayed->setInt(2, limit);
+		auto* rows = displayed->executeQuery();
+		while (rows->next()) {
+			found = true;
+			history.emplace_back(rows->getUInt64(1), Wtf8ToUtf16(rows->getString(2)));
+		}
+		delete rows;
+		delete displayed;
+	} catch (sql::SQLException& e) {
+		Game::logger->Log("ExhibitModeration", "LookupAll failed: %s\n", e.what());
+		return false;
+	}
+	if (!found) return false;
+
+	const auto listed = [&](uint64_t id) {
+		return std::any_of(history.begin(), history.end(), [&](const ModelList::value_type& model) { return model.first == id; });
+	};
+	if (approved != 0 && !listed(approved)) {
+		KeepCurrent(instance); // or it would be gone once the next model is approved
+		history.emplace(history.begin(), approved, ModelName(approved));
+		if (static_cast<int>(history.size()) > limit) history.pop_back();
+	}
+	// The placer sees their own waiting model among the approved ones.
+	if (pending != 0 && viewer != nullptr && CharacterIdOf(viewer) == pendingCharacter && !listed(pending)) history.emplace_back(pending, ModelName(pending));
+
+	models = std::move(history);
+	for (auto& model : models) model.first |= SubkeyFlags;
+	return true;
+}
+
 void ExhibitModeration::OnBlueprintDeleted(uint64_t ugcId) {
 	EnsureTable();
 	try {
@@ -416,6 +642,11 @@ void ExhibitModeration::OnBlueprintDeleted(uint64_t ugcId) {
 		pending->setUInt64(1, ugcId);
 		pending->execute();
 		delete pending;
+		// After exhibit_models, or KeepCurrent in another world could put it back from there.
+		auto* displayed = Database::CreatePreppedStmt("DELETE FROM `exhibit_displayed` WHERE `blueprint_id` = ?;");
+		displayed->setUInt64(1, ugcId);
+		displayed->execute();
+		delete displayed;
 	} catch (sql::SQLException& e) {
 		Game::logger->Log("ExhibitModeration", "OnBlueprintDeleted failed: %s\n", e.what());
 	}
@@ -428,6 +659,15 @@ void ExhibitModeration::OnBlueprintEdited(uint64_t ugcId, Entity* editor) {
 		// Showcases showing the old version: take it down and queue the new one, unless another model already
 		// waits there (then it just comes down).
 		std::vector<std::string> requeued;
+		// History entries just come down; the pedestal keeps its other models.
+		std::vector<std::string> shrunk;
+		auto* inHistory = Database::CreatePreppedStmt("SELECT `exhibit_instance` FROM `exhibit_displayed` WHERE `blueprint_id` = ?;");
+		inHistory->setUInt64(1, ugcId);
+		auto* historyRows = inHistory->executeQuery();
+		while (historyRows->next()) shrunk.push_back(historyRows->getString(1).c_str());
+		delete historyRows;
+		delete inHistory;
+
 		auto* find = Database::CreatePreppedStmt("SELECT `exhibit_instance` FROM `exhibit_models` WHERE `blueprint_id` = ? AND `pending_blueprint_id` = 0;");
 		find->setUInt64(1, ugcId);
 		auto* res = find->executeQuery();
@@ -447,6 +687,12 @@ void ExhibitModeration::OnBlueprintEdited(uint64_t ugcId, Entity* editor) {
 		takeDown->execute();
 		delete takeDown;
 
+		// After exhibit_models, or KeepCurrent in another world could put it back from there.
+		auto* dropHistory = Database::CreatePreppedStmt("DELETE FROM `exhibit_displayed` WHERE `blueprint_id` = ?;");
+		dropHistory->setUInt64(1, ugcId);
+		dropHistory->execute();
+		delete dropHistory;
+
 		// The dashboard skips a blueprint it already has a verdict for; the new version needs a fresh one.
 		auto* forget = Database::CreatePreppedStmt("UPDATE `exhibit_models` SET `ai_checked_blueprint` = 0 WHERE `ai_checked_blueprint` = ?;");
 		forget->setUInt64(1, ugcId);
@@ -455,9 +701,12 @@ void ExhibitModeration::OnBlueprintEdited(uint64_t ugcId, Entity* editor) {
 
 		for (const auto& instance : requeued) {
 			Game::logger->Log("ExhibitModeration", "blueprint %llu was edited; %s needs review again\n", ugcId, instance.c_str());
-			BroadcastApproved(instance); // others now see the pedestal empty
+			BroadcastApproved(instance); // others now see the pedestal without it
 			waiting.erase(std::remove_if(waiting.begin(), waiting.end(), [&](const Waiting& w) { return w.instance == instance; }), waiting.end());
 			waiting.push_back({ instance, ugcId, editor != nullptr ? editor->GetObjectID() : LWOOBJID_EMPTY, 0 });
+		}
+		for (const auto& instance : shrunk) {
+			if (std::find(requeued.begin(), requeued.end(), instance) == requeued.end()) BroadcastApproved(instance);
 		}
 		if (!requeued.empty() || stale > 0) RequestDashboardReview();
 		if (!requeued.empty() && editor != nullptr) {
@@ -500,8 +749,8 @@ void ExhibitModeration::HandleCommand(Entity* moderator, const std::vector<std::
 		} else if (!Lookup(instance, moderator, true, subkey, name) || subkey == 0) {
 			Tell(sysAddr, "Nothing is waiting for approval on " + instance + ".");
 		} else {
-			GameMessages::SendExhibitModelQueryResponse(exhibit->GetObjectID(), subkey, name, sysAddr, false);
-			Tell(sysAddr, "Showing the pending model on " + instance + " to you only; it reverts on the next refresh.");
+			Spotlight(exhibit, subkey & ~SubkeyFlags, moderator);
+			Tell(sysAddr, "Showing the pending model on " + instance + " to you only, for 30 seconds.");
 		}
 		return;
 	}
@@ -509,7 +758,9 @@ void ExhibitModeration::HandleCommand(Entity* moderator, const std::vector<std::
 	int changed = -1;
 	std::string done;
 	if (action == "approve") {
-		SetApproved(RowBlueprint(instance, "pending_blueprint_id"), true);
+		const auto pendingId = RowBlueprint(instance, "pending_blueprint_id");
+		SetApproved(pendingId, true);
+		AddDisplayed(instance, pendingId, static_cast<uint32_t>(RowBlueprint(instance, "pending_character_id")));
 		changed = UpdateRow(
 			"UPDATE `exhibit_models` SET `blueprint_id` = `pending_blueprint_id`, `character_id` = `pending_character_id`, `placed_at` = NOW(), "
 			"`pending_blueprint_id` = 0, `pending_character_id` = 0, `pending_at` = NULL WHERE `exhibit_instance` = ? AND `pending_blueprint_id` <> 0;", instance);
@@ -520,11 +771,16 @@ void ExhibitModeration::HandleCommand(Entity* moderator, const std::vector<std::
 			"WHERE `exhibit_instance` = ? AND `pending_blueprint_id` <> 0;", instance);
 		done = "Rejected the pending model on " + instance + ".";
 	} else if (action == "clear") {
-		// Taken down by a moderator: it has to pass review again before it can go back up.
+		// Taken down by a moderator: every model on it has to pass review again before it can go back up.
 		SetApproved(RowBlueprint(instance, "blueprint_id"), false);
+		UpdateRow("DELETE FROM `exhibit_approved_blueprints` WHERE `blueprint_id` IN (SELECT `blueprint_id` FROM `exhibit_displayed` WHERE `exhibit_instance` = ?);", instance);
 		changed = UpdateRow(
 			"UPDATE `exhibit_models` SET `blueprint_id` = 0, `character_id` = 0, `pending_blueprint_id` = 0, `pending_character_id` = 0, `pending_at` = NULL "
 			"WHERE `exhibit_instance` = ?;", instance);
+		// After exhibit_models, or KeepCurrent in another world could put the current one back from there.
+		const int wiped = UpdateRow("DELETE FROM `exhibit_displayed` WHERE `exhibit_instance` = ?;", instance);
+		if (wiped < 0) changed = -1;
+		else if (changed == 0) changed = wiped; // only older models were left on it
 		done = "Cleared " + instance + ".";
 	} else {
 		Tell(sysAddr, "Usage: /exhibit [pending | preview | approve | reject | clear] [instance]. Without an instance: the nearest showcase.");
