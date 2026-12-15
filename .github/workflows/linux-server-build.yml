@@ -1,0 +1,68 @@
+# Builds the four Linux servers for the public server (mop-hel) and uploads them as the "servers-linux" artifact.
+# tools/deploy-from-actions.sh on the server downloads the newest successful build and swaps the binaries in.
+#
+# Built in an ubuntu:26.04 container because mop-hel runs Ubuntu 26.04: same glibc and GCC, so the binaries run
+# there unchanged. Only binaries are uploaded: configs, res and the MySQL connector stay as they are on the server.
+name: Linux server build
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: linux-server-build
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 2G
+    steps:
+      - name: Install build tools
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential cmake git ccache zlib1g-dev ca-certificates
+
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Restore compiler cache
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: ccache-u2604-${{ github.sha }}
+          restore-keys: ccache-u2604-
+
+      # The servers find libmysqlcppconn next to them ($ORIGIN = the binary's folder), not through this runner's
+      # build path: on mop-hel they sit in build/, beside build/_deps/mysql-src/lib64 (same connector, 8.0.27).
+      - name: Configure
+        run: >
+          cmake -S . -B build
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache
+          -DCMAKE_SKIP_BUILD_RPATH=ON
+          -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON
+          '-DCMAKE_INSTALL_RPATH=$ORIGIN:$ORIGIN/_deps/mysql-src/lib64'
+
+      - name: Build
+        run: cmake --build build -j "$(nproc)" --target AuthServer ChatServer MasterServer WorldServer
+
+      - name: Package
+        run: |
+          mkdir -p out
+          cp build/AuthServer build/ChatServer build/MasterServer build/WorldServer out/
+          echo "${GITHUB_SHA}" > out/COMMIT
+          ccache --show-stats || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: servers-linux
+          path: out/
+          retention-days: 14
