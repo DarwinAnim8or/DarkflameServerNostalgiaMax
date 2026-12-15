@@ -455,6 +455,12 @@ namespace AlphaGameMessages {
 		case 797:  // ServerTradeInitialReply GameMessages::SendServerTradeInitialReply (u64 invitee, u32 result, u32 len + wstring; Ser 0x00b77b40)
 		case 798:  // ServerTradeFinalReply   GameMessages::SendServerTradeFinalReply (bit result, u64 invitee, u32 len + wstring; Ser 0x00b78520)
 		case 801:  // ServerTradeUpdate       GameMessages::SendServerTradeUpdate (u64 coins, u32 count, {u64 id, 0x48 record}; Ser 0x00b79230)
+		case 1050: // UIMessageServerToSingleClient GameMessages::SendUIMessageServerToSingleClient (AMF3 args, u32 len + name; Deser 0x00bbbc20)
+		case 1051: // UIMessageServerToAllClients   GameMessages::SendUIMessageServerToAllClients (same layout; Deser 0x00bbc0a0)
+			// Args go through FUN_009ba230: a standard AMF3 reader (marker byte; U29 0x009ba4a0; string 0x009ba5b0 =
+			// U29 len<<1|1 + bytes; array 0x009ba660 = U29 dense<<1|1, key/value pairs until the empty key 0x01, then
+			// dense values). That is what dCommon/AMFFormat_BitStream.cpp writes. That writer has no double case, and
+			// no game code sends a double/date/xml value.
 			return true;
 		default:
 			return false;

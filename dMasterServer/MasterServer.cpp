@@ -570,7 +570,9 @@ namespace UgcS3 {
 // .luz/.lvl/.lutriggers entry, fetches <url>/<md5[0]>/<md5[1]>/<md5>.sd0 into res/maps/<lower-case path> when the
 // local file is missing or is an unmodified copy of what was published at the previous sync. A file matching neither
 // is a local edit (e.g. a server-side fix not pushed to the patch yet): it is kept and logged, never overwritten.
-// The first sync has no previous publish to compare with, so it replaces only missing files.
+// The first sync has no previous publish to compare with. Old server copies are usually stale originals (mop-hel had the
+// 2021 Pet Ranch .luz while the patch has the cinematic-path fix), so it takes the patch version for every differing
+// file and keeps the old one next to it as <file>.pre_mapsync.
 // State (published md5 per file + a size/mtime hash cache) is in res/maps/.map_sync_state.
 // Config: map_sync=1 to enable, map_sync_url, map_sync_interval_minutes (0 = only at startup).
 // Runs on its own thread; files are swapped in with a rename, so a world that starts mid-sync reads a whole file.
@@ -720,10 +722,22 @@ namespace MapSync {
 			const bool exists = std::filesystem::exists(dest);
 			const std::string local = exists ? LocalMd5(dest, entry) : std::string();
 
+			// "*" = never synced (first-sync download failed): still take the patch version, with a backup.
+			const bool adopt = firstSync || entry.published == "*";
 			if (local != md5) {
-				const bool unmodified = !exists || (!entry.published.empty() && local == entry.published);
+				const bool unmodified = !exists || adopt || (!entry.published.empty() && local == entry.published);
+				if (exists && adopt) {
+					std::error_code ec;
+					std::filesystem::copy_file(dest, dest.string() + ".pre_mapsync", std::filesystem::copy_options::skip_existing, ec);
+					if (ec) {
+						Game::logger->Log("MapSync", "Could not back up %s, leaving it alone\n", rel.c_str());
+						++kept;
+						entry.published = md5;
+						continue;
+					}
+				}
 				if (!unmodified) {
-					if (firstSync || entry.published != md5) {
+					if (entry.published != md5) {
 						Game::logger->Log("MapSync", "Keeping local edit of %s (local %s, published %s)\n", rel.c_str(), local.c_str(), md5.c_str());
 					}
 					++kept;
@@ -735,6 +749,7 @@ namespace MapSync {
 				} else {
 					Game::logger->Log("MapSync", "Failed to download %s (%s)\n", rel.c_str(), md5.c_str());
 					++failed;
+					if (adopt) entry.published = "*";
 					continue; // keep the old published md5 so the next sync still sees the file as unmodified
 				}
 			}

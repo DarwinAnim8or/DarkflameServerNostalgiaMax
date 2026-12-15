@@ -789,6 +789,7 @@ void SlashCommandHandler::HandleChatCommand(const std::u16string& command, Entit
 
 		// No trailing space, so a typed locale key still matches.
 		entity->GetCharacter()->SetAnnouncementTitle(ss.str());
+		ChatPackets::SendSystemMessage(sysAddr, GeneralUtils::ASCIIToUTF16("Announcement title set to: " + ss.str()));
 		return;
 	}
 
@@ -801,6 +802,7 @@ void SlashCommandHandler::HandleChatCommand(const std::u16string& command, Entit
 
 		// No trailing space, so a typed locale key still matches.
 		entity->GetCharacter()->SetAnnouncementMessage(ss.str());
+		ChatPackets::SendSystemMessage(sysAddr, GeneralUtils::ASCIIToUTF16("Announcement message set to: " + ss.str()));
 		return;
 	}
 
@@ -811,6 +813,7 @@ void SlashCommandHandler::HandleChatCommand(const std::u16string& command, Entit
 		}
 
 		SendAnnouncement(entity->GetCharacter()->GetAnnouncementTitle(), entity->GetCharacter()->GetAnnouncementMessage());
+		ChatPackets::SendSystemMessage(sysAddr, u"Announcement sent (ToggleAnnounce).");
 		return;
 	}
 
@@ -2069,12 +2072,10 @@ void SlashCommandHandler::ShowAnnouncementToLocalPlayers(const std::string& titl
 	args.InsertValue("title", titleValue);
 	args.InsertValue("message", messageValue);
 
-	// Per player, addressed to their own entity: UI_MESSAGE_SERVER_TO_ALL_CLIENTS goes to object 0, which the alpha
-	// client never delivers. hud.gfx then loads the "Announce" widget (hud.xml, loadOnToggle) on "ToggleAnnounce".
-	for (auto* player : Player::GetAllPlayers()) {
-		if (player == nullptr) continue;
-		GameMessages::SendUIMessageServerToSingleClient(player, player->GetSystemAddress(), "ToggleAnnounce", &args);
-	}
+	// Object id 0 is fine: the client's LWOGameObjInterface (0x9dc860) handles UI messages 0x41a and 0x41b itself and
+	// hands them to the UI system with no object lookup. hud.gfx then loads the "Announce" widget (hud.xml,
+	// loadOnToggle, game state ALL) and replays the args into it.
+	GameMessages::SendUIMessageServerToAllClients("ToggleAnnounce", &args);
 
 	delete titleValue;
 	delete messageValue;
