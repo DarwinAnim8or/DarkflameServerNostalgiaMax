@@ -12,6 +12,10 @@ struct PlayerData;
 
 namespace ChatPacketHandler {
 	void HandleFriendlistRequest(Packet* packet);
+	// Sends the player their friends list with everyone's current location (shows no message).
+	void SendFriendList(PlayerData* player);
+	// The player arrived in another world: updates their location in their friends' lists.
+	void OnWorldChanged(PlayerData* player);
 	void HandleAddFriend(Packet* packet);
 	void HandleRemoveFriend(Packet* packet);
 

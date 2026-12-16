@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <map>
 #include "dCommonVars.h"
 #include "RakString.h"
@@ -17,6 +18,7 @@ struct PlayerData {
 	LWOZONEID zoneID;
 	std::vector<FriendData> friends;
 	time_t muteExpire;
+	bool announced = false; // friends were told they logged in (kept across world changes)
 };
 
 struct TeamData {
@@ -35,6 +37,19 @@ public:
 
 	void InsertPlayer(Packet* packet);
 	void RemovePlayer(Packet* packet);
+	void RemovePlayer(LWOOBJID playerID);
+	// Takes everyone in a world offline (the world stopped or crashed without saying they left).
+	void RemovePlayersOf(const SystemAddress& world);
+	// Call every frame: tells friends and guild about players who left and didn't show up in another world in time.
+	void Update();
+	// Like GetPlayerData, but also finds a player who is between two worlds (friend and guild lists show them online).
+	PlayerData* GetPlayerDataOrMoving(const LWOOBJID& playerID) {
+		if (auto* online = GetPlayerData(playerID)) return online;
+		auto it = mLeaving.find(playerID);
+		return it != mLeaving.end() ? it->second.data : nullptr;
+	}
+	// Chat just started, so nobody is online: ends visits the previous run never closed in activity_log.
+	void CloseStaleSessions();
 	void MuteUpdate(Packet* packet);
 	void CreateTeamServer(Packet* packet);
 	void BroadcastMuteUpdate(LWOOBJID player, time_t time);
@@ -117,6 +132,13 @@ public:
 private:
 	LWOOBJID mTeamIDCounter = 0;
 	std::map<LWOOBJID, PlayerData*> mPlayers;
+
+	// Left a world, but may just be changing worlds: "logged out" waits until `until` (chatconfig logout_notify_delay).
+	struct Leaving {
+		PlayerData* data;
+		std::chrono::steady_clock::time_point until;
+	};
+	std::map<LWOOBJID, Leaving> mLeaving;
 	std::vector<TeamData*> mTeams;
 	std::unordered_map<LWOOBJID, std::u16string> mNames;
 	std::unordered_map<LWOOBJID, LWOOBJID> mTeamInvites;

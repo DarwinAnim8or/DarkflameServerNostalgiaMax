@@ -715,6 +715,36 @@ dLogger * SetupLogger(int zoneID, int instanceID) {
 	return new dLogger(logPath, logToConsole, logDebugStatements);
 }
 
+// Tells chat a player is in this world (friends, guilds, teams and the activity log go by this).
+void NotifyChatPlayerAdded(Entity* player) {
+	if (player == nullptr || player->GetCharacter() == nullptr || player->GetParentUser() == nullptr) return;
+	const auto& playerName = player->GetCharacter()->GetName();
+
+	CBITSTREAM;
+	PacketUtils::WriteHeader(bitStream, CHAT_INTERNAL, MSG_CHAT_INTERNAL_PLAYER_ADDED_NOTIFICATION);
+	bitStream.Write(player->GetObjectID());
+	bitStream.Write<uint16_t>(playerName.size());
+	for (size_t i = 0; i < playerName.size(); i++)
+	{
+		bitStream.Write(playerName[i]);
+	}
+
+	auto zone = dZoneManager::Instance()->GetZone()->GetZoneID();
+	bitStream.Write(zone.GetMapID());
+	bitStream.Write(zone.GetInstanceID());
+	bitStream.Write(zone.GetCloneID());
+	bitStream.Write(player->GetParentUser()->GetMuteExpire());
+
+	Game::chatServer->Send(&bitStream, SYSTEM_PRIORITY, RELIABLE, 0, Game::chatSysAddr, false);
+}
+
+void NotifyChatPlayerRemoved(LWOOBJID playerID) {
+	CBITSTREAM;
+	PacketUtils::WriteHeader(bitStream, CHAT_INTERNAL, MSG_CHAT_INTERNAL_PLAYER_REMOVED_NOTIFICATION);
+	bitStream.Write(playerID);
+	Game::chatServer->Send(&bitStream, SYSTEM_PRIORITY, RELIABLE, 0, Game::chatSysAddr, false);
+}
+
 void HandlePacketChat(Packet* packet) {
 	if (packet->data[0] == ID_DISCONNECTION_NOTIFICATION || packet->data[0] == ID_CONNECTION_LOST) {
         Game::logger->Log("WorldServer", "Lost our connection to chat, zone(%i), instance(%i)\n", Game::server->GetZoneID(), Game::server->GetInstanceID());
@@ -727,6 +757,9 @@ void HandlePacketChat(Packet* packet) {
 		Game::chatSysAddr = packet->systemAddress;
 
 		chatConnected = true;
+
+		// After a chat restart, chat knows nobody: tell it who is here.
+		for (auto* player : Player::GetAllPlayers()) NotifyChatPlayerAdded(player);
 	}
 
 	if (packet->data[0] == ID_USER_PACKET_ENUM) {
@@ -1037,10 +1070,7 @@ void HandlePacket(Packet* packet) {
 
 			EntityManager::Instance()->DestroyEntity(entity);
 
-			CBITSTREAM;
-			PacketUtils::WriteHeader(bitStream, CHAT_INTERNAL, MSG_CHAT_INTERNAL_PLAYER_REMOVED_NOTIFICATION);
-			bitStream.Write(c->GetObjectID());
-			Game::chatServer->Send(&bitStream, SYSTEM_PRIORITY, RELIABLE, 0, Game::chatSysAddr, false);
+			NotifyChatPlayerRemoved(c->GetObjectID());
 		}
 
 		UserManager::Instance()->DeleteUser(packet->systemAddress);
@@ -1248,7 +1278,13 @@ void HandlePacket(Packet* packet) {
 			if (Game::server->GetZoneID() != 0) {
 				auto user = UserManager::Instance()->GetUser(packet->systemAddress);
 				if (!user) return;
-				EntityManager::Instance()->DestroyEntity(user->GetLastUsedChar()->GetEntity());
+				auto* lastUsed = user->GetLastUsedChar();
+				auto* playerEntity = lastUsed != nullptr ? lastUsed->GetEntity() : nullptr;
+				if (playerEntity != nullptr) {
+					// Back to character select: the later disconnect finds no player any more, so chat has to hear it here.
+					NotifyChatPlayerRemoved(playerEntity->GetObjectID());
+					EntityManager::Instance()->DestroyEntity(playerEntity);
+				}
 			}
 
 			//This loops prevents users who aren't authenticated to double-request the char list, which
@@ -1505,29 +1541,7 @@ void HandlePacket(Packet* packet) {
 					//Mail::HandleNotificationRequest(packet->systemAddress, player->GetObjectID());
 
 					//Notify chat that a player has loaded:
-					{
-						const auto& playerName = player->GetCharacter()->GetName();
-						//RakNet::RakString playerName(player->GetCharacter()->GetName().c_str());
-
-						CBITSTREAM;
-						PacketUtils::WriteHeader(bitStream, CHAT_INTERNAL, MSG_CHAT_INTERNAL_PLAYER_ADDED_NOTIFICATION);
-						bitStream.Write(player->GetObjectID());
-						bitStream.Write<uint16_t>(playerName.size());
-						for (size_t i = 0; i < playerName.size(); i++)
-						{
-							bitStream.Write(playerName[i]);
-						}
-						
-						//bitStream.Write(playerName);
-						
-						auto zone = dZoneManager::Instance()->GetZone()->GetZoneID();
-						bitStream.Write(zone.GetMapID());
-						bitStream.Write(zone.GetInstanceID());
-						bitStream.Write(zone.GetCloneID());
-						bitStream.Write(player->GetParentUser()->GetMuteExpire());
-
-						Game::chatServer->Send(&bitStream, SYSTEM_PRIORITY, RELIABLE, 0, Game::chatSysAddr, false);
-					}
+					NotifyChatPlayerAdded(player);
                 }
 				else {
 					Game::logger->Log("WorldServer", "Couldn't find character to log in with for user %s (%i)!\n", user->GetUsername().c_str(), user->GetAccountID());

@@ -162,13 +162,14 @@ void ChatPacketHandler::HandleFriendlistRequest(Packet* packet) {
 		fd.friendName = LookupCharacterName(otherCharID);
 		if (fd.friendName.empty()) continue; // deleted character
 
-		auto fr = playerContainer.GetPlayerData(fd.friendID);
+		auto fr = playerContainer.GetPlayerDataOrMoving(fd.friendID);
 		if (fr) {
 			fd.isOnline = true;
 			fd.zoneID = fr->zoneID;
 
-			//Since this friend is online, we need to update them on the fact that we've just logged in:
-			SendFriendUpdate(fr, player, 1);
+			//Since this friend is online, we need to update them on the fact that we've just logged in (not after a
+			//world change; a friend between worlds gets a fresh list when they arrive):
+			if (!player->announced && playerContainer.GetPlayerData(fd.friendID) != nullptr) SendFriendUpdate(fr, player, 1);
 		} else {
 			fd.isOnline = false;
 			fd.zoneID = LWOZONEID();
@@ -180,16 +181,35 @@ void ChatPacketHandler::HandleFriendlistRequest(Packet* packet) {
 	delete res;
 	delete stmt;
 
+	player->friends = friends;
+	player->announced = true;
+
+	SendFriendList(player);
+}
+
+void ChatPacketHandler::OnWorldChanged(PlayerData* player) {
+	if (!player) return;
+	for (const auto& fr : player->friends) {
+		auto* online = playerContainer.GetPlayerData(fr.friendID);
+		if (online) SendFriendList(online);
+	}
+}
+
+void ChatPacketHandler::SendFriendList(PlayerData* player) {
+	if (!player) return;
+	const auto& friends = player->friends;
+
 	// 0.179.12 alpha GetFriendsListResponse (Process_Chat_GetFriendsListResponse @ 0x009a2370,
 	// records parsed by LWOFriendsListComponent::InitFriendsList, iSendMessage case 0xfc):
 	//   +0x07 u8   responseCode (must be 0, else the list is ignored)
 	//   +0x08 u16  unused
 	//   +0x0a u16  count (0 = list left untouched)
 	//   +0x0c      count x { u8 online; wchar name[33]; wchar location[33] }  (133 bytes each)
-	// This is not the 1.10.64 FriendData record.
+	// This is not the 1.10.64 FriendData record. The client replaces its whole list and refreshes the window without
+	// a chat line, so this also serves to update a friend's location.
 	CBITSTREAM;
 	PacketUtils::WriteHeader(bitStream, CHAT_INTERNAL, MSG_CHAT_INTERNAL_ROUTE_TO_PLAYER);
-	bitStream.Write(playerID);
+	bitStream.Write(player->playerID);
 
 	PacketUtils::WriteHeader(bitStream, CLIENT, MSG_CLIENT_GET_FRIENDS_LIST_RESPONSE);
 	bitStream.Write<uint8_t>(0);
@@ -197,13 +217,11 @@ void ChatPacketHandler::HandleFriendlistRequest(Packet* packet) {
 	bitStream.Write<uint16_t>(static_cast<uint16_t>(friends.size()));
 
 	for (const auto& data : friends) {
-		const auto* online = data.isOnline ? playerContainer.GetPlayerData(data.friendID) : nullptr;
+		const auto* online = playerContainer.GetPlayerDataOrMoving(data.friendID);
 		bitStream.Write<uint8_t>(online != nullptr);
 		PacketUtils::WritePacketWString(data.friendName, 33, &bitStream);
 		PacketUtils::WritePacketWString(FriendLocation(online), 33, &bitStream);
 	}
-
-	player->friends = friends;
 
 	SystemAddress sysAddr = player->sysAddr;
 	SEND_PACKET;

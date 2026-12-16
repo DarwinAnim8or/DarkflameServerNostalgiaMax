@@ -77,6 +77,7 @@ int main(int argc, char** argv) {
 	}
 
 	ChatGuilds::EnsureTables();
+	playerContainer.CloseStaleSessions();
 
 	//Find out the master's IP:
 	std::string masterIP;
@@ -128,6 +129,8 @@ int main(int argc, char** argv) {
 			Game::server->DeallocatePacket(packet);
 			packet = nullptr;
 		}
+
+		playerContainer.Update();
 
 		//Push our log every 30s:
 		if (framesSinceLastFlush >= 900) {
@@ -185,6 +188,7 @@ void HandlePacket(Packet* packet) {
 
 	if (packet->data[0] == ID_DISCONNECTION_NOTIFICATION || packet->data[0] == ID_CONNECTION_LOST) {
 		Game::logger->Log("ChatServer", "A server has disconnected, erasing their connected players from the list.\n");
+		playerContainer.RemovePlayersOf(packet->systemAddress);
 		return;
 	}
 

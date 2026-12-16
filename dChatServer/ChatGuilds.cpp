@@ -292,8 +292,7 @@ void SendLoginLogout(const PlayerData* receiver, const PlayerData* changed, bool
 	Send(bitStream, receiver);
 }
 
-void SendGuildData(const PlayerData* receiver, const GuildInfo& guild) {
-	const auto members = LoadMembers(guild.id);
+void SendGuildData(const PlayerData* receiver, const GuildInfo& guild, const std::vector<GuildMember>& members) {
 	if (members.empty()) return; // the client ignores an empty roster
 
 	CBITSTREAM;
@@ -310,7 +309,7 @@ void SendGuildData(const PlayerData* receiver, const GuildInfo& guild) {
 
 	for (const auto& member : members) {
 		const auto objectID = ToObjectID(member.charID);
-		const auto* online = playerContainer.GetPlayerData(objectID);
+		const auto* online = playerContainer.GetPlayerDataOrMoving(objectID);
 		bitStream.Write<uint8_t>(member.rank);
 		bitStream.Write<uint8_t>(online != nullptr ? 1 : 0);
 		WriteWString(bitStream, member.name, kPlayerNameLength);
@@ -319,6 +318,10 @@ void SendGuildData(const PlayerData* receiver, const GuildInfo& guild) {
 	}
 
 	Send(bitStream, receiver);
+}
+
+void SendGuildData(const PlayerData* receiver, const GuildInfo& guild) {
+	SendGuildData(receiver, guild, LoadMembers(guild.id));
 }
 
 // Runs fn for every online member of the guild, except the one with charID `except`.
@@ -628,11 +631,28 @@ void ChatGuilds::OnPlayerOnline(PlayerData* player) {
 	});
 }
 
+void ChatGuilds::OnWorldChanged(PlayerData* player) {
+	if (player == nullptr) return;
+	const int64_t charID = ToCharID(player->playerID);
+	GuildInfo guild;
+	if (!LoadGuildOf(charID, guild)) return;
+
+	// GUILD_DATA replaces the roster without a chat line; GUILD_LOGIN_LOGOUT would say they logged in.
+	const auto members = LoadMembers(guild.id);
+	for (const auto& member : members) {
+		if (member.charID == charID) continue;
+		const auto* online = playerContainer.GetPlayerData(ToObjectID(member.charID));
+		if (online != nullptr) SendGuildData(online, guild, members);
+	}
+}
+
+void ChatGuilds::ClearInvite(LWOOBJID playerID) {
+	pendingInvites.erase(ToCharID(playerID));
+}
+
 void ChatGuilds::OnPlayerOffline(PlayerData* player) {
 	if (player == nullptr) return;
 	const int64_t charID = ToCharID(player->playerID);
-	pendingInvites.erase(charID);
-
 	GuildInfo guild;
 	if (!LoadGuildOf(charID, guild)) return;
 

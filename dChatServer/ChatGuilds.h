@@ -29,4 +29,8 @@ namespace ChatGuilds {
 
 	void OnPlayerOnline(PlayerData* player);
 	void OnPlayerOffline(PlayerData* player);
+	// The player arrived in another world: updates their location in their guildmates' rosters.
+	void OnWorldChanged(PlayerData* player);
+	// Drops the player's unanswered guild invite (they left the world it was shown in).
+	void ClearInvite(LWOOBJID playerID);
 }

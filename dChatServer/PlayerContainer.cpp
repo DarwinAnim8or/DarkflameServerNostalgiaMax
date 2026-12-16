@@ -2,9 +2,11 @@
 #include "dNetCommon.h"
 #include <iostream>
 #include <algorithm>
+#include <cstdlib>
 #include <memory>
 #include "Game.h"
 #include "dLogger.h"
+#include "dConfig.h"
 #include "ChatPacketHandler.h"
 #include "ChatGuilds.h"
 #include "GeneralUtils.h"
@@ -30,6 +32,20 @@ static void LogActivity(LWOOBJID playerID, int activity, uint32_t mapID) {
 PlayerContainer::PlayerContainer() {
 }
 
+void PlayerContainer::CloseStaleSessions() {
+	try {
+		std::unique_ptr<sql::PreparedStatement> close(Database::CreatePreppedStmt(
+			"INSERT INTO activity_log (character_id, activity, time, map_id) "
+			"SELECT l.character_id, 1, ?, l.map_id FROM activity_log l "
+			"JOIN (SELECT MAX(id) AS id FROM activity_log GROUP BY character_id) newest ON newest.id = l.id WHERE l.activity = 0;"));
+		close->setUInt64(1, time(nullptr));
+		const int closed = close->executeUpdate();
+		if (closed > 0) Game::logger->Log("PlayerContainer", "Closed %i sessions left open by the last run\n", closed);
+	} catch (const std::exception& e) {
+		Game::logger->Log("PlayerContainer", "Closing old sessions failed: %s\n", e.what());
+	}
+}
+
 PlayerContainer::~PlayerContainer() {
 	mPlayers.clear();
 }
@@ -50,12 +66,33 @@ void PlayerContainer::InsertPlayer(Packet* packet) {
 
 	mNames[data->playerID] = GeneralUtils::ASCIIToUTF16(std::string(data->playerName.C_String()));
 
-	mPlayers.insert(std::make_pair(data->playerID, data));
+	// Still listed (the old world's removal hasn't arrived, or never will): close that visit, keep only the new one.
+	auto* old = this->GetPlayerData(data->playerID);
+	if (old != nullptr) LogActivity(data->playerID, 1, old->zoneID.GetMapID());
+
+	// Left another world moments ago: a world change, so friends and guild get no log in/out message.
+	const auto leaving = mLeaving.find(data->playerID);
+	if (leaving != mLeaving.end()) {
+		if (old == nullptr) old = leaving->second.data;
+		mLeaving.erase(leaving);
+	}
+	const bool changedWorld = old != nullptr;
+	if (changedWorld) {
+		data->friends = old->friends; // until the client asks for its list again
+		data->announced = old->announced;
+		delete old;
+	}
+	mPlayers[data->playerID] = data;
 	Game::logger->Log("PlayerContainer", "Added user: %s (%llu), zone: %i\n", data->playerName.C_String(), data->playerID, data->zoneID.GetMapID());
 
 	LogActivity(data->playerID, 0, data->zoneID.GetMapID());
 
-	ChatGuilds::OnPlayerOnline(data);
+	if (changedWorld) {
+		ChatPacketHandler::OnWorldChanged(data);
+		ChatGuilds::OnWorldChanged(data);
+	} else {
+		ChatGuilds::OnPlayerOnline(data);
+	}
 }
 
 void PlayerContainer::RemovePlayer(Packet* packet) {
@@ -64,30 +101,60 @@ void PlayerContainer::RemovePlayer(Packet* packet) {
 	inStream.Read(playerID); //skip header
 	inStream.Read(playerID);
 
-	//Before they get kicked, we need to also send a message to their friends saying that they disconnected.
 	auto player = this->GetPlayerData(playerID);
 
 	if (player == nullptr) {
 		return;
 	}
 
-	for (auto& fr : player->friends) {
-		//if (!fr.isOnline) continue;
+	// A late removal from the world they left must not take them offline in the world they are in now.
+	if (player->sysAddr != packet->systemAddress) return;
 
-		auto fd = this->GetPlayerData(fr.friendID);
-		if (fd) ChatPacketHandler::SendFriendUpdate(fd, player, 0);
+	RemovePlayer(playerID);
+}
+
+void PlayerContainer::RemovePlayersOf(const SystemAddress& world) {
+	std::vector<LWOOBJID> gone;
+	for (const auto& player : mPlayers) {
+		if (player.second != nullptr && player.second->sysAddr == world) gone.push_back(player.first);
 	}
+	for (const auto playerID : gone) RemovePlayer(playerID);
+}
+
+void PlayerContainer::RemovePlayer(LWOOBJID playerID) {
+	auto player = this->GetPlayerData(playerID);
+	if (player == nullptr) return;
 
 	// Team membership is kept: a zone transfer also removes the player here before the next world adds
 	// them back, and the client asks for TEAM_GET_STATUS once it has loaded. The alpha has no
 	// "off world" team packet, so teammates are not told. Pending invites to/from the player are dropped.
 	ClearTeamInvites(playerID);
+	ChatGuilds::ClearInvite(playerID);
 
 	Game::logger->Log("PlayerContainer", "Removed user: %llu\n", playerID);
 	mPlayers.erase(playerID);
-	ChatGuilds::OnPlayerOffline(player); // after the erase, so the leaver is not counted as online
-
 	LogActivity(playerID, 1, player->zoneID.GetMapID());
+
+	// Friends and guild are told by Update(), unless the player turns up in another world first.
+	const auto setting = Game::config->GetValue("logout_notify_delay");
+	const int delay = setting.empty() ? 30 : std::max<int>(0, std::atoi(setting.c_str()));
+	mLeaving[playerID] = { player, std::chrono::steady_clock::now() + std::chrono::seconds(delay) };
+}
+
+void PlayerContainer::Update() {
+	const auto now = std::chrono::steady_clock::now();
+	for (auto it = mLeaving.begin(); it != mLeaving.end();) {
+		if (now < it->second.until) { ++it; continue; }
+		auto* player = it->second.data;
+		it = mLeaving.erase(it); // first, so the leaver is not counted as online
+
+		for (const auto& fr : player->friends) {
+			auto* fd = this->GetPlayerData(fr.friendID);
+			if (fd) ChatPacketHandler::SendFriendUpdate(fd, player, 0);
+		}
+		ChatGuilds::OnPlayerOffline(player);
+		delete player;
+	}
 }
 
 void PlayerContainer::MuteUpdate(Packet* packet) 
