@@ -499,6 +499,12 @@ private:
     bool m_IsDead;
 
     /**
+     * Set once a player's death has been processed, cleared when health is restored (resurrect).
+     * Stops repeated Smash calls (kill planes, scripts) from killing an already dead player again.
+     */
+    bool m_DeathProcessed = false;
+
+    /**
      * Whether this entity is smashed. Unused, here for serialization
      */
     bool m_IsSmashed;

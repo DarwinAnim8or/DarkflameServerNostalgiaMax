@@ -75,11 +75,29 @@ void Player::SetRespawnRot(const NiQuaternion rotation)
 
 NiPoint3 Player::GetRespawnPosition() const
 {
+	if (m_respawnPos != NiPoint3::ZERO) return m_respawnPos;
+
+	// Nothing touched since login: use the checkpoint saved in the character XML for this world,
+	// otherwise a death right after relogging sends the player back to the zone start.
+	auto* zone = dZoneManager::Instance()->GetZone();
+	if (m_Character != nullptr && zone != nullptr) {
+		const auto& saved = m_Character->GetRespawnPoint(zone->GetWorldID());
+		if (saved != NiPoint3::ZERO) return saved;
+	}
+
 	return m_respawnPos;
 }
 
 NiQuaternion Player::GetRespawnRotation() const
 {
+	if (m_respawnPos == NiPoint3::ZERO) {
+		// Rotation isn't persisted; face the zone's spawn direction when using a saved checkpoint.
+		auto* zone = dZoneManager::Instance()->GetZone();
+		if (m_Character != nullptr && zone != nullptr && m_Character->GetRespawnPoint(zone->GetWorldID()) != NiPoint3::ZERO) {
+			return zone->GetSpawnRot();
+		}
+	}
+
 	return m_respawnRot;
 }
 

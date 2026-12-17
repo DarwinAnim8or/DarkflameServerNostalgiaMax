@@ -196,6 +196,8 @@ void DestroyableComponent::SetHealth(int32_t value) {
 	}
 
 	m_iHealth = value;
+
+	if (value > 0) m_DeathProcessed = false;
 }
 
 void DestroyableComponent::SetMaxHealth(float value, bool playAnim) {
@@ -687,6 +689,14 @@ void DestroyableComponent::Damage(uint32_t damage, const LWOOBJID source, bool e
 
 void DestroyableComponent::Smash(const LWOOBJID source, const eKillType killType, const std::u16string& deathType)
 {
+	// A player that is already dead (waiting to respawn) cannot die again: no second die message, coin loss or death count.
+	if (m_Parent->IsPlayer())
+	{
+		if (m_DeathProcessed) return;
+
+		m_DeathProcessed = true;
+	}
+
 	if (m_iHealth > 0)
 	{
 		SetArmor(0);
