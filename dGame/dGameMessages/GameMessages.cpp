@@ -988,11 +988,32 @@ void GameMessages::SendResurrect(Entity* entity) {
 		respawnPos = dZoneManager::Instance()->GetZone()->GetSpawnPos();
 		respawnRot = dZoneManager::Instance()->GetZone()->GetSpawnRot();
 	}
+
+	auto cont = static_cast<ControllablePhysicsComponent*>(entity->GetComponent(COMPONENT_TYPE_CONTROLLABLE_PHYSICS));
+
+	// When it resurrects, the alpha client (GetRespawnData 0x00c8bc30) puts the player on the nearest object of the
+	// "RespawnPoints" group (LOT 4945, built from its own level files), at that object's exact position. Pick the same
+	// one here. Our respawn position is only used in zones without any.
+	bool clientPicksRespawnPoint = false;
+	if (cont && entity->GetLOT() == 1) {
+		const auto deathPos = cont->GetPosition();
+		float nearest = 0.0f;
+
+		for (auto* point : EntityManager::Instance()->GetEntitiesInGroup("RespawnPoints")) {
+			const auto distance = NiPoint3::DistanceSquared(deathPos, point->GetPosition());
+			if (clientPicksRespawnPoint && distance >= nearest) continue;
+
+			clientPicksRespawnPoint = true;
+			nearest = distance;
+			respawnPos = point->GetPosition();
+			respawnRot = point->GetRotation();
+		}
+	}
+
 	if (entity->GetLOT() == 1) {
 		Game::logger->Log("GameMessages", "Respawning %llu at (%f, %f, %f)\n", entity->GetObjectID(), respawnPos.x, respawnPos.y, respawnPos.z);
 	}
 
-	auto cont = static_cast<ControllablePhysicsComponent*>(entity->GetComponent(COMPONENT_TYPE_CONTROLLABLE_PHYSICS));
 	if (cont && entity->GetLOT() == 1) {
 		cont->SetPosition(respawnPos);
 		cont->SetRotation(respawnRot);
@@ -1010,17 +1031,11 @@ void GameMessages::SendResurrect(Entity* entity) {
 
 	SEND_PACKET_BROADCAST;
 
-	// The player's client owns its position, so the server-side move above never reaches it: teleport it to the
-	// respawn point as well.
-	if (entity->GetLOT() == 1) {
+	// Without RespawnPoints the client falls back to its zone spawn, so teleport it to the respawn position. Don't do this
+	// when it picked a RespawnPoint: the alpha's Teleport handler (0x00c7b393) always moves the player on top of the
+	// highest collision above the target, which is the roof in caves and under trees.
+	if (entity->GetLOT() == 1 && !clientPicksRespawnPoint) {
 		GameMessages::SendTeleport(entity->GetObjectID(), respawnPos, respawnRot, entity->GetSystemAddress(), true);
-
-		// While it resurrects, the alpha client puts the player on the highest collision above the respawn point.
-		// In caves (the GF trench, where an hkx roof is over the ground) that is the roof. Send the point again
-		// once the client has finished, so the player ends up at the respawn height and falls to the ground.
-		entity->AddCallbackTimer(1.0f, [entity, respawnPos, respawnRot]() {
-			GameMessages::SendTeleport(entity->GetObjectID(), respawnPos, respawnRot, entity->GetSystemAddress(), true);
-		});
 	}
 }
 
