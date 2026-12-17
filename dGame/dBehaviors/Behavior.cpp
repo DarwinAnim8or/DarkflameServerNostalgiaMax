@@ -190,7 +190,11 @@ Behavior* Behavior::CreateBehavior(const uint32_t behaviorId)
 		break;
 	// Alpha skunk cluster: client-side only (stink FX, toggled skills, run speed), and none of them reads or writes
 	// the cast BitStream (reference_only/behavior/32..37), so the server keeps them empty.
-	case BehaviorTemplates::BEHAVIOR_DESTINK: break;
+	// DeStink is the water gun's hit behavior (skill 105 -> TacArc -> DeStink). It carries no bits, but the server
+	// has to fire the "waterspray" skill event on the target or torches, campfires and stinky pets never react.
+	case BehaviorTemplates::BEHAVIOR_DESTINK:
+		behavior = new SkillEventBehavior(behaviorId);
+		break;
 	case BehaviorTemplates::BEHAVIOR_STINK: break;
 	case BehaviorTemplates::BEHAVIOR_STINK_IMMUNITY: break;
 	case BehaviorTemplates::BEHAVIOR_IMITATION_SKUNK_STINK: break;

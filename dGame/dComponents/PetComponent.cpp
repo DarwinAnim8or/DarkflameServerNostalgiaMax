@@ -24,6 +24,9 @@
 #include "NameModeration.h"
 #include "ExhibitModeration.h"
 
+static constexpr LOT PEANUT_PET_LOT = 3050;     // Elephant
+static constexpr LOT BAG_OF_PEANUTS_LOT = 6265;
+
 std::unordered_map<LOT, PetComponent::PetPuzzleData> PetComponent::buildCache {};
 std::unordered_map<LWOOBJID, LWOOBJID> PetComponent::currentActivities {};
 std::unordered_map<LWOOBJID, LWOOBJID> PetComponent::activePets {};
@@ -186,13 +189,29 @@ void PetComponent::OnUse(Entity* originator)
         return;
     }
 
+    // Stinky pets (skunk, dragons) turn tamable only after being hit with the water gun (DamagingPets).
+    if (m_Parent->GetVar<bool>(u"IsEvil"))
+    {
+        ChatPackets::SendSystemMessage(originator->GetSystemAddress(), u"This pet is too stinky to tame. Spray it with your water gun first!");
+
+        return;
+    }
+
+    // The elephant has to be bribed with a bag of peanuts, which is used up once the pet is tamed.
+    if (m_Parent->GetLOT() == PEANUT_PET_LOT && inventoryComponent->GetLotCount(BAG_OF_PEANUTS_LOT) == 0)
+    {
+        ChatPackets::SendSystemMessage(originator->GetSystemAddress(), u"This elephant won't be tamed without a Bag of Peanuts.");
+
+        return;
+    }
+
     auto* movementAIComponent = m_Parent->GetComponent<MovementAIComponent>();
 
     if (movementAIComponent != nullptr)
     {
         movementAIComponent->Stop();
     }
-    
+
     inventoryComponent->DespawnPet();
 
     const auto& cached = buildCache.find(m_Parent->GetLOT());
@@ -684,6 +703,11 @@ void PetComponent::NotifyTamingBuildSuccess(NiPoint3 position)
     if (inventoryComponent == nullptr)
     {
         return;
+    }
+
+    if (m_Parent->GetLOT() == PEANUT_PET_LOT)
+    {
+        inventoryComponent->RemoveItem(BAG_OF_PEANUTS_LOT, 1);
     }
 
     LWOOBJID petSubKey = ObjectIDManager::Instance()->GenerateRandomObjectID();

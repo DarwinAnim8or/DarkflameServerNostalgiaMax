@@ -11,5 +11,8 @@ public:
 
     void Handle(BehaviorContext* context, RakNet::BitStream* bitStream, BehaviorBranchContext branch) override;
     void Calculate(BehaviorContext *context, RakNet::BitStream *bitStream, BehaviorBranchContext branch) override;
+
+private:
+    void Fire(BehaviorContext* context, BehaviorBranchContext branch);
 };
 
