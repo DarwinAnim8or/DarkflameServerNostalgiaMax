@@ -204,7 +204,7 @@ void ChatPacketHandler::SendFriendList(PlayerData* player) {
 	//   +0x07 u8   responseCode (must be 0, else the list is ignored)
 	//   +0x08 u16  unused
 	//   +0x0a u16  count (0 = list left untouched)
-	//   +0x0c      count x { u8 online; wchar name[33]; wchar location[33] }  (133 bytes each)
+	//   +0x0c      count x { u8 online; wchar location[33]; wchar name[33] }  (133 bytes each; order confirmed in game)
 	// This is not the 1.10.64 FriendData record. The client replaces its whole list and refreshes the window without
 	// a chat line, so this also serves to update a friend's location.
 	CBITSTREAM;
@@ -219,8 +219,11 @@ void ChatPacketHandler::SendFriendList(PlayerData* player) {
 	for (const auto& data : friends) {
 		const auto* online = playerContainer.GetPlayerDataOrMoving(data.friendID);
 		bitStream.Write<uint8_t>(online != nullptr);
-		PacketUtils::WritePacketWString(data.friendName, 33, &bitStream);
+		// Observed in game: the list shows these two fields swapped when name comes first (the
+		// AddFriendResponse/UpdateFriendNotify packets are name, location and display correctly),
+		// so the list record is { online; location; name }.
 		PacketUtils::WritePacketWString(FriendLocation(online), 33, &bitStream);
+		PacketUtils::WritePacketWString(data.friendName, 33, &bitStream);
 	}
 
 	SystemAddress sysAddr = player->sysAddr;

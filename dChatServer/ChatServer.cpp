@@ -219,6 +219,10 @@ void HandlePacket(Packet* packet) {
 			playerContainer.CreateTeamServer(packet);
 			break;
 
+		case MSG_CHAT_INTERNAL_PULL_PLAYER:
+			playerContainer.PullPlayer(packet);
+			break;
+
 		case MSG_CHAT_INTERNAL_ANNOUNCEMENT: {
 			//we just forward this packet to every connected server
 			CINSTREAM;

@@ -52,6 +52,7 @@ public:
 	void CloseStaleSessions();
 	void MuteUpdate(Packet* packet);
 	void CreateTeamServer(Packet* packet);
+	void PullPlayer(Packet* packet);
 	void BroadcastMuteUpdate(LWOOBJID player, time_t time);
 
 	PlayerData* GetPlayerData(const LWOOBJID& playerID) {

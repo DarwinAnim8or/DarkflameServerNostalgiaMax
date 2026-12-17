@@ -115,6 +115,8 @@ enum CHAT_INTERNAL {
 	MSG_CHAT_INTERNAL_MUTE_UPDATE,
 	MSG_CHAT_INTERNAL_CREATE_TEAM,
 	MSG_CHAT_INTERNAL_GUILD_UPDATE, // chat -> world: a player's guild id/name changed (overhead name)
+	MSG_CHAT_INTERNAL_PULL_PLAYER, // world -> chat -> target world: GM /pull or /summon across maps
+	MSG_CHAT_INTERNAL_PULL_PLAYER_RESULT, // chat -> origin world: status message back to the GM
 };
 
 //! Used for packets send to the world

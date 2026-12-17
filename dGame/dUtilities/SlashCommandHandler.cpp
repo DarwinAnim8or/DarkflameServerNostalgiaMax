@@ -6,10 +6,13 @@
 #include "SlashCommandHandler.h"
 
 #include <algorithm>
+#include <cctype>
+#include <chrono>
 #include <sstream>
 #include <iostream>
 #include <fstream>
 #include <exception>
+#include <unordered_map>
 #include "dZoneManager.h"
 
 #include <stdio.h>  /* defines FILENAME_MAX */
@@ -1042,6 +1045,96 @@ void SlashCommandHandler::HandleChatCommand(const std::u16string& command, Entit
 			GameMessages::SendTeleport(character->GetObjectID(), pos, NiQuaternion(), character->GetSystemAddress());
 		}
 
+		return;
+	}
+
+	if ((chatCommand == "pull" || chatCommand == "summon") && entity->GetGMLevel() >= GAME_MASTER_LEVEL_JUNIOR_MODERATOR)
+	{
+		if (args.size() != 1)
+		{
+			ChatPackets::SendSystemMessage(sysAddr, u"Correct usage: /" + GeneralUtils::ASCIIToUTF16(chatCommand) + u" <player>");
+			return;
+		}
+
+		if (Game::server->GetZoneID() == 0 || dZoneManager::Instance()->GetZone() == nullptr)
+		{
+			return;
+		}
+
+		const auto lower = [](std::string s) {
+			std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+			return s;
+		};
+
+		const auto wanted = lower(args[0]);
+		Player* localTarget = nullptr;
+		for (auto* player : Player::GetAllPlayers())
+		{
+			if (player == nullptr || player->GetCharacter() == nullptr) continue;
+			if (lower(player->GetCharacter()->GetName()) == wanted)
+			{
+				localTarget = player;
+				break;
+			}
+		}
+
+		const auto pos = entity->GetPosition();
+		const auto rot = entity->GetRotation();
+
+		if (localTarget != nullptr)
+		{
+			if (localTarget == entity)
+			{
+				ChatPackets::SendSystemMessage(sysAddr, u"You cannot pull yourself.");
+				return;
+			}
+
+			GameMessages::SendTeleport(localTarget->GetObjectID(), pos, rot, localTarget->GetSystemAddress(), true);
+
+			auto* possessorComponent = localTarget->GetComponent<PossessorComponent>();
+			if (possessorComponent != nullptr)
+			{
+				auto* possessableEntity = EntityManager::Instance()->GetEntity(possessorComponent->GetPossessable());
+				if (possessableEntity != nullptr)
+				{
+					auto* vehiclePhysicsComponent = possessableEntity->GetComponent<VehiclePhysicsComponent>();
+					if (vehiclePhysicsComponent != nullptr)
+					{
+						vehiclePhysicsComponent->SetPosition(pos);
+						EntityManager::Instance()->SerializeEntity(possessableEntity);
+					}
+				}
+			}
+
+			const auto& targetName = localTarget->GetCharacter()->GetName();
+			const auto& gmName = entity->GetCharacter()->GetName();
+			Game::logger->Log("SlashCommandHandler", "GM %s pulled local player %s (%llu) to (%f, %f, %f)\n",
+				gmName.c_str(), targetName.c_str(), localTarget->GetObjectID(), pos.x, pos.y, pos.z);
+			ChatPackets::SendSystemMessage(sysAddr, u"Pulled " + GeneralUtils::ASCIIToUTF16(targetName) + u" to your position.");
+			ChatPackets::SendSystemMessage(localTarget->GetSystemAddress(), u"You were pulled to " + GeneralUtils::ASCIIToUTF16(gmName) + u".");
+			return;
+		}
+
+		if (Game::chatServer == nullptr || Game::chatSysAddr == UNASSIGNED_SYSTEM_ADDRESS)
+		{
+			ChatPackets::SendSystemMessage(sysAddr, u"Chat server is not connected.");
+			return;
+		}
+
+		RegisterPendingPull(args[0], entity->GetObjectID(), pos, rot);
+
+		const auto zoneId = dZoneManager::Instance()->GetZone()->GetZoneID();
+		CBITSTREAM;
+		PacketUtils::WriteHeader(bitStream, CHAT_INTERNAL, MSG_CHAT_INTERNAL_PULL_PLAYER);
+		bitStream.Write(entity->GetObjectID());
+		bitStream.Write(RakNet::RakString(entity->GetCharacter()->GetName().c_str()));
+		bitStream.Write(RakNet::RakString(args[0].c_str()));
+		bitStream.Write<uint32_t>(zoneId.GetMapID());
+		bitStream.Write<uint32_t>(zoneId.GetInstanceID());
+		bitStream.Write<uint32_t>(zoneId.GetCloneID());
+		bitStream.Write<uint16_t>(static_cast<uint16_t>(Game::server->GetPort()));
+		bitStream.Write(RakNet::RakString(Game::server->GetIP().c_str()));
+		Game::chatServer->Send(&bitStream, SYSTEM_PRIORITY, RELIABLE, 0, Game::chatSysAddr, false);
 		return;
 	}
 
@@ -2095,5 +2188,61 @@ void SlashCommandHandler::SendAnnouncement(const std::string& title, const std::
 	bitStream.Write(rsMsg);
 
 	Game::chatServer->Send(&bitStream, SYSTEM_PRIORITY, RELIABLE, 0, Game::chatSysAddr, false);
+}
+
+namespace {
+struct PendingPull {
+	LWOOBJID gmObjectID = LWOOBJID_EMPTY;
+	NiPoint3 fallbackPos = NiPoint3::ZERO;
+	NiQuaternion fallbackRot = NiQuaternion::IDENTITY;
+	std::chrono::steady_clock::time_point expiresAt;
+};
+
+std::unordered_map<std::string, PendingPull> g_PendingPulls;
+
+std::string NormalizePullKey(std::string name) {
+	std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+	return name;
+}
+
+void PruneExpiredPulls() {
+	const auto now = std::chrono::steady_clock::now();
+	for (auto it = g_PendingPulls.begin(); it != g_PendingPulls.end();) {
+		if (now >= it->second.expiresAt) it = g_PendingPulls.erase(it);
+		else ++it;
+	}
+}
+}
+
+void SlashCommandHandler::RegisterPendingPull(const std::string& playerName, LWOOBJID gmObjectID, const NiPoint3& fallbackPos, const NiQuaternion& fallbackRot) {
+	PruneExpiredPulls();
+	PendingPull entry;
+	entry.gmObjectID = gmObjectID;
+	entry.fallbackPos = fallbackPos;
+	entry.fallbackRot = fallbackRot;
+	entry.expiresAt = std::chrono::steady_clock::now() + std::chrono::seconds(90);
+	g_PendingPulls[NormalizePullKey(playerName)] = entry;
+}
+
+void SlashCommandHandler::CancelPendingPull(const std::string& playerName) {
+	g_PendingPulls.erase(NormalizePullKey(playerName));
+}
+
+bool SlashCommandHandler::ConsumePendingPull(const std::string& playerName, NiPoint3& outPos, NiQuaternion& outRot) {
+	PruneExpiredPulls();
+	const auto it = g_PendingPulls.find(NormalizePullKey(playerName));
+	if (it == g_PendingPulls.end()) return false;
+
+	const PendingPull entry = it->second;
+	g_PendingPulls.erase(it);
+
+	if (auto* gmEntity = EntityManager::Instance()->GetEntity(entry.gmObjectID)) {
+		outPos = gmEntity->GetPosition();
+		outRot = gmEntity->GetRotation();
+	} else {
+		outPos = entry.fallbackPos;
+		outRot = entry.fallbackRot;
+	}
+	return true;
 }
 

@@ -195,6 +195,7 @@ static std::vector<LDFBaseData*> BuildAlphaSaveData(const std::string& xmlData) 
 #include "TeamManager.h"
 #include "SkillComponent.h"
 #include "DestroyableComponent.h"
+#include "ControllablePhysicsComponent.h"
 #include "Game.h"
 #include "MasterPackets.h"
 #include "Player.h"
@@ -891,6 +892,100 @@ void HandlePacketChat(Packet* packet) {
 				break;
 			}
 
+			case MSG_CHAT_INTERNAL_PULL_PLAYER: {
+				CINSTREAM;
+				uint64_t header = 0;
+				LWOOBJID targetPlayerID = LWOOBJID_EMPTY;
+				RakNet::RakString gmName;
+				uint32_t zoneID = 0;
+				uint32_t zoneInstance = 0;
+				uint32_t zoneClone = 0;
+				uint16_t serverPort = 0;
+				RakNet::RakString serverIP;
+
+				const bool readOk = inStream.Read(header)
+					&& inStream.Read(targetPlayerID)
+					&& inStream.Read(gmName)
+					&& inStream.Read(zoneID)
+					&& inStream.Read(zoneInstance)
+					&& inStream.Read(zoneClone)
+					&& inStream.Read(serverPort)
+					&& inStream.Read(serverIP);
+
+				if (!readOk) break;
+
+				auto* targetEntity = EntityManager::Instance()->GetEntity(targetPlayerID);
+				if (targetEntity == nullptr || !targetEntity->IsPlayer()) break;
+
+				auto* targetChar = targetEntity->GetCharacter();
+				const auto targetSysAddr = targetEntity->GetSystemAddress();
+
+				// If the player somehow landed in this exact instance right as the pull was routed, teleport locally.
+				if (dZoneManager::Instance()->GetZone() != nullptr) {
+					const auto currentZone = dZoneManager::Instance()->GetZone()->GetZoneID();
+					if (zoneID == currentZone.GetMapID()
+						&& zoneInstance == currentZone.GetInstanceID()
+						&& zoneClone == currentZone.GetCloneID()
+						&& serverPort == static_cast<uint16_t>(Game::server->GetPort())) {
+						NiPoint3 pullPos;
+						NiQuaternion pullRot;
+						if (targetChar != nullptr && SlashCommandHandler::ConsumePendingPull(targetChar->GetName(), pullPos, pullRot)) {
+							GameMessages::SendTeleport(targetEntity->GetObjectID(), pullPos, pullRot, targetSysAddr, true);
+							ChatPackets::SendSystemMessage(targetSysAddr, u"You were pulled to " + GeneralUtils::ASCIIToUTF16(gmName.C_String()) + u".");
+						}
+						break;
+					}
+				}
+
+				ChatPackets::SendSystemMessage(targetSysAddr, u"You are being pulled to " + GeneralUtils::ASCIIToUTF16(gmName.C_String()) + u"'s map...");
+
+				if (targetChar != nullptr) {
+					Game::logger->Log("WorldServer", "Pulling %s (%llu) to Zone %u (Instance %u | Clone %u) at %s:%u by GM %s\n",
+						targetChar->GetName().c_str(), targetPlayerID, zoneID, zoneInstance, zoneClone, serverIP.C_String(), serverPort, gmName.C_String());
+
+					targetChar->SetZoneID(zoneID);
+					targetChar->SetZoneInstance(zoneInstance);
+					targetChar->SetZoneClone(zoneClone);
+					targetChar->SetTargetScene("");
+
+					if (auto* charComp = targetEntity->GetComponent<CharacterComponent>()) {
+						charComp->SetLastRocketConfig(u"");
+					}
+
+					targetChar->SaveXMLToDatabase();
+				}
+
+				GameMessages::StopAll2DAmbientSounds(targetEntity);
+				WorldPackets::SendTransferToWorld(targetSysAddr, serverIP.C_String(), serverPort, false);
+				break;
+			}
+
+			case MSG_CHAT_INTERNAL_PULL_PLAYER_RESULT: {
+				CINSTREAM;
+				uint64_t header = 0;
+				LWOOBJID gmObjectID = LWOOBJID_EMPTY;
+				bool success = false;
+				RakNet::RakString targetName;
+				RakNet::RakString message;
+
+				const bool readOk = inStream.Read(header)
+					&& inStream.Read(gmObjectID)
+					&& inStream.Read(success)
+					&& inStream.Read(targetName)
+					&& inStream.Read(message);
+
+				if (!readOk) break;
+
+				if (!success) {
+					SlashCommandHandler::CancelPendingPull(targetName.C_String());
+				}
+
+				if (auto* gmEntity = EntityManager::Instance()->GetEntity(gmObjectID)) {
+					ChatPackets::SendSystemMessage(gmEntity->GetSystemAddress(), GeneralUtils::ASCIIToUTF16(message.C_String()));
+				}
+				break;
+			}
+
 			default:
 				Game::logger->Log("WorldServer", "Received an unknown chat internal: %i\n", int(packet->data[3]));
 			}
@@ -1383,11 +1478,12 @@ void HandlePacket(Packet* packet) {
 						Game::logger->Log("WorldServer", "Could not load guild for character %u: %s\n", c->GetID(), ex.what());
 					}
 
-					// Must match where the player entity is placed: the arrival point when coming from another zone,
-					// otherwise the saved position (or the zone spawn point if there is none).
+					// Must match where the player entity is placed: a pending GM /pull target if present,
+					// otherwise the arrival point when coming from another zone, or the saved position (or zone spawn).
 					NiPoint3 startPos = dZoneManager::Instance()->GetZone()->GetSpawnPos();
 					NiQuaternion startRot = dZoneManager::Instance()->GetZone()->GetSpawnRot();
-					if (!c->GetArrivalPoint(startPos, startRot) && c->GetOriginalPos() != NiPoint3::ZERO) {
+					const bool hasPullPos = SlashCommandHandler::ConsumePendingPull(c->GetName(), startPos, startRot);
+					if (!hasPullPos && !c->GetArrivalPoint(startPos, startRot) && c->GetOriginalPos() != NiPoint3::ZERO) {
 						startPos = c->GetOriginalPos();
 						startRot = c->GetOriginalRot();
 					}
@@ -1402,6 +1498,13 @@ void HandlePacket(Packet* packet) {
                     EntityInfo info {};
                     info.lot = 1;
 					Entity* player = EntityManager::Instance()->CreateEntity(info, UserManager::Instance()->GetUser(packet->systemAddress));
+
+					if (hasPullPos) {
+						if (auto* phys = player->GetComponent<ControllablePhysicsComponent>()) {
+							phys->SetPosition(startPos);
+							phys->SetRotation(startRot);
+						}
+					}
 
 					const auto respawnPoint = player->GetCharacter()->GetRespawnPoint(dZoneManager::Instance()->GetZone()->GetWorldID());
 					

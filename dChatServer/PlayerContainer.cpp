@@ -213,6 +213,93 @@ void PlayerContainer::CreateTeamServer(Packet* packet)
 	}
 }
 
+void PlayerContainer::PullPlayer(Packet* packet)
+{
+	CINSTREAM;
+	uint64_t header = 0;
+	LWOOBJID gmObjectID = LWOOBJID_EMPTY;
+	RakNet::RakString gmName;
+	RakNet::RakString targetName;
+	uint32_t zoneID = 0;
+	uint32_t zoneInstance = 0;
+	uint32_t zoneClone = 0;
+	uint16_t serverPort = 0;
+	RakNet::RakString fallbackIP;
+
+	const bool readOk = inStream.Read(header)
+		&& inStream.Read(gmObjectID)
+		&& inStream.Read(gmName)
+		&& inStream.Read(targetName)
+		&& inStream.Read(zoneID)
+		&& inStream.Read(zoneInstance)
+		&& inStream.Read(zoneClone)
+		&& inStream.Read(serverPort)
+		&& inStream.Read(fallbackIP);
+
+	if (!readOk)
+	{
+		Game::logger->Log("PlayerContainer", "Ignoring malformed pull-player packet (%u bytes)\n", packet->length);
+		return;
+	}
+
+	const auto sendResult = [&](bool success, const std::string& message) {
+		CBITSTREAM;
+		PacketUtils::WriteHeader(bitStream, CHAT_INTERNAL, MSG_CHAT_INTERNAL_PULL_PLAYER_RESULT);
+		bitStream.Write(gmObjectID);
+		bitStream.Write(success);
+		bitStream.Write(targetName);
+		bitStream.Write(RakNet::RakString(message.c_str()));
+		Game::server->Send(&bitStream, packet->systemAddress, false);
+	};
+
+	auto* target = GetPlayerDataCaseInsensitive(targetName.C_String());
+	if (target == nullptr)
+	{
+		const auto lower = [](std::string s) {
+			std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+			return s;
+		};
+		const auto wanted = lower(targetName.C_String());
+		for (const auto& kv : mLeaving)
+		{
+			if (kv.second.data != nullptr && lower(kv.second.data->playerName.C_String()) == wanted)
+			{
+				sendResult(false, std::string(kv.second.data->playerName.C_String()) + " is currently changing maps, try again in a moment.");
+				return;
+			}
+		}
+
+		sendResult(false, "Could not find online player: " + std::string(targetName.C_String()));
+		return;
+	}
+
+	if (target->playerID == gmObjectID)
+	{
+		sendResult(false, "You cannot pull yourself.");
+		return;
+	}
+
+	// ChatServer holds external_ip (same public address MasterServer hands out for world transfers).
+	const std::string serverIP = !Game::server->GetIP().empty() ? Game::server->GetIP() : std::string(fallbackIP.C_String());
+
+	CBITSTREAM;
+	PacketUtils::WriteHeader(bitStream, CHAT_INTERNAL, MSG_CHAT_INTERNAL_PULL_PLAYER);
+	bitStream.Write(target->playerID);
+	bitStream.Write(gmName);
+	bitStream.Write(zoneID);
+	bitStream.Write(zoneInstance);
+	bitStream.Write(zoneClone);
+	bitStream.Write(serverPort);
+	bitStream.Write(RakNet::RakString(serverIP.c_str()));
+	Game::server->Send(&bitStream, target->sysAddr, false);
+
+	Game::logger->Log("PlayerContainer", "GM %s (%llu) pulling %s (%llu) from zone %u to zone %u/%u/%u (%s:%u)\n",
+		gmName.C_String(), gmObjectID, target->playerName.C_String(), target->playerID,
+		target->zoneID.GetMapID(), zoneID, zoneInstance, zoneClone, serverIP.c_str(), serverPort);
+
+	sendResult(true, "Pulling " + std::string(target->playerName.C_String()) + " to your map...");
+}
+
 void PlayerContainer::BroadcastMuteUpdate(LWOOBJID player, time_t time) 
 {
 	CBITSTREAM;
