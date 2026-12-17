@@ -22,35 +22,23 @@
 #include "Binoculars.h"
 #include "AllCrateChicken.h"
 #include "SsModularBuildServer.h"
-#include "ZoneAgProperty.h"
 #include "TouchMissionUpdateServer.h"
 #include "ActSharkPlayerDeathTrigger.h"
 #include "BaseEnemyMech.h"
 #include "ZoneAgSurvival.h"
 #include "ZoneGfSurvival.h"
 #include "AgBusDoor.h"
-#include "MaestromExtracticatorServer.h"
-#include "NpcWispServer.h"
-#include "AgCagedBricksServer.h"
-#include "NpcEpsilonServer.h"
 #include "AgTurret.h"
 #include "AgMonumentBirds.h"
 #include "AgLaserSensorServer.h"
 #include "AgMonumentLaserServer.h"
 #include "AgFans.h"
-#include "RemoveRentalGear.h"
-#include "NpcNjAssistantServer.h"
-#include "EnemySpiderSpawner.h"
 #include "AgQbElevator.h"
-#include "AgPropGuard.h"
 #include "AgBugsprayer.h"
 #include "WishingWellServer.h"
 #include "NpcAgCourseStarter.h"
 #include "AgMonumentRaceGoal.h"
-#include "ZoneAgSpiderQueen.h"
-#include "SpiderBossTreasureChestServer.h"
 #include "NpcCowboyServer.h"
-#include "ZoneAgMedProperty.h"
 #include "AgStromlingProperty.h"
 #include "YrkNpcOnTimer.h"
 #include "AgDarkSpiderling.h"
@@ -60,15 +48,9 @@
 #include "AgPicnicBlanket.h"
 #include "FvGuildCreate.h"
 #include "AgMonumentRaceCancel.h"
-#include "VeBricksampleServer.h"
-#include "PropertyBankInteract.h"
-#include "VeMech.h"
-#include "VeMissionConsole.h"
-#include "VeEpsilonServer.h"
 #include "AgSurvivalBuffStation.h"
 
 // NS Scripts
-#include "NsModularBuild.h"
 #include "NsGetFactionMissionServer.h"
 #include "NsQbImaginationStatue.h"
 #include "NsConcertChoiceBuildManager.h"
@@ -76,20 +58,11 @@
 #include "NsConcertQuickBuild.h"
 #include "AgStagePlatforms.h"
 #include "NsConcertInstrument.h"
-#include "NsJohnnyMissionServer.h"
 #include "NsJonnyFlagMissionServer.h"
 #include "StinkyFishTarget.h"
 #include "ZoneNsProperty.h"
-#include "ZoneNsMedProperty.h"
 #include "NsTokenConsoleServer.h"
 #include "NsLupTeleport.h"
-#include "ZoneNsWaves.h"
-#include "WaveBossHammerling.h"
-#include "WaveBossApe.h"
-#include "WaveBossSpiderling.h"
-#include "WaveBossHorsemen.h"
-#include "MinigameTreasureChestServer.h"
-#include "NsLegoClubDoor.h"
 #include "ClRing.h"
 #include "WildAmbients.h"
 #include "PropertyDeathPlane.h"
@@ -103,7 +76,6 @@
 #include "PetFromDigServer.h"
 #include "PetFromObjectServer.h"
 #include "DamagingPets.h"
-#include "SpawnGryphonServer.h"
 
 // GF Scripts
 #include "GfTikiTorch.h"
@@ -157,8 +129,6 @@
 // FB Scripts
 #include "AgJetEffectServer.h"
 #include "AgSalutingNpcs.h"
-#include "BossSpiderQueenEnemyServer.h"
-#include "RockHydrantSmashable.h"
 #include "SpecialImaginePowerupSpawner.h"
 
 // Misc Scripts
@@ -178,101 +148,18 @@
 #include "FvRaceSmashEggImagineServer.h"
 #include "RaceSmashServer.h"
 
-// NT Scripts
-#include "NtSentinelWalkwayServer.h"
-#include "NtParadoxTeleServer.h"
-#include "NtDarkitectRevealServer.h"
-#include "BankInteractServer.h"
-#include "NtVentureSpeedPadServer.h"
-#include "NtVentureCannonServer.h"
-#include "NtCombatChallengeServer.h"
-#include "NtCombatChallengeDummy.h"
+// Shared interactable scripts
 #include "BaseInteractDropLootServer.h"
-#include "NtAssemblyTubeServer.h"
-#include "NtParadoxPanelServer.h"
 #include "TokenConsoleServer.h"
-#include "NtImagBeamBuffer.h"
-#include "NtBeamImaginationCollectors.h"
-#include "NtDirtCloudServer.h"
-#include "NtConsoleTeleportServer.h"
-#include "SpawnShrakeServer.h"
-#include "SpawnSaberCatServer.h"
-#include "SpawnStegoServer.h"
-#include "NtDukeServer.h"
-#include "NtHaelServer.h"
-#include "NtOverbuildServer.h"
-#include "NtVandaServer.h"
 #include "ForceVolumeServer.h"
-#include "NtXRayServer.h"
-#include "NtSleepingGuard.h"
 
 // DLU Scripts
 #include "SbLupTeleport.h"
 #include "DLUVanityNPC.h"
 
-// AM Scripts
-#include "AmConsoleTeleportServer.h"
-#include "RandomSpawnerFin.h"
-#include "RandomSpawnerPit.h"
-#include "RandomSpawnerStr.h"
-#include "RandomSpawnerZip.h"
-#include "AmDarklingMech.h"
-#include "AmBridge.h"
-#include "AmDrawBridge.h"
-#include "AmShieldGenerator.h"
-#include "AmShieldGeneratorQuickbuild.h"
-#include "AmDropshipComputer.h"
-#include "AmScrollReaderServer.h"
-#include "AmTemplateSkillVolume.h"
-#include "EnemyNjBuff.h"
-#include "AmSkeletonEngineer.h"
-#include "AmSkullkinDrill.h"
-#include "AmSkullkinDrillStand.h"
-#include "AmSkullkinTower.h"
-#include "AmNamedDarklingDragon.h"
-#include "AmBlueX.h"
-
-// NJ Scripts
-#include "NjGarmadonCelebration.h"
-#include "NjWuNPC.h"
-#include "NjScrollChestServer.h"
-#include "EnemySkeletonSpawner.h"
-#include "NjRailSwitch.h"
-#include "NjRailPostServer.h"
-#include "NjRailActivatorsServer.h"
-#include "NjColeNPC.h"
-#include "NjNPCMissionSpinjitzuServer.h"
-#include "NjJayMissionItems.h"
-#include "FallingTile.h"
-#include "ImaginationShrineServer.h"
-#include "Lieutenant.h"
-#include "RainOfArrows.h"
-#include "NjIceRailActivator.h"
-#include "CavePrisonCage.h"
-#include "NjMonastryBossInstance.h"
-#include "CatapultBouncerServer.h"
-#include "CatapultBaseServer.h"
-#include "NjhubLavaPlayerDeathTrigger.h"
-#include "MonCoreNookDoors.h"
-#include "MonCoreSmashableDoors.h"
-#include "FlameJetServer.h"
-#include "BurningTile.h"
-#include "NjEarthDragonPetServer.h"
-#include "NjEarthPetServer.h"
-#include "NjDragonEmblemChestServer.h"
-#include "NjNyaMissionitems.h"
-
 // Scripted equipment
-#include "AnvilOfArmor.h"
-#include "CauldronOfLife.h"
-#include "FountainOfImagination.h"
-#include "Sunflower.h"
-#include "BootyDigServer.h"
-#include "PersonalFortress.h"
 #include "PropertyDevice.h"
 #include "ImaginationBackpackHealServer.h"
-#include "LegoDieRoll.h"
-#include "BuccaneerValiantShip.h"
 
 // Survival scripts
 #include "AgSurvivalStromling.h"
@@ -315,12 +202,8 @@ CppScripts::Script* CppScripts::GetScript(Entity* parent, const std::string& scr
 		script = new Binoculars();
 	else if (scriptName == "scripts\\ai\\WILD\\L_ALL_CRATE_CHICKEN.lua")
 		script = new AllCrateChicken();
-	else if (scriptName == "scripts\\ai\\NS\\WH\\L_ROCKHYDRANT_SMASHABLE.lua")
-		script = new RockHydrantSmashable(); // Broken?
 	else if (scriptName == "scripts\\02_server\\Map\\SS\\L_SS_MODULAR_BUILD_SERVER.lua")
 		script = new SsModularBuildServer();
-	else if (scriptName == "scripts\\02_server\\Map\\Property\\AG_Small\\L_ZONE_AG_PROPERTY.lua")
-		script = new ZoneAgProperty();
 	else if (scriptName == "scripts\\02_server\\Map\\General\\L_POI_MISSION.lua")
 		script = new InvalidScript(); // this is done in Entity.cpp, not needed for our implementation
 	else if (scriptName == "scripts\\02_server\\Map\\General\\L_TOUCH_MISSION_UPDATE_SERVER.lua")
@@ -337,14 +220,6 @@ CppScripts::Script* CppScripts::GetScript(Entity* parent, const std::string& scr
 		script = new AgSurvivalBuffStation();
 	else if (scriptName == "scripts\\ai\\AG\\L_AG_BUS_DOOR.lua")
 		script = new AgBusDoor();
-	else if (scriptName == "scripts\\02_server\\Equipment\\L_MAESTROM_EXTRACTICATOR_SERVER.lua")
-		script = new MaestromExtracticatorServer();
-	else if (scriptName == "scripts\\02_server\\Map\\AG\\L_AG_CAGED_BRICKS_SERVER.lua")
-		script = new AgCagedBricksServer();
-	else if (scriptName == "scripts\\02_server\\Map\\AG\\L_NPC_WISP_SERVER.lua")
-		script = new NpcWispServer();
-	else if (scriptName == "scripts\\02_server\\Map\\AG\\L_NPC_EPSILON_SERVER.lua")
-		script = new NpcEpsilonServer();
 	else if (scriptName == "scripts\\ai\\AG\\L_AG_TURRET.lua" || scriptName == "scripts\\ai\\AG\\L_AG_TURRET_FOR_SHIP.lua")
 		script = new AgTurret();
 	else if (scriptName == "scripts\\02_server\\Map\\AG\\L_AG_LASER_SENSOR_SERVER.lua")
@@ -355,26 +230,14 @@ CppScripts::Script* CppScripts::GetScript(Entity* parent, const std::string& scr
 		script = new AgFans();
 	else if (scriptName == "scripts\\02_server\\Map\\AG\\L_AG_MONUMENT_BIRDS.lua")
 		script = new AgMonumentBirds();
-	else if (scriptName == "scripts\\02_server\\Map\\AG\\L_REMOVE_RENTAL_GEAR.lua")
-		script = new RemoveRentalGear();
-	else if (scriptName == "scripts\\02_server\\Map\\AG\\L_NPC_NJ_ASSISTANT_SERVER.lua")
-		script = new NpcNjAssistantServer();
 	else if (scriptName == "scripts\\ai\\SPEC\\L_SPECIAL_IMAGINE-POWERUP-SPAWNER.lua")
 		script = new SpecialImaginePowerupSpawner();
 	else if (scriptName == "scripts\\ai\\AG\\L_AG_SALUTING_NPCS.lua")
 		script = new AgSalutingNpcs();
 	else if (scriptName == "scripts\\ai\\AG\\L_AG_JET_EFFECT_SERVER.lua")
 		script = new AgJetEffectServer();
-	else if (scriptName == "scripts\\02_server\\Enemy\\AG\\L_BOSS_SPIDER_QUEEN_ENEMY_SERVER.lua")
-		script = new BossSpiderQueenEnemyServer();
-	else if (scriptName == "scripts\\02_server\\Map\\Property\\AG_Small\\L_ENEMY_SPIDER_SPAWNER.lua")
-		script = new EnemySpiderSpawner();
-	else if (scriptName == "scripts/02_server/Map/Property/AG_Small/L_ENEMY_SPIDER_SPAWNER.lua")
-		script = new EnemySpiderSpawner();
 	else if (scriptName == "scripts\\ai\\AG\\L_AG_QB_Elevator.lua")
 		script = new AgQbElevator();
-	else if (scriptName == "scripts\\ai\\PROPERTY\\AG\\L_AG_PROP_GUARD.lua")
-		script = new AgPropGuard();
 	else if (scriptName == "scripts\\02_server\\Map\\AG\\L_AG_BUGSPRAYER.lua")
 		script = new AgBugsprayer();
 	else if (scriptName == "scripts\\02_server\\Map\\AG\\L_NPC_AG_COURSE_STARTER.lua" || scriptName == "scripts\\ai\\AG\\L_NPC_AG_COURSE_STARTER.lua")
@@ -383,14 +246,8 @@ CppScripts::Script* CppScripts::GetScript(Entity* parent, const std::string& scr
 		script = new AgMonumentRaceGoal();
     else if (scriptName == "scripts\\02_server\\Map\\AG\\L__AG_MONUMENT_RACE_CANCEL.lua")
         script = new AgMonumentRaceCancel();
-    else if (scriptName == "scripts\\02_server\\Map\\AG_Spider_Queen\\L_ZONE_AG_SPIDER_QUEEN.lua")
-        script = (ZoneAgProperty*)new ZoneAgSpiderQueen();
-    else if (scriptName == "scripts\\02_server\\Map\\AG_Spider_Queen\\L_SPIDER_BOSS_TREASURE_CHEST_SERVER.lua")
-        script = new SpiderBossTreasureChestServer();
 	else if (scriptName == "scripts\\02_server\\Map\\AG\\L_NPC_COWBOY_SERVER.lua")
 		script = new NpcCowboyServer();
-	else if (scriptName == "scripts\\02_server\\Map\\Property\\AG_Med\\L_ZONE_AG_MED_PROPERTY.lua")
-	    script = new ZoneAgMedProperty();
 	else if (scriptName == "scripts\\ai\\AG\\L_AG_STROMBIE_PROPERTY.lua")
 	    script = new AgStromlingProperty();
 	else if (scriptName == "scripts\\ai\\YRK\\L_YRK_NPC_ON_TIMER.lua")
@@ -409,19 +266,9 @@ CppScripts::Script* CppScripts::GetScript(Entity* parent, const std::string& scr
 	    script = new AgPicnicBlanket();
 	else if (scriptName == "scripts\\ai\\FV\\L_GUILD_CREATE.lua")
 	    script = new FvGuildCreate();
-	else if (scriptName == "scripts\\02_server\\Map\\Property\\L_PROPERTY_BANK_INTERACT_SERVER.lua")
-	    script = new PropertyBankInteract();
-    else if (scriptName == "scripts\\02_server\\Enemy\\VE\\L_VE_MECH.lua")
-        script = new VeMech();
-    else if (scriptName == "scripts\\02_server\\Map\\VE\\L_MISSION_CONSOLE_SERVER.lua")
-        script = new VeMissionConsole();
-    else if (scriptName == "scripts\\02_server\\Map\\VE\\L_EPSILON_SERVER.lua")
-        script = new VeEpsilonServer();
 	// Win32 thinks this if chain is too long, let's cut it up and serve it as a three course meal
 	//NS:
-	if (scriptName == "scripts\\ai\\NS\\L_NS_MODULAR_BUILD.lua")
-		script = new NsModularBuild();
-	else if (scriptName == "scripts\\ai\\NS\\L_NS_GET_FACTION_MISSION_SERVER.lua")
+	if (scriptName == "scripts\\ai\\NS\\L_NS_GET_FACTION_MISSION_SERVER.lua")
 		script = new NsGetFactionMissionServer();
 	else if (scriptName == "scripts\\ai\\NS\\L_NS_QB_IMAGINATION_STATUE.lua")
 		script = new NsQbImaginationStatue();
@@ -436,31 +283,15 @@ CppScripts::Script* CppScripts::GetScript(Entity* parent, const std::string& scr
 	else if (scriptName == "scripts\\ai\\NS\\L_NS_CONCERT_INSTRUMENT_QB.lua")
 	    script = new NsConcertInstrument();
 	else if (scriptName == "scripts\\ai\\NS\\L_NS_JONNY_FLAG_MISSION_SERVER.lua")
-	    script = new NsJonnyFlagMissionServer(); // alpha mission 482; NsJohnnyMissionServer is 1.10's 773-777
+	    script = new NsJonnyFlagMissionServer(); // alpha mission 482
 	else if (scriptName == "scripts\\02_server\\Objects\\L_STINKY_FISH_TARGET.lua")
 	    script = new StinkyFishTarget();
 	else if (scriptName == "scripts\\zone\\PROPERTY\\NS\\L_ZONE_NS_PROPERTY.lua")
 	    script = new ZoneNsProperty();
-	else if (scriptName == "scripts\\02_server\\Map\\Property\\NS_Med\\L_ZONE_NS_MED_PROPERTY.lua")
-	    script = new ZoneNsMedProperty();
 	else if (scriptName == "scripts\\02_server\\Map\\NS\\L_NS_TOKEN_CONSOLE_SERVER.lua")
 		script = new NsTokenConsoleServer();
 	else if (scriptName == "scripts\\02_server\\Map\\NS\\L_NS_LUP_TELEPORT.lua")
 		script = new NsLupTeleport();
-	else if (scriptName == "scripts\\02_server\\Map\\NS\\Waves\\L_ZONE_NS_WAVES.lua")
-	    script = new ZoneNsWaves();
-	else if (scriptName == "scripts\\02_server\\Enemy\\Waves\\L_WAVES_BOSS_HAMMERLING_ENEMY_SERVER.lua")
-	    script = new WaveBossHammerling();
-	else if (scriptName == "scripts\\02_server\\Enemy\\Waves\\L_WAVES_BOSS_APE_ENEMY_SERVER.lua")
-	    script = (BaseEnemyApe*) new WaveBossApe();
-	else if (scriptName == "scripts\\02_server\\Enemy\\Waves\\L_WAVES_BOSS_DARK_SPIDERLING_ENEMY_SERVER.lua")
-	    script = new WaveBossSpiderling();
-	else if (scriptName == "scripts\\02_server\\Enemy\\Waves\\L_WAVES_BOSS_HORESEMEN_ENEMY_SERVER.lua")
-	    script = new WaveBossHorsemen();
-	else if (scriptName == "scripts\\02_server\\Minigame\\General\\L_MINIGAME_TREASURE_CHEST_SERVER.lua")
-	    script = new MinigameTreasureChestServer();
-	else if (scriptName == "scripts\\02_server\\Map\\NS\\L_NS_LEGO_CLUB_DOOR.lua")
-	    script = new NsLegoClubDoor();
 	else if (scriptName == "scripts/ai/NS/L_CL_RING.lua")
 	    script = new ClRing();
 	else if (scriptName == "scripts\\ai\\WILD\\L_WILD_AMBIENTS.lua")
@@ -526,7 +357,7 @@ CppScripts::Script* CppScripts::GetScript(Entity* parent, const std::string& scr
 		script = new HydrantSmashable();
 	else if (scriptName == "scripts\\02_server\\map\\PR\\L_HYDRANT_BROKEN.lua")
 		script = new HydrantBroken();
-	else if (scriptName == "scripts\\02_server\\Map\\General\\PET_DIG_SERVER.lua" || scriptName == "scripts\\02_server\\Map\\AM\\L_SKELETON_DRAGON_PET_DIG_SERVER.lua")
+	else if (scriptName == "scripts\\02_server\\Map\\General\\PET_DIG_SERVER.lua")
 		script = new PetDigServer();
     else if (scriptName == "scripts\\client\\ai\\PR\\L_CRAB_SERVER.lua")
         script = new CrabServer();
@@ -536,8 +367,6 @@ CppScripts::Script* CppScripts::GetScript(Entity* parent, const std::string& scr
         script = new PetFromObjectServer();
     else if (scriptName == "scripts\\02_server\\Pets\\L_DAMAGING_PET.lua")
         script = new DamagingPets();
-    else if (scriptName == "scripts\\02_server\\Map\\PR\\L_SPAWN_GRYPHON_SERVER.lua")
-        script = new SpawnGryphonServer();
 
 	//FV Scripts:
 	else if (scriptName == "scripts\\02_server\\Map\\FV\\L_ACT_CANDLE.lua")
@@ -602,8 +431,6 @@ CppScripts::Script* CppScripts::GetScript(Entity* parent, const std::string& scr
         script = new BaseFootRaceManager();
     else if (scriptName == "scripts\\02_server\\Map\\General\\L_PROP_PLATFORM.lua")
         script = new PropertyPlatform();
-    else if (scriptName == "scripts\\02_server\\Map\\VE\\L_VE_BRICKSAMPLE_SERVER.lua")
-        return new VeBricksampleServer();
 	else if (scriptName == "scripts\\02_server\\Map\\General\\L_MAIL_BOX_SERVER.lua")
 		script = new MailBoxServer();
 
@@ -621,164 +448,11 @@ CppScripts::Script* CppScripts::GetScript(Entity* parent, const std::string& scr
 	else if (scriptName == "scripts\\ai\\RACING\\OBJECTS\\RACE_SMASH_SERVER.lua")
 	    script = new RaceSmashServer();
 
-	//NT:
-	else if (scriptName == "scripts\\02_server\\Map\\NT\\L_NT_SENTINELWALKWAY_SERVER.lua")
-		script = new NtSentinelWalkwayServer();
-	else if (scriptName == "scripts\\02_server\\Map\\NT\\L_NT_PARADOXTELE_SERVER.lua")
-		script = new NtParadoxTeleServer();
-	else if (scriptName == "scripts\\02_server\\Map\\NT\\L_NT_DARKITECT_REVEAL_SERVER.lua")
-		script = new NtDarkitectRevealServer();
-	else if (scriptName == "scripts\\02_server\\Map\\General\\L_BANK_INTERACT_SERVER.lua")
-		script = new BankInteractServer();
-	else if (scriptName == "scripts\\02_server\\Map\\NT\\L_NT_VENTURESPEEDPAD_SERVER.lua")
-		script = new NtVentureSpeedPadServer();
-	else if (scriptName == "scripts\\02_server\\Map\\NT\\L_NT_VENTURE_CANNON_SERVER.lua")
-		script = new NtVentureCannonServer();
-	else if (scriptName == "scripts\\02_server\\Map\\NT\\L_NT_COMBAT_CHALLENGE_SERVER.lua")
-		script = new NtCombatChallengeServer();
-	else if (scriptName == "scripts\\02_server\\Map\\NT\\L_NT_COMBAT_CHALLENGE_DUMMY.lua")
-		script = new NtCombatChallengeDummy();
+	//Shared interactables:
 	else if (scriptName == "scripts\\02_server\\Map\\General\\L_BASE_INTERACT_DROP_LOOT_SERVER.lua")
 		script = new BaseInteractDropLootServer();
-	else if (scriptName == "scripts\\02_server\\Map\\NT\\L_NT_ASSEMBLYTUBE_SERVER.lua")
-		script = new NtAssemblyTubeServer();
-	else if (scriptName == "scripts\\02_server\\Map\\NT\\L_NT_PARADOX_PANEL_SERVER.lua")
-		script = new NtParadoxPanelServer();
-	else if (scriptName == "scripts\\02_server\\Map\\NT\\L_NT_IMAG_BEAM_BUFFER.lua")
-		script = new NtImagBeamBuffer();
-	else if (scriptName == "scripts\\02_server\\Map\\NT\\L_NT_BEAM_IMAGINATION_COLLECTORS.lua")
-		script = new NtBeamImaginationCollectors();
-	else if (scriptName == "scripts\\02_server\\Map\\NT\\L_NT_DIRT_CLOUD_SERVER.lua")
-		script = new NtDirtCloudServer();
-	else if (scriptName == "scripts\\02_server\\Map\\NT\\L_NT_CONSOLE_TELEPORT_SERVER.lua")
-		script = new NtConsoleTeleportServer();
-	else if (scriptName == "scripts\\02_server\\Map\\NT\\L_SPAWN_STEGO_SERVER.lua")
-	    script = new SpawnStegoServer();
-	else if (scriptName == "scripts\\02_server\\Map\\NT\\L_SPAWN_SABERCAT_SERVER.lua")
-	    script = new SpawnSaberCatServer();
-	else if (scriptName == "scripts\\02_server\\Map\\NT\\L_SPAWN_SHRAKE_SERVER.lua")
-	    script = new SpawnShrakeServer();
-    else if (scriptName == "scripts\\02_server\\Map\\NT\\L_NT_DUKE_SERVER.lua")
-        script = new NtDukeServer();
-    else if (scriptName == "scripts\\02_server\\Map\\NT\\L_NT_HAEL_SERVER.lua")
-        script = new NtHaelServer();
-    else if (scriptName == "scripts\\02_server\\Map\\NT\\L_NT_OVERBUILD_SERVER.lua")
-        script = new NtOverbuildServer();
-    else if (scriptName == "scripts\\02_server\\Map\\NT\\L_NT_VANDA_SERVER.lua")
-        script = new NtVandaServer();
 	else if (scriptName == "scripts\\02_server\\Map\\General\\L_FORCE_VOLUME_SERVER.lua")
 		script = new ForceVolumeServer();
-	else if (scriptName == "scripts\\02_server\\Map\\NT\\L_NT_XRAY_SERVER.lua")
-		script = new NtXRayServer();
-	else if (scriptName == "scripts\\02_server\\Map\\NT\\L_NT_SLEEPING_GUARD.lua")
-		script = new NtSleepingGuard();
-
-	//AM:
-	else if (scriptName == "scripts\\02_server\\Map\\AM\\L_AM_CONSOLE_TELEPORT_SERVER.lua")
-		script = new AmConsoleTeleportServer();
-	else if (scriptName == "scripts\\02_server\\Map\\AM\\L_RANDOM_SPAWNER_FIN.lua")
-		script = new RandomSpawnerFin();
-	else if (scriptName == "scripts\\02_server\\Map\\AM\\L_RANDOM_SPAWNER_PIT.lua")
-		script = new RandomSpawnerPit();
-	else if (scriptName == "scripts\\02_server\\Map\\AM\\L_RANDOM_SPAWNER_STR.lua")
-		script = new RandomSpawnerStr();
-	else if (scriptName == "scripts\\02_server\\Map\\AM\\L_RANDOM_SPAWNER_ZIP.lua")
-		script = new RandomSpawnerZip();
-	else if (scriptName == "scripts\\02_server\\Enemy\\AM\\L_AM_DARKLING_MECH.lua")
-		script = new AmDarklingMech();
-	else if (scriptName == "scripts\\02_server\\Map\\AM\\L_BRIDGE.lua")
-		script = new AmBridge();
-	else if (scriptName == "scripts\\02_server\\Map\\AM\\L_DRAW_BRIDGE.lua")
-		script = new AmDrawBridge();
-	else if (scriptName == "scripts\\02_server\\Map\\AM\\L_SHIELD_GENERATOR.lua")
-		script = new AmShieldGenerator();
-	else if (scriptName == "scripts\\02_server\\Map\\AM\\L_SHIELD_GENERATOR_QUICKBUILD.lua")
-		script = new AmShieldGeneratorQuickbuild();
-	else if (scriptName == "scripts\\02_server\\Map\\AM\\L_DROPSHIP_COMPUTER.lua")
-		script = new AmDropshipComputer();
-	else if (scriptName == "scripts\\02_server\\Map\\AM\\L_SCROLL_READER_SERVER.lua")
-		script = new AmScrollReaderServer();
-	else if (scriptName == "scripts\\02_server\\Map\\AM\\L_TEMPLE_SKILL_VOLUME.lua")
-		script = new AmTemplateSkillVolume();
-	else if (scriptName == "scripts\\02_server\\Enemy\\General\\L_ENEMY_NJ_BUFF.lua")
-		script = new EnemyNjBuff();
-	else if (scriptName == "scripts\\02_server\\Enemy\\AM\\L_AM_SKELETON_ENGINEER.lua")
-		script = new AmSkeletonEngineer();
-	else if (scriptName == "scripts\\02_server\\Map\\AM\\L_SKULLKIN_DRILL.lua")
-		script = new AmSkullkinDrill();
-	else if (scriptName == "scripts\\02_server\\Map\\AM\\L_SKULLKIN_DRILL_STAND.lua")
-		script = new AmSkullkinDrillStand();
-	else if (scriptName == "scripts\\02_server\\Map\\AM\\L_SKULLKIN_TOWER.lua")
-		script = new AmSkullkinTower();
-	// This just makes them immune to stuns. TODO: Make seperate scripts
-	else if (scriptName == "scripts\\02_server\\Enemy\\AM\\L_AM_NAMED_DARKLING_DRAGON.lua")
-		script = new AmNamedDarklingDragon();
-	else if (scriptName == "scripts\\02_server\\Enemy\\AM\\L_AM_DARKLING_DRAGON.lua")
-		script = new AmNamedDarklingDragon();
-	else if (scriptName == "scripts\\02_server\\Enemy\\AM\\L_AM_DARKLING_APE.lua")
-		script = new BaseEnemyApe();
-	else if (scriptName == "scripts\\02_server\\Map\\AM\\L_BLUE_X.lua")
-	    script = new AmBlueX();
-
-	// Ninjago
-	else if (scriptName == "scripts\\02_server\\Map\\njhub\\L_GARMADON_CELEBRATION_SERVER.lua")
-	    script = new NjGarmadonCelebration();
-    else if (scriptName == "scripts\\02_server\\Map\\njhub\\L_WU_NPC.lua")
-        script = new NjWuNPC();
-    else if (scriptName == "scripts\\02_server\\Map\\njhub\\L_SCROLL_CHEST_SERVER.lua")
-        script = new NjScrollChestServer();
-    else if (scriptName == "scripts\\02_server\\Map\\njhub\\L_COLE_NPC.lua")
-        script = new NjColeNPC();
-    else if (scriptName == "scripts\\02_server\\Map\\njhub\\L_JAY_MISSION_ITEMS.lua")
-        script = (NjNPCMissionSpinjitzuServer*) new NjJayMissionItems();
-    else if (scriptName == "scripts\\02_server\\Map\\njhub\\L_NPC_MISSION_SPINJITZU_SERVER.lua")
-        script = new NjNPCMissionSpinjitzuServer();
-	else if (scriptName == "scripts\\02_server\\Map\\njhub\\L_ENEMY_SKELETON_SPAWNER.lua")
-		script = new EnemySkeletonSpawner();
-    else if (scriptName == "scripts\\02_server\\Map\\General\\L_NJ_RAIL_SWITCH.lua")
-        script = new NjRailSwitch();
-    else if (scriptName == "scripts\\02_server\\Map\\General\\Ninjago\\L_RAIL_ACTIVATORS_SERVER.lua")
-        script = new NjRailActivatorsServer();
-    else if (scriptName == "scripts\\02_server\\Map\\General\\Ninjago\\L_RAIL_POST_SERVER.lua")
-        script = new NjRailPostServer();
-    else if (scriptName == "scripts\\02_server\\Map\\General\\Ninjago\\L_ICE_RAIL_ACTIVATOR_SERVER.lua")
-        script = new NjIceRailActivator();
-	else if (scriptName == "scripts\\02_server\\Map\\njhub\\L_FALLING_TILE.lua")
-		script = new FallingTile();
-	else if (scriptName == "scripts\\02_server\\Enemy\\General\\L_ENEMY_NJ_BUFF_STUN_IMMUNITY.lua")
-		script = new EnemyNjBuff();
-	else if (scriptName == "scripts\\02_server\\Map\\njhub\\L_IMAGINATION_SHRINE_SERVER.lua")
-		script = new ImaginationShrineServer();
-	else if (scriptName == "scripts\\02_server\\Map\\njhub\\L_LIEUTENANT.lua")
-		script = new Lieutenant();
-	else if (scriptName == "scripts\\02_server\\Map\\njhub\\L_RAIN_OF_ARROWS.lua")
-		script = new RainOfArrows();
-	else if (scriptName == "scripts\\02_server\\Map\\njhub\\L_CAVE_PRISON_CAGE.lua")
-		script = new CavePrisonCage();
-	else if (scriptName == "scripts\\02_server\\Map\\njhub\\boss_instance\\L_MONASTERY_BOSS_INSTANCE_SERVER.lua")
-	    script = new NjMonastryBossInstance();
-	else if (scriptName == "scripts\\02_server\\Map\\njhub\\L_CATAPULT_BOUNCER_SERVER.lua")
-		script = new CatapultBouncerServer();
-	else if (scriptName == "scripts\\02_server\\Map\\njhub\\L_CATAPULT_BASE_SERVER.lua")
-		script = new CatapultBaseServer();
-	else if (scriptName == "scripts\\02_server\\Map\\General\\Ninjago\\L_NJHUB_LAVA_PLAYER_DEATH_TRIGGER.lua")
-		script = new NjhubLavaPlayerDeathTrigger();
-	else if (scriptName == "scripts\\02_server\\Map\\njhub\\L_MON_CORE_NOOK_DOORS.lua")
-		script = new MonCoreNookDoors();
-	else if (scriptName == "scripts\\02_server\\Map\\njhub\\L_MON_CORE_SMASHABLE_DOORS.lua")
-		script = new MonCoreSmashableDoors();
-	else if (scriptName == "scripts\\02_server\\Map\\njhub\\L_FLAME_JET_SERVER.lua")
-		script = new FlameJetServer();
-	else if (scriptName == "scripts\\02_server\\Map\\njhub\\L_BURNING_TILE.lua")
-		script = new BurningTile();
-	else if (scriptName == "scripts\\02_server\\Map\\njhub\\L_SPAWN_EARTH_PET_SERVER.lua")
-	    script = new NjEarthDragonPetServer();
-	else if (scriptName == "scripts\\02_server\\Map\\njhub\\L_EARTH_PET_SERVER.lua")
-	    script = new NjEarthPetServer();
-	else if (scriptName == "scripts\\02_server\\Map\\njhub\\L_DRAGON_EMBLEM_CHEST_SERVER.lua")
-	    script = new NjDragonEmblemChestServer();
-	else if (scriptName == "scripts\\02_server\\Map\\njhub\\L_NYA_MISSION_ITEMS.lua")
-	    script = new NjNyaMissionitems();
 
 	//DLU:
 	else if (scriptName == "scripts\\02_server\\DLU\\L_SB_LUP_TELEPORT.lua")
@@ -803,26 +477,10 @@ CppScripts::Script* CppScripts::GetScript(Entity* parent, const std::string& scr
 	    script = new GfReneeServer(); // shared with the Epsilon NPCs; only acts for Renee
 
 	// Scripted equipment
-	else if (scriptName == "scripts\\EquipmentScripts\\Sunflower.lua")
-	    script = new Sunflower();
-	else if (scriptName == "scripts/EquipmentScripts/AnvilOfArmor.lua")
-	    script = new AnvilOfArmor();
-	else if (scriptName == "scripts/EquipmentScripts/FountainOfImagination.lua")
-	    script = new FountainOfImagination();
-	else if (scriptName == "scripts/EquipmentScripts/CauldronOfLife.lua")
-	    script = new CauldronOfLife();
-	else if (scriptName == "scripts\\02_server\\Equipment\\L_BOOTYDIG_SERVER.lua")
-	    script = new BootyDigServer();
-	else if (scriptName == "scripts\\EquipmentScripts\\PersonalFortress.lua")
-		script = new PersonalFortress();
 	else if (scriptName == "scripts\\02_server\\Map\\General\\L_PROPERTY_DEVICE.lua")
 	    script = new PropertyDevice();
 	else if (scriptName == "scripts\\02_server\\Map\\General\\L_IMAG_BACKPACK_HEALS_SERVER.lua")
 	    script = new ImaginationBackpackHealServer();
-	else if (scriptName == "scripts\\ai\\GENERAL\\L_LEGO_DIE_ROLL.lua")
-		script = new LegoDieRoll();
-  	else if (scriptName == "scripts\\EquipmentScripts\\BuccaneerValiantShip.lua")
-    	script = new BuccaneerValiantShip();
 
 	//Ignore these scripts:
 	else if (scriptName == "scripts\\02_server\\Enemy\\General\\L_SUSPEND_LUA_AI.lua")

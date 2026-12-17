@@ -5,7 +5,7 @@
  * Alpha L_NS_JONNY_FLAG_MISSION_SERVER.lua (Jonny Thunder, mission 482 "Flag Explorer").
  * The client fires "updateMission" after accepting 482; the server counts the flags already collected
  * (player flags 1211-1220) and moves the mission task up to that count, so flags grabbed before the
- * mission still count. (1.10's version of this script is NsJohnnyMissionServer, missions 773-777.)
+ * mission still count.
  */
 class NsJonnyFlagMissionServer : public CppScripts::Script {
 public:
