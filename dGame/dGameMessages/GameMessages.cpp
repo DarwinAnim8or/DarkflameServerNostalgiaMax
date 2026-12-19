@@ -983,6 +983,7 @@ void GameMessages::SendResurrect(Entity* entity) {
 		dest->SetArmor(static_cast<int32_t>(dest->GetMaxArmor()));
 		dest->SetImagination(static_cast<int32_t>(dest->GetMaxImagination()));
 		EntityManager::Instance()->SerializeEntity(entity);
+		Game::logger->Log("GameMessages", "Resurrect stats for %llu: health %i/%f armor %i/%f imagination %i/%f\n", entity->GetObjectID(), dest->GetHealth(), dest->GetMaxHealth(), dest->GetArmor(), dest->GetMaxArmor(), dest->GetImagination(), dest->GetMaxImagination());
 	}
 
 	// No respawn volume touched yet: fall back to the zone's own spawn point (never the world origin).
@@ -5344,6 +5345,10 @@ void GameMessages::HandleSetGhostReferencePosition(RakNet::BitStream* inStream, 
 }
 
 
+// Faction gear lists a faction token cost, but the alpha client has no UI that shows alt currencies (no gfx reads
+// altCurrencyCost/altCurrencyIcon) and nothing in the alpha data awards the tokens. Vendors charge coins only.
+static constexpr bool kVendorAltCurrency = false;
+
 void GameMessages::HandleBuyFromVendor(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr) {
 	bool bConfirmed{}; // this doesnt even do anything, thanks ND!
 	int count = 1;
@@ -5394,17 +5399,21 @@ void GameMessages::HandleBuyFromVendor(RakNet::BitStream* inStream, Entity* enti
 
 		const auto coinCost = static_cast<uint32_t>(std::floor((itemComp.baseValue * buyScalar) * count));
 
+		Game::logger->Log("GameMessages", "BuyFromVendor: LOT %i x%i from vendor %i (coins %u, have %llu, currency LOT %i x%i)\n", item, count, entity->GetLOT(), coinCost, static_cast<unsigned long long>(character->GetCoins()), itemComp.currencyLOT, itemComp.altCurrencyCost);
+
 		if (character->GetCoins() < coinCost)
 		{
+			Game::logger->Log("GameMessages", "BuyFromVendor refused: not enough coins\n");
 			return;
 		}
 
-		if (Inventory::IsValidItem(itemComp.currencyLOT))
+		if (kVendorAltCurrency && Inventory::IsValidItem(itemComp.currencyLOT))
 		{
 			const uint32_t altCurrencyCost = std::floor(itemComp.altCurrencyCost * buyScalar) * count;
 
 			if (inv->GetLotCount(itemComp.currencyLOT) < altCurrencyCost)
 			{
+				Game::logger->Log("GameMessages", "BuyFromVendor refused: need %u of LOT %i, have %u\n", altCurrencyCost, itemComp.currencyLOT, inv->GetLotCount(itemComp.currencyLOT));
 				return;
 			}
 
@@ -5452,7 +5461,7 @@ void GameMessages::HandleSellToVendor(RakNet::BitStream* inStream, Entity* entit
 	if (itemComp.baseValue == 0 || itemComp.baseValue == UINT_MAX) return;
 
 	float sellScalar = vend->GetSellScalar();
-	if (Inventory::IsValidItem(itemComp.currencyLOT))
+	if (kVendorAltCurrency && Inventory::IsValidItem(itemComp.currencyLOT))
 	{
 		const auto altCurrency = (itemComp.altCurrencyCost * sellScalar) * count;
 		inv->AddItem(itemComp.currencyLOT, std::floor(altCurrency)); // Return alt currencies like faction tokens.
@@ -5508,7 +5517,7 @@ void GameMessages::HandleBuybackFromVendor(RakNet::BitStream* inStream, Entity* 
 		return;
 	}
 
-	if (Inventory::IsValidItem(itemComp.currencyLOT))
+	if (kVendorAltCurrency && Inventory::IsValidItem(itemComp.currencyLOT))
 	{
 		const uint32_t altCurrencyCost = std::floor(itemComp.altCurrencyCost * sellScalar) * count;
 
