@@ -1458,7 +1458,8 @@ void HandlePacket(Packet* packet) {
 
 		case MSG_WORLD_CLIENT_CHARACTER_DELETE_REQUEST: {
 			UserManager::Instance()->DeleteCharacter(packet->systemAddress, packet);
-			UserManager::Instance()->RequestCharacterList(packet->systemAddress);
+			//Doesn't seem like alpha uses this
+			//UserManager::Instance()->RequestCharacterList(packet->systemAddress);
 			break;
 		}
                         
