@@ -996,7 +996,7 @@ void HandlePacketChat(Packet* packet) {
 /**
  * Alpha brick-by-brick save (MSG_WORLD_CLIENT_BLUEPRINT_SAVE_REQUEST = 27), built by B3Saver::requestBlueprintSave
  * (0x0095c1c0). Payload offsets (after the 8-byte header):
- *   0x04 u64 requestID (B3Saver +0x288, echoed back), 0x14 u32 isNew, 0x41 u16 name bytes, 0x43 u16 description bytes,
+ *   0x00 u32 autosave, 0x04 u64 requestID (B3Saver +0x288, echoed back), 0x14 u32 isNew, 0x41 u16 name bytes, 0x43 u16 description bytes,
  *   0x45 u32 lxfml bytes, 0x65 name (UTF-16), description (UTF-16), lxfml.
  * The reply is MSG_CLIENT_BLUEPRINT_SAVE_RESPONSE (20), parsed by FUN_0095c9d0:
  *   u64 requestID, u64 blueprintID, u64 (unused), u32 mode (0 = new blueprint text, 1 = silent, else "Save succeeded"),
@@ -1055,6 +1055,22 @@ static void HandleAlphaBlueprintSaveRequest(Packet* packet) {
 	const uint64_t lxfmlStart = uint64_t(stringsStart) + nameBytes + descriptionBytes;
 	if (lxfmlStart + lxfmlBytes > packet->length) {
 		Game::logger->Log("BlueprintSave", "Save request sizes don't fit: name %u desc %u lxfml %u, packet %u\n", nameBytes, descriptionBytes, lxfmlBytes, packet->length);
+		sendResponse(requestId, LWOOBJID_EMPTY, mode, 5); // BBB_BAD_INPUT
+		return;
+	}
+
+	// payload+0x00 is 1 for an autosave (B3Saver::doAutosave: every 5 minutes, and when the builder closes) and 0 for a
+	// save by the player. Autosaves are not models: storing them gave players a " " item on every unsaved exit, or an
+	// empty model when no bricks were left. Mode 1 keeps the reply silent, and any result but 0 makes the client delete
+	// its temporary file without resetting the workspace (0x0095c9d0, 0x009710f0). The client doesn't wait for it to close.
+	if (PacketUtils::ReadPacketU32(payload, packet) == 1) {
+		Game::logger->Log("BlueprintSave", "Ignored autosave: request %llu, %u bytes lxfml\n", requestId, lxfmlBytes);
+		sendResponse(requestId, LWOOBJID_EMPTY, 1, 5);
+		return;
+	}
+
+	if (lxfmlBytes == 0) {
+		Game::logger->Log("BlueprintSave", "Refused empty save: request %llu, isNew %u, existing %llu\n", requestId, isNew, existingBlueprint);
 		sendResponse(requestId, LWOOBJID_EMPTY, mode, 5); // BBB_BAD_INPUT
 		return;
 	}

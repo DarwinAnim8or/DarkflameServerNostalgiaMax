@@ -977,8 +977,12 @@ void GameMessages::SendResurrect(Entity* entity) {
 			return;
 		}
 
-		dest->SetHealth(characterComponent->GetLevel() >= 45 ? 8 : 4);
-		dest->SetImagination(characterComponent->GetLevel() >= 45 ? 20 : 6);
+		// The alpha client finishes its resurrect animation by setting its own health, armor and imagination to
+		// their maximums (LWODestroyableComponent::ResurrectEntity), so the server matches that and sends it.
+		dest->SetHealth(static_cast<int32_t>(dest->GetMaxHealth()));
+		dest->SetArmor(static_cast<int32_t>(dest->GetMaxArmor()));
+		dest->SetImagination(static_cast<int32_t>(dest->GetMaxImagination()));
+		EntityManager::Instance()->SerializeEntity(entity);
 	}
 
 	// No respawn volume touched yet: fall back to the zone's own spawn point (never the world origin).
