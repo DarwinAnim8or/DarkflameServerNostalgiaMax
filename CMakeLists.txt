@@ -403,6 +403,8 @@ target_link_libraries(dCommon libbcrypt)
 
 if(WIN32)
 target_link_libraries(raknet ws2_32)
+# BCryptGenRandom (session keys). With the extension, so it is the Windows library and not libbcrypt.
+target_link_libraries(dCommon bcrypt.lib)
 endif(WIN32)
 
 # Our executables:

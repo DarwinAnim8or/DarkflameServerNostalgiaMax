@@ -27,11 +27,11 @@ namespace {
 //   none of these          -> no bit and no child
 void SwitchBehavior::Handle(BehaviorContext* context, RakNet::BitStream* bitStream, const BehaviorBranchContext branch)
 {
-	bool state;
+	bool state = false;
 
 	if (this->m_distance > -1.0f || this->m_imagination >= 1)
 	{
-		state = bitStream->ReadBit();
+		bitStream->Read(state);
 	}
 	else if (this->m_isEnemyFaction)
 	{

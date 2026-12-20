@@ -5,7 +5,7 @@
 
 void ChargeUpBehavior::Handle(BehaviorContext* context, RakNet::BitStream* bitStream, const BehaviorBranchContext branch)
 {
-	uint32_t handle;
+	uint32_t handle = 0;
 
 	bitStream->Read(handle);
 

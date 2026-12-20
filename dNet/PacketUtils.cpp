@@ -51,7 +51,7 @@ std::string PacketUtils::ReadString(uint32_t startLoc, Packet* packet, bool wide
     
     if (packet->length > startLoc) {
         uint32_t i = 0;
-        while (packet->data[startLoc + i] != '\0' && packet->length > (uint32_t)(startLoc + i)) {
+        while (packet->length > (uint32_t)(startLoc + i) && packet->data[startLoc + i] != '\0') {
             readString.push_back(packet->data[startLoc + i]);
             
             if (wide) {
@@ -67,9 +67,8 @@ std::string PacketUtils::ReadString(uint32_t startLoc, Packet* packet, bool wide
 
 void PacketUtils::WritePacketString(const std::string& string, uint32_t maxSize, RakNet::BitStream * bitStream) {
     uint32_t size = static_cast<uint32_t>(string.size());
+    if (size > maxSize) size = maxSize; // before remSize, which would wrap around otherwise
     uint32_t remSize = static_cast<uint32_t>(maxSize - size);
-    
-    if (size > maxSize) size = maxSize;
     
     for (uint32_t i = 0; i < size; ++i) {
         bitStream->Write(static_cast<char>(string[i]));
@@ -82,9 +81,8 @@ void PacketUtils::WritePacketString(const std::string& string, uint32_t maxSize,
 
 void PacketUtils::WriteString(RakNet::BitStream& bitStream, const std::string& s, uint32_t maxSize) {
 	uint32_t size = s.size();
+	if (size > maxSize) size = maxSize; // before emptySize, which would wrap around otherwise
 	uint32_t emptySize = maxSize - size;
-
-	if (size > maxSize) size = maxSize;
 
 	for (uint32_t i = 0; i < size; i++) {
 		bitStream.Write((char)s[i]);

@@ -74,7 +74,22 @@ dLogger* SetupLogger();
 void StartAuthServer();
 void StartChatServer();
 void HandlePacket(Packet* packet);
-std::map<uint32_t, std::string> activeSessions;
+void HandlePackets();
+
+struct ActiveSession {
+	std::string key;
+	std::chrono::steady_clock::time_point expiresAt;
+};
+
+constexpr auto sessionLifetime = std::chrono::hours(24);
+std::map<std::string, ActiveSession> activeSessions; // by username, lower case
+
+// Account names are not case sensitive (MySQL collation), so neither is the session of an account
+static std::string SessionName(std::string username) {
+	std::transform(username.begin(), username.end(), username.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+	return username;
+}
+
 bool shouldShutdown = false;
 SystemAddress chatServerMasterPeerSysAddr;
 
@@ -945,7 +960,6 @@ int main(int argc, char** argv) {
 	}
 
 	auto t = std::chrono::high_resolution_clock::now();
-	Packet* packet = nullptr;
 	int framesSinceLastFlush = 0;
 	int framesSinceLastSQLPing = 0;
 	int framesSinceKillUniverseCommand = 0;
@@ -961,12 +975,7 @@ int main(int argc, char** argv) {
 		}
 
 		//Check for packets here:
-		packet = Game::server->Receive();
-		if (packet) {
-			HandlePacket(packet);
-			Game::server->DeallocatePacket(packet);
-			packet = nullptr;
-		}
+		HandlePackets();
 
 		//Push our log every 15s:
 		if (framesSinceLastFlush >= 900) {
@@ -1068,7 +1077,25 @@ dLogger* SetupLogger() {
 	return new dLogger(logPath, logToConsole, logDebugStatements);
 }
 
+// Handles what is waiting, within limits so the loop always gets on with the rest. One packet a frame let a single
+// world server that sends a lot hold up every login and zone transfer.
+void HandlePackets() {
+	const auto start = std::chrono::steady_clock::now();
+
+	for (int i = 0; i < 1024; i++) {
+		Packet* packet = Game::server->Receive();
+		if (packet == nullptr) return;
+
+		HandlePacket(packet);
+		Game::server->DeallocatePacket(packet);
+
+		if (std::chrono::steady_clock::now() - start > std::chrono::milliseconds(1500)) return;
+	}
+}
+
 void HandlePacket(Packet* packet) {
+	if (packet->length < 1) return;
+
 	if (packet->data[0] == ID_DISCONNECTION_NOTIFICATION) {
 		Game::logger->Log("MasterServer", "A server has disconnected\n");
 
@@ -1100,6 +1127,8 @@ void HandlePacket(Packet* packet) {
 			StartChatServer();
 		}
 	}
+
+	if (packet->length < 4) return; // data[1] and data[3] are read below
 
 	if (packet->data[1] == MASTER) {
 		switch (packet->data[3]) {
@@ -1201,48 +1230,49 @@ void HandlePacket(Packet* packet) {
 		}
 
 		case MSG_MASTER_SET_SESSION_KEY: {
-			RakNet::BitStream inStream(packet->data, packet->length, false);
-			uint64_t header = inStream.Read(header);
-			uint32_t sessionKey = 0;
-			std::string username;
+			const std::string sessionKey = PacketUtils::ReadString(8, packet, false).substr(0, 32);
+			const std::string username = PacketUtils::ReadString(41, packet, false);
 
-			inStream.Read(sessionKey);
-			username = PacketUtils::ReadString(12, packet, false);
+			if (sessionKey.empty() || username.empty()) break;
 
-			for (auto it : activeSessions) {
-				if (it.second == username) {
-					activeSessions.erase(it.first);
-
-					CBITSTREAM;
-					PacketUtils::WriteHeader(bitStream, MASTER, MSG_MASTER_NEW_SESSION_ALERT);
-					bitStream.Write(sessionKey);
-					bitStream.Write(RakNet::RakString(username.c_str()));
-					SEND_PACKET_BROADCAST;
-
-					break;
-				}
+			const auto now = std::chrono::steady_clock::now();
+			for (auto it = activeSessions.begin(); it != activeSessions.end();) {
+				if (it->second.expiresAt <= now) it = activeSessions.erase(it);
+				else ++it;
 			}
 
-			activeSessions.insert(std::make_pair(sessionKey, username));
-			Game::logger->Log("MasterServer", "Got sessionKey %i for user %s\n", sessionKey, username.c_str());
+			const auto name = SessionName(username);
+			if (activeSessions.find(name) != activeSessions.end()) {
+				CBITSTREAM;
+				PacketUtils::WriteHeader(bitStream, MASTER, MSG_MASTER_NEW_SESSION_ALERT);
+				PacketUtils::WriteString(bitStream, sessionKey, 33);
+				PacketUtils::WriteString(bitStream, username, 66);
+				SEND_PACKET_BROADCAST;
+			}
+
+			activeSessions[name] = { sessionKey, now + sessionLifetime };
+			Game::logger->Log("MasterServer", "Got a session key for user %s\n", username.c_str());
 			break;
 		}
 
 		case MSG_MASTER_REQUEST_SESSION_KEY: {
-			RakNet::BitStream inStream(packet->data, packet->length, false);
-			uint64_t header = inStream.Read(header);
-			std::string username = PacketUtils::ReadString(8, packet, false);
+			// The client's address comes back in the answer, so the world knows which connection it is about
+			const uint32_t clientAddress = PacketUtils::ReadPacketU32(8, packet);
+			const uint16_t clientPort = PacketUtils::ReadPacketU16(12, packet);
+			const std::string username = PacketUtils::ReadString(14, packet, false);
 
-			for (auto key : activeSessions) {
-				if (key.second == username) {
-					CBITSTREAM;
-					PacketUtils::WriteHeader(bitStream, MASTER, MSG_MASTER_SESSION_KEY_RESPONSE);
-					bitStream.Write(key.first);
-					PacketUtils::WriteString(bitStream, key.second, 64);
-					Game::server->Send(&bitStream, packet->systemAddress, false);
-					break;
-				}
-			}
+			// Always answer: an empty key means there is no session, and the world then refuses the client
+			std::string sessionKey;
+			const auto it = activeSessions.find(SessionName(username));
+			if (it != activeSessions.end() && it->second.expiresAt > std::chrono::steady_clock::now()) sessionKey = it->second.key;
+
+			CBITSTREAM;
+			PacketUtils::WriteHeader(bitStream, MASTER, MSG_MASTER_SESSION_KEY_RESPONSE);
+			bitStream.Write<uint32_t>(clientAddress);
+			bitStream.Write<uint16_t>(clientPort);
+			PacketUtils::WriteString(bitStream, sessionKey, 33);
+			PacketUtils::WriteString(bitStream, username, 64);
+			Game::server->Send(&bitStream, packet->systemAddress, false);
 			break;
 		}
 

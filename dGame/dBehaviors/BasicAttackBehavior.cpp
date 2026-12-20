@@ -88,13 +88,17 @@ void BasicAttackBehavior::Handle(BehaviorContext* context, RakNet::BitStream* bi
 
 	const auto baseAddress = bitStream->GetReadOffset();
 
-	if (bitStream->ReadBit()) { // blocked (HandleBlocking 0x00a26f10)
+	bool blocked = false;
+	bitStream->Read(blocked);
+	if (blocked) { // blocked (HandleBlocking 0x00a26f10)
 		if (this->m_onFailBlocked != nullptr) this->m_onFailBlocked->Handle(context, bitStream, branch);
 		bitStream->SetReadOffset(baseAddress + allocatedBits);
 		return;
 	}
 
-	if (!bitStream->ReadBit()) { // can't harm
+	bool canBeHarmed = false;
+	bitStream->Read(canBeHarmed);
+	if (!canBeHarmed) { // can't harm
 		if (this->m_onFailImmune != nullptr) this->m_onFailImmune->Handle(context, bitStream, branch);
 		bitStream->SetReadOffset(baseAddress + allocatedBits);
 		return;

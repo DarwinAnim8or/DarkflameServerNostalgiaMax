@@ -163,6 +163,8 @@ dLogger * SetupLogger() {
 }
 
 void HandlePacket(Packet* packet) {
+	if (packet->length < 4) return; // data[1] and data[3] are read below
+
 	if (packet->data[0] == ID_USER_PACKET_ENUM) {
 		if (packet->data[1] == SERVER) {
 			if (packet->data[3] == MSG_SERVER_VERSION_CONFIRM) {

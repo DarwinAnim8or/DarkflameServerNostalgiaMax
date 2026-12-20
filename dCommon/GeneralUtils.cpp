@@ -5,6 +5,27 @@
 #include <cassert>
 #include <algorithm>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <unistd.h>
+#ifdef __APPLE__
+#include <sys/random.h>
+#endif
+#endif
+
+#ifdef _WIN32
+// Declared by hand: thirdparty/libbcrypt/include/bcrypt is on the include path, so <bcrypt.h> finds that header and
+// not the one of the Windows SDK. Linked from bcrypt.lib, see CMakeLists.txt.
+extern "C" __declspec(dllimport) LONG WINAPI BCryptGenRandom(void* hAlgorithm, PUCHAR pbBuffer, ULONG cbBuffer, ULONG dwFlags);
+#endif
+
 template <typename T>
 inline size_t MinSize(size_t size, const std::basic_string<T>& string) {
     if (size == size_t(-1) || size > string.size()) {
@@ -176,15 +197,41 @@ std::vector<std::string> GeneralUtils::SplitString(const std::string& str, char 
 }
 
 std::u16string GeneralUtils::ReadWString(RakNet::BitStream *inStream) {
-    uint32_t length;
-    inStream->Read<uint32_t>(length);
-
+    uint32_t length = 0;
     std::u16string string;
-    for (auto i = 0; i < length; i++) {
-        uint16_t c;
-        inStream->Read(c);
+
+    // The length comes from the client: stop at the end of the packet
+    if (!inStream->Read<uint32_t>(length)) return string;
+    for (uint32_t i = 0; i < length; i++) {
+        uint16_t c = 0;
+        if (!inStream->Read(c)) break;
         string.push_back(c);
     }
 
     return string;
+}
+
+bool GeneralUtils::GenerateSecureRandomBytes(uint8_t* out, size_t size) {
+#ifdef _WIN32
+    constexpr ULONG useSystemPreferredRng = 0x00000002; // BCRYPT_USE_SYSTEM_PREFERRED_RNG
+    return BCryptGenRandom(nullptr, out, static_cast<ULONG>(size), useSystemPreferredRng) >= 0;
+#else
+    // getentropy fills at most 256 bytes per call
+    for (size_t offset = 0; offset < size; offset += 256) {
+        if (getentropy(out + offset, std::min<size_t>(256, size - offset)) != 0) return false;
+    }
+    return true;
+#endif
+}
+
+bool GeneralUtils::TimingSafeEquals(const std::string& left, const std::string& right) {
+    // The length of a key isn't secret, only its contents
+    if (left.size() != right.size()) return false;
+
+    volatile uint8_t difference = 0;
+    for (size_t i = 0; i < left.size(); ++i) {
+        difference = difference | static_cast<uint8_t>(left[i] ^ right[i]);
+    }
+
+    return difference == 0;
 }

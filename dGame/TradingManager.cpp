@@ -10,6 +10,8 @@
 #include "CharacterComponent.h"
 #include "MissionComponent.h"
 
+#include <unordered_set>
+
 TradingManager* TradingManager::m_Address = nullptr;
 
 Trade::Trade(LWOOBJID tradeId, LWOOBJID participantA, LWOOBJID participantB) 
@@ -167,10 +169,14 @@ void Trade::Complete()
     const auto offerValid = [](InventoryComponent* inventory, Character* character, uint64_t coins, const std::vector<TradeItem>& items) {
         if (character->GetCoins() < 0 || coins > static_cast<uint64_t>(character->GetCoins())) return false;
 
+        std::unordered_set<LWOOBJID> seen; // an item offered twice would be given twice
+
         for (const auto& tradeItem : items)
         {
             auto* item = inventory->FindItemById(tradeItem.itemId);
 
+            if (!seen.insert(tradeItem.itemId).second) return false;
+            if (item != nullptr && (item->GetBound() || item->GetInventory()->GetType() == VENDOR_BUYBACK)) return false;
             if (item == nullptr || item->GetLot() != tradeItem.itemLot || tradeItem.itemCount == 0 || tradeItem.itemCount > item->GetCount()) return false;
         }
 

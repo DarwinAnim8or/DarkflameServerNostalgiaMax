@@ -5,7 +5,7 @@
 
 void AirMovementBehavior::Handle(BehaviorContext* context, RakNet::BitStream* bitStream, BehaviorBranchContext branch)
 {
-	uint32_t handle;
+	uint32_t handle = 0;
 
 	bitStream->Read(handle);
 
@@ -21,11 +21,13 @@ void AirMovementBehavior::Calculate(BehaviorContext* context, RakNet::BitStream*
 
 void AirMovementBehavior::Sync(BehaviorContext* context, RakNet::BitStream* bit_stream, BehaviorBranchContext branch)
 {
-	uint32_t behaviorId;
+	uint32_t behaviorId = 0;
 
 	bit_stream->Read(behaviorId);
 
-	LWOOBJID target;
+	if (!IsOwnAction(behaviorId)) return;
+
+	LWOOBJID target = LWOOBJID_EMPTY;
 
 	bit_stream->Read(target);
 

@@ -505,16 +505,16 @@ namespace GameMessages {
     void HandleSetGhostReffrenceOverride(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);
     void HandleFireEventServerSide(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);
     void HandleRequestPlatformResync(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);
-	void HandleRebuildCancel(RakNet::BitStream* inStream, Entity* entity);
+	void HandleRebuildCancel(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);
     void HandleRequestUse(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);
     void HandlePlayEmote(RakNet::BitStream* inStream, Entity* entity);
 	void HandleModularBuildConvertModel(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);
     void HandleSetFlag(RakNet::BitStream* inStream, Entity* entity);
     void HandleSetTooltipFlag(RakNet::BitStream* inStream, Entity* entity);
     void HandleRespondToMission(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);
-    void HandleMissionDialogOK(RakNet::BitStream* inStream, Entity* entity);
-    void HandleRequestLinkedMission(RakNet::BitStream* inStream, Entity* entity);
-    void HandleHasBeenCollected(RakNet::BitStream* inStream, Entity* entity);
+    void HandleMissionDialogOK(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);
+    void HandleRequestLinkedMission(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);
+    void HandleHasBeenCollected(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);
 	void HandleNotifyServerLevelProcessingComplete(RakNet::BitStream* inStream, Entity* entity);
 	void HandlePickupCurrency(RakNet::BitStream* inStream, Entity* entity);
 	void HandleRequestDie(RakNet::BitStream* inStream, Entity* entity);
@@ -589,7 +589,7 @@ namespace GameMessages {
 					stream->Read(sBitStreamLength);
 					for (unsigned int k = 0; k < sBitStreamLength; k++) {
 						unsigned char character;
-						stream->Read(character);
+						if (!stream->Read(character)) break;
 						sBitStream.push_back(character);
 					}
 
@@ -649,7 +649,7 @@ namespace GameMessages {
 					stream->Read(sBitStreamLength);
 					for (unsigned int k = 0; k < sBitStreamLength; k++) {
 						unsigned char character;
-						stream->Read(character);
+						if (!stream->Read(character)) break;
 						sBitStream.push_back(character);
 					}
 
@@ -802,7 +802,7 @@ namespace GameMessages {
 					stream->Read(sBitStreamLength);
 					for (unsigned int k = 0; k < sBitStreamLength; k++) {
 						unsigned char character;
-						stream->Read(character);
+						if (!stream->Read(character)) break;
 						sBitStream.push_back(character);
 					}
 

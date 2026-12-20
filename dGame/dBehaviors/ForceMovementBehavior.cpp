@@ -9,17 +9,19 @@ void ForceMovementBehavior::Handle(BehaviorContext* context, RakNet::BitStream* 
         return;
     }
 
-    uint32_t handle;
+    uint32_t handle = 0;
     bitStream->Read(handle);
     context->RegisterSyncBehavior(handle, this, branch);
 }
 
 void ForceMovementBehavior::Sync(BehaviorContext* context, RakNet::BitStream* bitStream, BehaviorBranchContext branch)
 {
-    uint32_t next;
+    uint32_t next = 0;
     bitStream->Read(next);
 
-    LWOOBJID target;
+    if (!IsOwnAction(next)) return;
+
+    LWOOBJID target = LWOOBJID_EMPTY;
     bitStream->Read(target);
 
     branch.target = target;

@@ -374,8 +374,16 @@ void SlashCommandHandler::HandleChatCommand(const std::u16string& command, Entit
 		ChatPackets::SendSystemMessage(sysAddr, u"Requesting private map...");
 		const auto& password = args[0];
 		
-		ZoneInstanceManager::Instance()->RequestPrivateZone(Game::server, false, password, [=](bool mythranShift, uint32_t zoneID, uint32_t zoneInstance, uint32_t zoneClone, std::string serverIP, uint16_t serverPort)
+		const auto objid = entity->GetObjectID();
+
+		ZoneInstanceManager::Instance()->RequestPrivateZone(Game::server, false, password, [objid](bool mythranShift, uint32_t zoneID, uint32_t zoneInstance, uint32_t zoneClone, std::string serverIP, uint16_t serverPort)
 			{
+				// The player can be gone by the time the master answers.
+				auto* entity = EntityManager::Instance()->GetEntity(objid);
+				if (entity == nullptr || entity->GetCharacter() == nullptr) return;
+
+				const auto sysAddr = entity->GetSystemAddress();
+
 				Game::logger->Log("UserManager", "Transferring %s to Zone %i (Instance %i | Clone %i | Mythran Shift: %s) with IP %s and Port %i\n", sysAddr.ToString(), zoneID, zoneInstance, zoneClone, mythranShift == true ? "true" : "false", serverIP.c_str(), serverPort);
 
 				if (entity->GetCharacter()) {

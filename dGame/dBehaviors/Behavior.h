@@ -34,6 +34,10 @@ public:
 	
 	void PlayFx(std::u16string type, LWOOBJID target, LWOOBJID secondary = LWOOBJID_EMPTY);
 
+	// Whether one of this behavior's "..._action" parameters is the given behavior. For syncs where the client names the
+	// behavior to run next: without this it could run any behavior in the game. 0 (nothing) is always fine.
+	bool IsOwnAction(uint32_t behaviorId) const;
+
 	/*
 	 * Members
 	 */

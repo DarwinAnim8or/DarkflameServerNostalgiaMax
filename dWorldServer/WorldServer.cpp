@@ -230,14 +230,16 @@ void WorldShutdownSequence();
 
 dLogger* SetupLogger(int zoneID, int instanceID);
 void HandlePacketChat(Packet* packet);
+void HandleMasterPacket(Packet* packet);
 void HandlePacket(Packet* packet);
 
-struct tempSessionInfo {
-	SystemAddress sysAddr;
-	std::string hash;
+struct PendingValidation {
+	std::string username;
+	std::string sessionKey;
 };
 
-std::map<std::string, tempSessionInfo> m_PendingUsers;
+// One entry per connection that waits for master to confirm its session key
+std::map<SystemAddress, PendingValidation> g_PendingValidations;
 int instanceID = 0;
 int g_CloneID = 0;
 std::string databaseChecksum = "";
@@ -510,7 +512,7 @@ int main(int argc, char** argv) {
 		//Check for packets here:
 		packet = Game::server->ReceiveFromMaster();
 		if (packet) { //We can get messages not handle-able by the dServer class, so handle them if we returned anything.
-			HandlePacket(packet); 
+			HandleMasterPacket(packet);
 			Game::server->DeallocateMasterPacket(packet);
 		}
 
@@ -836,7 +838,8 @@ void HandlePacketChat(Packet* packet) {
 				std::vector<LWOOBJID> members;
 
 				inStream.Read(teamID);
-				bool deleteTeam = inStream.ReadBit();
+				bool deleteTeam = false;
+				inStream.Read(deleteTeam);
 
 				if (deleteTeam)
 				{
@@ -1091,8 +1094,29 @@ static void HandleAlphaBlueprintSaveRequest(Packet* packet) {
 	LWOOBJID blueprintId = LWOOBJID_EMPTY;
 	bool isUpdate = false;
 	if (existingBlueprint != LWOOBJID_EMPTY && isNew == 0) {
-		blueprintId = existingBlueprint;
-		isUpdate = true;
+		// Only the maker's account may save over a model: the id comes from the client, and anyone can see the ids of
+		// models on exhibits and properties. Someone else's model is stored as a new one.
+		uint32_t ownerAccount = 0;
+		try {
+			auto* stmt = Database::CreatePreppedStmt("SELECT `account_id` FROM `ugc` WHERE `id` = ? LIMIT 1;");
+			stmt->setUInt64(1, existingBlueprint & ~((1ULL << 32) | (1ULL << 60)));
+			auto* res = stmt->executeQuery();
+			if (res->next()) ownerAccount = res->getUInt(1);
+			delete res;
+			delete stmt;
+		}
+		catch (sql::SQLException& e) {
+			Game::logger->Log("BlueprintSave", "Failed to look up the owner of blueprint %llu: %s\n", existingBlueprint, e.what());
+			sendResponse(requestId, LWOOBJID_EMPTY, mode, 2); // BBB_COULD_NOT_SAVE_BP
+			return;
+		}
+
+		if (ownerAccount == user->GetAccountID()) {
+			blueprintId = existingBlueprint;
+			isUpdate = true;
+		} else {
+			Game::logger->Log("BlueprintSave", "Blueprint %llu belongs to account %u, not %u: saving as a new model\n", existingBlueprint, ownerAccount, user->GetAccountID());
+		}
 	}
 	if (!isUpdate) {
 		const auto blueprintIdSmall = ObjectIDManager::GenerateRandomObjectID();
@@ -1149,8 +1173,175 @@ static void HandleAlphaBlueprintSaveRequest(Packet* packet) {
 	}
 }
 
+// Only for packets from our own connection to the master server. Clients can send any bytes they like, so nothing that
+// arrives through Game::server->Receive() may get here.
+void HandleMasterPacket(Packet* packet) {
+	if (packet->length < 4 || packet->data[0] != ID_USER_PACKET_ENUM) return;
+
+	if (packet->data[1] == MASTER) {
+		switch (packet->data[3]) {
+			case MSG_MASTER_REQUEST_PERSISTENT_ID_RESPONSE: {
+				uint64_t requestID = PacketUtils::ReadPacketU64(8, packet);
+				uint32_t objectID = PacketUtils::ReadPacketU32(16, packet);
+				ObjectIDManager::Instance()->HandleRequestPersistentIDResponse(requestID, objectID);
+				break;
+			}
+
+			case MSG_MASTER_REQUEST_ZONE_TRANSFER_RESPONSE: {
+				uint64_t requestID = PacketUtils::ReadPacketU64(8, packet);
+				ZoneInstanceManager::Instance()->HandleRequestZoneTransferResponse(requestID, packet);
+				break;
+			}
+
+			case MSG_MASTER_SESSION_KEY_RESPONSE: {
+				//Read our session key, to which connection and to which user it belongs:
+				SystemAddress clientAddress;
+				clientAddress.binaryAddress = PacketUtils::ReadPacketU32(8, packet);
+				clientAddress.port = PacketUtils::ReadPacketU16(12, packet);
+				const std::string sessionKey = PacketUtils::ReadString(14, packet, false).substr(0, 32);
+				const std::string username = PacketUtils::ReadString(47, packet, false);
+
+				//Find them:
+				const auto it = g_PendingValidations.find(clientAddress);
+				if (it == g_PendingValidations.end()) return; // Disconnected while master was answering
+
+				//Take the entry out first, so every path below leaves nothing behind:
+				const PendingValidation validation = it->second;
+				g_PendingValidations.erase(it);
+
+				//Verify it. An empty key means master knows no session for this user:
+				if (validation.username != username || sessionKey.empty() || !GeneralUtils::TimingSafeEquals(sessionKey, validation.sessionKey)) {
+					Game::logger->Log("WorldServer", "Session key mismatch for user %s at %s\n", validation.username.c_str(), clientAddress.ToString());
+					Game::server->Disconnect(clientAddress, SERVER_DISCON_INVALID_SESSION_KEY);
+					return;
+				}
+				else {
+					Game::logger->Log("WorldServer", "User %s authenticated with correct key.\n", username.c_str());
+
+					UserManager::Instance()->DeleteUser(clientAddress);
+
+					//Create our user and send them in:
+					UserManager::Instance()->CreateUser(clientAddress, username, sessionKey);
+
+					auto zone = dZoneManager::Instance()->GetZone();
+					if (zone) {
+						float x = 0.0f;
+						float y = 0.0f;
+						float z = 0.0f;
+
+						if (zone->GetZoneID().GetMapID() == 1100) {
+							auto pos = zone->GetSpawnPos();
+							x = pos.x;
+							y = pos.y;
+							z = pos.z;
+						}
+
+						WorldPackets::SendLoadStaticZone(clientAddress, x, y, z, zone->GetChecksum());
+					}
+
+					if (Game::server->GetZoneID() == 0) {
+						//Since doing this reroute breaks the client's request, we have to call this manually.
+						UserManager::Instance()->RequestCharacterList(clientAddress);
+					}
+
+					//Notify master:
+					{
+						CBITSTREAM;
+						PacketUtils::WriteHeader(bitStream, MASTER, MSG_MASTER_PLAYER_ADDED);
+						bitStream.Write((LWOMAPID)Game::server->GetZoneID());
+						bitStream.Write((LWOINSTANCEID)instanceID);
+						Game::server->SendToMaster(&bitStream);
+					}
+				}
+
+				break;
+			}
+			case MSG_MASTER_AFFIRM_TRANSFER_REQUEST: {
+				const uint64_t requestID = PacketUtils::ReadPacketU64(8, packet);
+
+				Game::logger->Log("MasterServer", "Got affirmation request of transfer %llu\n", requestID);
+
+				CBITSTREAM
+
+				PacketUtils::WriteHeader(bitStream, MASTER, MSG_MASTER_AFFIRM_TRANSFER_RESPONSE);
+				bitStream.Write(requestID);
+				Game::server->SendToMaster(&bitStream);
+
+				break;
+			}
+
+			case MSG_MASTER_SHUTDOWN: {
+				worldShutdownSequenceStarted = true;
+				Game::logger->Log("WorldServer", "Got shutdown request from master, zone (%i), instance (%i)\n", Game::server->GetZoneID(), Game::server->GetInstanceID());
+				break;
+			}
+
+			case MSG_MASTER_NEW_SESSION_ALERT: {
+				const std::string sessionKey = PacketUtils::ReadString(8, packet, false).substr(0, 32);
+				const std::string username = PacketUtils::ReadString(41, packet, false);
+
+				//Find them:
+				User* user = UserManager::Instance()->GetUser(username);
+				if (!user) {
+					Game::logger->Log("WorldServer", "Got new session alert for user %s, but they're not logged in.\n", username.c_str());
+					return;
+				}
+
+				//Check the key:
+				if (!GeneralUtils::TimingSafeEquals(sessionKey, user->GetSessionKey())) {
+					Game::logger->Log("WorldServer", "Got new session alert for user %s, but the session key is invalid.\n", username.c_str());
+					Game::server->Disconnect(user->GetSystemAddress(), SERVER_DISCON_INVALID_SESSION_KEY);
+					return;
+				}
+				break;
+			}
+
+			default:
+				Game::logger->Log("WorldServer", "Unknown packet ID from master %i\n", int(packet->data[3]));
+		}
+	}
+}
+
+// Chat messages a client may have forwarded to the chat server, which can't tell them from messages of a world server:
+// everything the alpha client routes itself. Guild creation comes in through TMP_GUILD_CREATE.
+static bool IsRoutableChatMessage(uint32_t id) {
+	switch (id) {
+		case MSG_CHAT_GENERAL_CHAT_MESSAGE:
+		case MSG_CHAT_PRIVATE_CHAT_MESSAGE:
+		case MSG_CHAT_ADD_FRIEND:
+		case MSG_CHAT_REMOVE_FRIEND:
+		case MSG_CHAT_GET_FRIENDS_LIST:
+		case MSG_CHAT_ADD_IGNORE:
+		case MSG_CHAT_REMOVE_IGNORE:
+		case MSG_CHAT_GET_IGNORE_LIST:
+		case MSG_CHAT_TEAM_INVITE:
+		case MSG_CHAT_TEAM_INVITE_RESPONSE:
+		case MSG_CHAT_TEAM_KICK:
+		case MSG_CHAT_TEAM_LEAVE:
+		case MSG_CHAT_TEAM_SET_LOOT:
+		case MSG_CHAT_TEAM_SET_LEADER:
+		case MSG_CHAT_TEAM_GET_STATUS:
+		case MSG_CHAT_GUILD_INVITE:
+		case MSG_CHAT_GUILD_INVITE_RESPONSE:
+		case MSG_CHAT_GUILD_LEAVE:
+		case MSG_CHAT_GUILD_KICK:
+		case MSG_CHAT_GUILD_GET_STATUS:
+		case MSG_CHAT_GUILD_GET_ALL:
+		case MSG_CHAT_REQUEST_MINIMUM_CHAT_MODE:
+		case MSG_CHAT_REQUEST_MINIMUM_CHAT_MODE_PRIVATE:
+			return true;
+		default:
+			return false;
+	}
+}
+
 void HandlePacket(Packet* packet) {
+	if (packet->length < 1) return;
+
 	if (packet->data[0] == ID_DISCONNECTION_NOTIFICATION || packet->data[0] == ID_CONNECTION_LOST) {
+		// Before the user check: a connection that never finished validating has no user
+		g_PendingValidations.erase(packet->systemAddress);
+
 		auto user = UserManager::Instance()->GetUser(packet->systemAddress);
 		if (!user) return;
 
@@ -1197,6 +1388,7 @@ void HandlePacket(Packet* packet) {
 		Game::server->SendToMaster(&bitStream);
 	}
 
+	if (packet->length < 4) return; // data[1] and data[3] are read below
 	if (packet->data[0] != ID_USER_PACKET_ENUM) return;
 	if (packet->data[1] == SERVER) {
 		if (packet->data[3] == MSG_SERVER_VERSION_CONFIRM) {
@@ -1204,144 +1396,25 @@ void HandlePacket(Packet* packet) {
 		}
 	}
 
-	if (packet->data[1] == MASTER) {
-		switch (packet->data[3]) {
-			case MSG_MASTER_REQUEST_PERSISTENT_ID_RESPONSE: {
-				uint64_t requestID = PacketUtils::ReadPacketU64(8, packet);
-				uint32_t objectID = PacketUtils::ReadPacketU32(16, packet);
-				ObjectIDManager::Instance()->HandleRequestPersistentIDResponse(requestID, objectID);
-				break;
-			}
-
-			case MSG_MASTER_REQUEST_ZONE_TRANSFER_RESPONSE: {
-				uint64_t requestID = PacketUtils::ReadPacketU64(8, packet);
-				ZoneInstanceManager::Instance()->HandleRequestZoneTransferResponse(requestID, packet);
-				break;
-			}
-
-			case MSG_MASTER_SESSION_KEY_RESPONSE: {
-				//Read our session key and to which user it belongs:
-				RakNet::BitStream inStream(packet->data, packet->length, false);
-				uint64_t header = inStream.Read(header);
-				uint32_t sessionKey = 0;
-				std::string username;
-
-				inStream.Read(sessionKey);
-				username = PacketUtils::ReadString(12, packet, false);
-
-				//Find them:
-				auto it = m_PendingUsers.find(username);
-				if (it == m_PendingUsers.end()) return;
-
-				//Convert our key:
-				std::string userHash = std::to_string(sessionKey);
-				userHash = md5(userHash);
-
-				//Verify it:
-				if (userHash != it->second.hash) {
-					Game::logger->Log("WorldServer", "SOMEONE IS TRYING TO HACK? SESSION KEY MISMATCH: ours: %s != master: %s\n", userHash.c_str(), it->second.hash.c_str());
-					Game::server->Disconnect(it->second.sysAddr, SERVER_DISCON_INVALID_SESSION_KEY);
-					return;
-				}
-				else {
-					Game::logger->Log("WorldServer", "User %s authenticated with correct key.\n", username.c_str());
-
-					UserManager::Instance()->DeleteUser(packet->systemAddress);
-
-					//Create our user and send them in:
-					UserManager::Instance()->CreateUser(it->second.sysAddr, username, userHash);
-
-					auto zone = dZoneManager::Instance()->GetZone();
-					if (zone) {
-						float x = 0.0f;
-						float y = 0.0f;
-						float z = 0.0f;
-
-						if (zone->GetZoneID().GetMapID() == 1100) {
-							auto pos = zone->GetSpawnPos();
-							x = pos.x;
-							y = pos.y;
-							z = pos.z;
-						}
-
-						WorldPackets::SendLoadStaticZone(it->second.sysAddr, x, y, z, zone->GetChecksum());
-					}
-
-					if (Game::server->GetZoneID() == 0) {
-						//Since doing this reroute breaks the client's request, we have to call this manually.
-						UserManager::Instance()->RequestCharacterList(it->second.sysAddr);
-					}
-
-					m_PendingUsers.erase(username);
-
-					//Notify master:
-					{
-						CBITSTREAM;
-						PacketUtils::WriteHeader(bitStream, MASTER, MSG_MASTER_PLAYER_ADDED);
-						bitStream.Write((LWOMAPID)Game::server->GetZoneID());
-						bitStream.Write((LWOINSTANCEID)instanceID);
-						Game::server->SendToMaster(&bitStream);
-					}
-				}
-
-				break;
-			}
-			case MSG_MASTER_AFFIRM_TRANSFER_REQUEST: {
-				const uint64_t requestID = PacketUtils::ReadPacketU64(8, packet);
-
-				Game::logger->Log("MasterServer", "Got affirmation request of transfer %llu\n", requestID);
-
-				CBITSTREAM
-
-				PacketUtils::WriteHeader(bitStream, MASTER, MSG_MASTER_AFFIRM_TRANSFER_RESPONSE);
-				bitStream.Write(requestID);
-				Game::server->SendToMaster(&bitStream);
-
-				break;
-			}
-
-			case MSG_MASTER_SHUTDOWN: {
-				worldShutdownSequenceStarted = true;
-				Game::logger->Log("WorldServer", "Got shutdown request from master, zone (%i), instance (%i)\n", Game::server->GetZoneID(), Game::server->GetInstanceID());
-				break;
-			}
-
-			case MSG_MASTER_NEW_SESSION_ALERT: {
-				RakNet::BitStream inStream(packet->data, packet->length, false);
-				uint64_t header = inStream.Read(header);
-				uint32_t sessionKey = inStream.Read(sessionKey);
-				RakNet::RakString username;
-				inStream.Read(username);
-
-				//Find them:
-				User* user = UserManager::Instance()->GetUser(username.C_String());
-				if (!user) {
-					Game::logger->Log("WorldServer", "Got new session alert for user %s, but they're not logged in.\n", username.C_String());
-					return;
-				}
-
-				//Check the key:
-				if (sessionKey != std::atoi(user->GetSessionKey().c_str())) {
-					Game::logger->Log("WorldServer", "Got new session alert for user %s, but the session key is invalid.\n", username.C_String());
-					Game::server->Disconnect(user->GetSystemAddress(), SERVER_DISCON_INVALID_SESSION_KEY);
-					return;
-				}
-				break;
-			}
-
-			default:
-				Game::logger->Log("WorldServer", "Unknown packet ID from master %i\n", int(packet->data[3]));
-		}
-
-		return;
-	}
-
 	if (packet->data[1] != WORLD) return;
 	
 	switch (packet->data[3]) {
 		case MSG_WORLD_CLIENT_VALIDATION: {
 			std::string username = PacketUtils::ReadString(0x08, packet, true);
-			std::string sessionKey = PacketUtils::ReadString(74, packet, true);
+			std::string sessionKey = PacketUtils::ReadString(74, packet, true).substr(0, 32);
+
+			// Both are wchar[33] fields, and the checksum is read from the end of the packet
+			if (packet->length <= 74 || username.empty() || username.size() > 33) {
+				Game::logger->Log("WorldServer", "Ignoring a malformed validation from %s (%u bytes)\n", packet->systemAddress.ToString(), packet->length);
+				return;
+			}
+
+			// A connection validates once. More is a client flooding master or swapping accounts.
+			if (g_PendingValidations.find(packet->systemAddress) != g_PendingValidations.end() || UserManager::Instance()->GetUser(packet->systemAddress) != nullptr) {
+				Game::logger->Log("WorldServer", "Ignoring a repeated validation from %s\n", packet->systemAddress.ToString());
+				return;
+			}
+
 			std::string clientDatabaseChecksum = PacketUtils::ReadString(packet->length - 33, packet, false);
 
 			// sometimes client puts a null terminator at the end of the checksum and sometimes doesn't, weird
@@ -1372,14 +1445,13 @@ void HandlePacket(Packet* packet) {
 			//Request the session info from Master:
 			CBITSTREAM;
 			PacketUtils::WriteHeader(bitStream, MASTER, MSG_MASTER_REQUEST_SESSION_KEY);
+			bitStream.Write<uint32_t>(packet->systemAddress.binaryAddress);
+			bitStream.Write<uint16_t>(packet->systemAddress.port);
 			PacketUtils::WriteString(bitStream, username, 64);
 			Game::server->SendToMaster(&bitStream);
 
 			//Insert info into our pending list
-			tempSessionInfo info;
-			info.sysAddr = SystemAddress(packet->systemAddress);
-			info.hash = sessionKey;
-			m_PendingUsers.insert(std::make_pair(username, info));
+			g_PendingValidations[packet->systemAddress] = { username, sessionKey };
                             
 			break;
 		}
@@ -1400,13 +1472,7 @@ void HandlePacket(Packet* packet) {
 
 			//This loops prevents users who aren't authenticated to double-request the char list, which
 			//would make the login screen freeze sometimes. 
-			if (m_PendingUsers.size() > 0) {
-				for (auto it : m_PendingUsers) {
-					if (it.second.sysAddr == packet->systemAddress) {
-						return;
-					}
-				}
-			}
+			if (g_PendingValidations.find(packet->systemAddress) != g_PendingValidations.end()) return;
 
 			UserManager::Instance()->RequestCharacterList(packet->systemAddress);
 			break;
@@ -1474,6 +1540,12 @@ void HandlePacket(Packet* packet) {
             if (user) {
                 Character* c = user->GetLastUsedChar();
                 if (c != nullptr) { 
+					// Once per login: a second one would make a second player for the same character.
+					if (c->GetEntity() != nullptr) {
+						Game::logger->Log("WorldServer", "Ignoring a repeated level load complete from %s\n", c->GetName().c_str());
+						break;
+					}
+
                     std::u16string username = GeneralUtils::ASCIIToUTF16(c->GetName());
 					auto saveData = BuildAlphaSaveData(c->GetXMLData());
 
@@ -1776,10 +1848,9 @@ void HandlePacket(Packet* packet) {
 		}
 
 		case MSG_WORLD_CLIENT_MAIL: {
-			RakNet::BitStream bitStream(packet->data, packet->length, false);
-			LWOOBJID space;
-			bitStream.Read(space);
-			Mail::HandleMailStuff(&bitStream, packet->systemAddress, UserManager::Instance()->GetUser(packet->systemAddress)->GetLastUsedChar()->GetEntity());
+			// There is no mail in the alpha client, so it never sends this. Not handled: the code behind it is written
+			// for the live client and lets a modified client claim, read and delete the mail of others.
+			Game::logger->Log("WorldServer", "Ignoring a mail packet from %s\n", packet->systemAddress.ToString());
 			break;
 		}
 
@@ -1805,6 +1876,14 @@ void HandlePacket(Packet* packet) {
 			auto user = UserManager::Instance()->GetUser(packet->systemAddress);
 			if (user && user->GetLastUsedChar()) {
 				objectID = user->GetLastUsedChar()->GetObjectID();
+			}
+
+			if (objectID == LWOOBJID_EMPTY) break; // Not logged in to a character
+
+			const uint32_t chatMessageID = PacketUtils::ReadPacketU32(14, packet);
+			if (!IsRoutableChatMessage(chatMessageID)) {
+				Game::logger->Log("WorldServer", "Player %llu tried to route chat message %u, which clients may not send\n", objectID, chatMessageID);
+				break;
 			}
 
 			bitStream.Write(objectID);

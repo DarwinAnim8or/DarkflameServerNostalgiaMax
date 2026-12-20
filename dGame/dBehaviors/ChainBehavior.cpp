@@ -5,7 +5,7 @@
 
 void ChainBehavior::Handle(BehaviorContext* context, RakNet::BitStream* bitStream, const BehaviorBranchContext branch)
 {
-	uint32_t chain_index;
+	uint32_t chain_index = 0;
 
 	bitStream->Read(chain_index);
 

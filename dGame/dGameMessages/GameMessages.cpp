@@ -72,6 +72,62 @@
 #include "NsJonnyFlagMissionServer.h"
 #include "ExhibitModeration.h"
 
+#include <cmath>
+#include <unordered_map>
+
+namespace {
+	// False at the end of the packet.
+	bool ReadBit(RakNet::BitStream* inStream) {
+		bool value = false;
+		inStream->Read(value);
+		return value;
+	}
+
+	// Bags a client may name in a move. The buyback bag is only for the vendor messages: moving an item out of it by
+	// hand would return a sold item for free. Unknown numbers would each create a new bag.
+	bool IsClientBag(const uint32_t bag) {
+		return bag <= eInventoryType::VAULT_MODELS && bag != eInventoryType::VENDOR_BUYBACK;
+	}
+
+	bool IsInBuyback(const Item* item) {
+		return item != nullptr && item->GetInventory() != nullptr && item->GetInventory()->GetType() == eInventoryType::VENDOR_BUYBACK;
+	}
+
+	// For property edits: the sender's player if they own this property, else nullptr.
+	Player* GetPropertyOwnerSender(const SystemAddress& sysAddr) {
+		auto* propertyManager = PropertyManagementComponent::Instance();
+		auto* player = Player::GetPlayer(sysAddr);
+		if (propertyManager == nullptr || player == nullptr || propertyManager->GetOwnerId() != player->GetObjectID()) return nullptr;
+		return player;
+	}
+
+	// Whether the server agrees that a mission can be handed in at this NPC. Talk tasks are the exception to "ready": the
+	// alpha client sees them as done when the player talks to the NPC, while the server can still have them open
+	// (missions 214, 220, 317 and 329 in our logs).
+	bool CanHandInMission(const Mission* mission, Entity* npc) {
+		if (mission == nullptr) return false;
+		if (mission->IsReadyToComplete()) return true;
+
+		const auto state = mission->GetMissionState();
+		if (state != MissionState::MISSION_STATE_ACTIVE && state != MissionState::MISSION_STATE_COMPLETE_ACTIVE) return false;
+
+		const auto tasks = mission->GetTasks();
+		const auto npcLot = npc->GetLOT();
+		bool isTarget = npcLot == mission->GetClientInfo().target_objectID;
+		bool needsTarget = tasks.empty();
+
+		for (const auto* task : tasks) {
+			const bool isTalk = task->GetType() == MissionTaskType::MISSION_TASK_TYPE_MISSION_INTERACTION;
+			if (isTalk && task->GetClientInfo().target == npcLot) isTarget = true;
+			if (task->IsComplete()) continue;
+			if (!isTalk) return false;
+			needsTarget = true;
+		}
+
+		return !needsTarget || isTarget;
+	}
+}
+
 void GameMessages::SendFireEventClientSide(const LWOOBJID& objectID, const SystemAddress& sysAddr, std::u16string args, const LWOOBJID& object, int64_t param1, int param2, const LWOOBJID& sender) {
 	CBITSTREAM
 	CMSGHEADER
@@ -1985,21 +2041,21 @@ void GameMessages::SendActivitySummaryLeaderboardData(const LWOOBJID& objectID, 
 
 void GameMessages::HandleRequestActivitySummaryLeaderboardData(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr) {
     int32_t gameID = 0;
-    if (inStream->ReadBit()) inStream->Read(gameID);
+    if (ReadBit(inStream)) inStream->Read(gameID);
 
     int32_t queryType = 1;
-    if (inStream->ReadBit()) inStream->Read(queryType);
+    if (ReadBit(inStream)) inStream->Read(queryType);
 
     int32_t resultsEnd = 10;
-    if (inStream->ReadBit()) inStream->Read(resultsEnd);
+    if (ReadBit(inStream)) inStream->Read(resultsEnd);
 
     int32_t resultsStart = 0;
-    if (inStream->ReadBit()) inStream->Read(resultsStart);
+    if (ReadBit(inStream)) inStream->Read(resultsStart);
 
     LWOOBJID target {};
     inStream->Read(target);
 
-    bool weekly = inStream->ReadBit();
+    bool weekly = ReadBit(inStream);
 
     const auto* leaderboard = LeaderboardManager::GetLeaderboard(gameID, (InfoType)queryType, weekly, entity->GetObjectID());
     SendActivitySummaryLeaderboardData(entity->GetObjectID(), leaderboard, sysAddr);
@@ -2016,13 +2072,13 @@ void GameMessages::HandleActivityStateChangeRequest(RakNet::BitStream *inStream,
     int32_t value2;
     inStream->Read<int32_t>(value2);
 
-    uint32_t stringValueLength;
+    uint32_t stringValueLength{};
     inStream->Read<uint32_t>(stringValueLength);
 
     std::u16string stringValue;
     for (uint32_t i = 0; i < stringValueLength; ++i) {
         uint16_t character;
-        inStream->Read(character);
+        if (!inStream->Read(character)) break;
         stringValue.push_back(character);
     }
 
@@ -2705,7 +2761,7 @@ void GameMessages::HandleUpdatePropertyOrModelForFilterCheck(RakNet::BitStream* 
 	for (uint32_t i = 0; i < descriptionLength; ++i)
 	{
 		uint16_t character;
-		inStream->Read(character);
+		if (!inStream->Read(character)) break;
 		description.push_back(character);
 	}
 
@@ -2713,7 +2769,7 @@ void GameMessages::HandleUpdatePropertyOrModelForFilterCheck(RakNet::BitStream* 
 	for (uint32_t i = 0; i < nameLength; ++i)
 	{
 		uint16_t character;
-		inStream->Read(character);
+		if (!inStream->Read(character)) break;
 		name.push_back(character);
 	}
 
@@ -2784,8 +2840,10 @@ void GameMessages::HandlePropertyModerationAction(RakNet::BitStream* inStream, E
 	auto* propertyManager = PropertyManagementComponent::Instance();
 	if (propertyManager == nullptr) return;
 
+	// Only the owner (who gets approved on request, below) or a moderator.
 	auto* player = Player::GetPlayer(sysAddr);
-	const LWOOBJID actorId = player != nullptr ? player->GetObjectID() : LWOOBJID_EMPTY;
+	if (player == nullptr || (propertyManager->GetOwnerId() != player->GetObjectID() && player->GetGMLevel() < GAME_MASTER_LEVEL_LEAD_MODERATOR)) return;
+	const LWOOBJID actorId = player->GetObjectID();
 
 	// Statuses: 0 = none, 1 = pending, 2 = approved, 3 = rejected.
 	// Auto-approve on request so local/private server players can immediately publish their property.
@@ -2851,9 +2909,10 @@ void GameMessages::HandleSetBuildMode(RakNet::BitStream* inStream, Entity* entit
 	inStream->Read(playerId);
 	inStream->Read(startPosition);
 
-	auto* player = EntityManager::Instance()->GetEntity(playerId);
-	if (player == nullptr) player = Player::GetPlayer(sysAddr);
+	// The sender can only switch their own build mode.
+	auto* player = Player::GetPlayer(sysAddr);
 	if (player == nullptr || player->GetCharacter() == nullptr) return;
+	if (playerId != LWOOBJID_EMPTY && playerId != player->GetObjectID()) return;
 
 	if (startPosition == NiPoint3::ZERO) startPosition = player->GetPosition();
 
@@ -2925,7 +2984,11 @@ void GameMessages::HandlePropertyEditorBegin(RakNet::BitStream* inStream, Entity
 {
 	// Showcase build areas (AG) have no PropertyManagementComponent.
 	auto* propertyManagement = PropertyManagementComponent::Instance();
-	if (propertyManagement != nullptr) propertyManagement->OnStartBuilding();
+	if (propertyManagement != nullptr) {
+		// This sends every visitor away, so only for the owner.
+		if (GetPropertyOwnerSender(sysAddr) == nullptr) return;
+		propertyManagement->OnStartBuilding();
+	}
 
 	auto* zoneControl = dZoneManager::Instance()->GetZoneControlObject();
 	if (zoneControl != nullptr) zoneControl->OnZonePropertyEditBegin();
@@ -2939,7 +3002,10 @@ void GameMessages::HandlePropertyEditorEnd(RakNet::BitStream* inStream, Entity* 
 	}
 
 	auto* propertyManagement = PropertyManagementComponent::Instance();
-	if (propertyManagement != nullptr) propertyManagement->OnFinishBuilding();
+	if (propertyManagement != nullptr) {
+		if (GetPropertyOwnerSender(sysAddr) == nullptr) return;
+		propertyManagement->OnFinishBuilding();
+	}
 
 	auto* zoneControl = dZoneManager::Instance()->GetZoneControlObject();
 	if (zoneControl != nullptr) zoneControl->OnZonePropertyEditEnd();
@@ -3004,7 +3070,14 @@ void GameMessages::HandleUpdatePropertyModel(RakNet::BitStream* inStream, Entity
 	inStream->Read(rotation.y);
 	inStream->Read(rotation.z);
 
-	if (PropertyManagementComponent::Instance() == nullptr) return;
+	auto* owner = GetPropertyOwnerSender(sysAddr);
+	if (owner == nullptr) return;
+	for (const float value : { position.x, position.y, position.z, rotation.w, rotation.x, rotation.y, rotation.z }) {
+		if (!std::isfinite(value)) return;
+	}
+	auto* inventory = owner->GetComponent<InventoryComponent>();
+	if (inventory != nullptr && IsInBuyback(inventory->FindItemById(model))) return;
+
 	PropertyManagementComponent::Instance()->UpdateModelPosition(model, position, rotation);
 }
 
@@ -3014,7 +3087,7 @@ void GameMessages::HandleDeletePropertyModel(RakNet::BitStream* inStream, Entity
 	LWOOBJID model = LWOOBJID_EMPTY;
 	inStream->Read(model);
 
-	if (PropertyManagementComponent::Instance() == nullptr) return;
+	if (GetPropertyOwnerSender(sysAddr) == nullptr) return;
 	PropertyManagementComponent::Instance()->DeleteModel(model, 1);
 }
 
@@ -3073,7 +3146,7 @@ void GameMessages::HandleBBBSaveRequest(RakNet::BitStream* inStream, Entity* ent
 	inStream->Read(ld0Size);
 	for (auto i = 0; i < 5; ++i) {
 		uint8_t c;
-		inStream->Read(c);
+		if (!inStream->Read(c)) break;
 	}
 	
 	uint32_t lxfmlSize;
@@ -3086,7 +3159,7 @@ void GameMessages::HandleBBBSaveRequest(RakNet::BitStream* inStream, Entity* ent
 	
 	for (uint32_t i = 0; i < lxfmlSize; ++i) {
 		uint8_t c;
-		inStream->Read(c);
+		if (!inStream->Read(c)) break;
 		inData[i] = c;
 	}
 	
@@ -3316,7 +3389,7 @@ void GameMessages::HandlePropertyEntranceSync(RakNet::BitStream* inStream, Entit
 	for (auto i = 0u; i < filterTextLength; i++)
 	{
 		char c;
-		inStream->Read(c);
+		if (!inStream->Read(c)) break;
 		filterText.push_back(c);
 	}
 
@@ -3324,7 +3397,11 @@ void GameMessages::HandlePropertyEntranceSync(RakNet::BitStream* inStream, Entit
 
 	auto* entranceComponent = entity->GetComponent<PropertyEntranceComponent>();
 
-	if (entranceComponent == nullptr) return;
+	if (entranceComponent == nullptr || player == nullptr || player->GetCharacter() == nullptr) return;
+
+	// These go into LIMIT and OFFSET, where the database refuses negative values.
+	numResults = std::clamp(numResults, 0, 100);
+	startIndex = std::max(startIndex, 0);
 
 	entranceComponent->OnPropertyEntranceSync(player,
 		includeNullAddress,
@@ -3437,38 +3514,38 @@ void GameMessages::SendEndCinematic(LWOOBJID objectId, std::u16string pathName, 
 
 void GameMessages::HandleCinematicUpdate(RakNet::BitStream *inStream, Entity *entity, const SystemAddress &sysAddr) {
     eCinematicEvent event;
-    if (!inStream->ReadBit()) {
+    if (!ReadBit(inStream)) {
         event = STARTED;
     } else {
         inStream->Read<eCinematicEvent>(event);
     }
 
     float_t overallTime;
-    if (!inStream->ReadBit()) {
+    if (!ReadBit(inStream)) {
         overallTime = -1.0f;
     } else {
         inStream->Read<float_t>(overallTime);
     }
 
-    uint32_t pathNameLength;
+    uint32_t pathNameLength{};
     inStream->Read(pathNameLength);
 
     std::u16string pathName;
     for (size_t i = 0; i < pathNameLength; i++) {
         char16_t character;
-        inStream->Read(character);
+        if (!inStream->Read(character)) break;
         pathName.push_back(character);
     }
 
     float_t pathTime;
-    if (!inStream->ReadBit()) {
+    if (!ReadBit(inStream)) {
         pathTime = -1.0f;
     } else {
         inStream->Read<float_t>(pathTime);
     }
 
     int32_t waypoint;
-    if (!inStream->ReadBit()) {
+    if (!ReadBit(inStream)) {
         waypoint = -1;
     } else {
         inStream->Read<int32_t>(waypoint);
@@ -3644,17 +3721,17 @@ void GameMessages::HandleVerifyAck(RakNet::BitStream* inStream, Entity* entity, 
 	std::string sBitStream;
 	uint32_t uiHandle = 0;
 
-	bDifferent = inStream->ReadBit();
+	bDifferent = ReadBit(inStream);
 
 	uint32_t sBitStreamLength = 0;
 	inStream->Read(sBitStreamLength);
 	for (uint64_t k = 0; k < sBitStreamLength; k++) {
 		uint8_t character;
-		inStream->Read(character);
+		if (!inStream->Read(character)) break;
 		sBitStream.push_back(character);
 	}
 
-	if (inStream->ReadBit())
+	if (ReadBit(inStream))
 	{
 		inStream->Read(uiHandle);
 	}
@@ -3802,6 +3879,8 @@ void GameMessages::HandleClientTradeRequest(RakNet::BitStream* inStream, Entity*
 	// Check if the player has restricted trade access
 	auto* character = entity->GetCharacter();
 
+	if (character == nullptr) return;
+
 	if (character->HasPermission(PermissionMap::RestrictedTradeAccess))
 	{
 		// Send a message to the player
@@ -3813,14 +3892,16 @@ void GameMessages::HandleClientTradeRequest(RakNet::BitStream* inStream, Entity*
 		return;
 	}
 
-	bool bNeedInvitePopUp = inStream->ReadBit();
-	LWOOBJID i64Invitee;
+	bool bNeedInvitePopUp = ReadBit(inStream);
+	LWOOBJID i64Invitee = LWOOBJID_EMPTY;
 
 	inStream->Read(i64Invitee);
 
+	if (i64Invitee == entity->GetObjectID()) return;
+
 	auto* invitee = EntityManager::Instance()->GetEntity(i64Invitee);
 
-	if (invitee != nullptr && invitee->IsPlayer())
+	if (invitee != nullptr && invitee->IsPlayer() && invitee->GetCharacter() != nullptr)
 	{
 		character = invitee->GetCharacter();
 
@@ -3912,14 +3993,14 @@ void GameMessages::HandleClientTradeReply(RakNet::BitStream* inStream, Entity* e
 {
 	// Alpha ClientTradeReply (795, Deserialize 0x00b76480): bit bResult, u32 name length, wchar name. Sent by the
 	// invitee from the "Trade_Invite" message box result (LWOTradeComponent::iSendMessage case 472).
-	const bool bResult = inStream->ReadBit();
+	const bool bResult = ReadBit(inStream);
 	uint32_t nameLength = 0;
 	inStream->Read(nameLength);
 	if (nameLength > 512) nameLength = 512;
 	for (uint32_t i = 0; i < nameLength; ++i)
 	{
 		uint16_t character = 0;
-		inStream->Read(character);
+		if (!inStream->Read(character)) break;
 	}
 
 	Game::logger->Log("GameMessages", "Trade reply from (%llu) -> (%d)\n", entity->GetObjectID(), bResult);
@@ -3989,8 +4070,8 @@ void GameMessages::HandleClientTradeAccept(RakNet::BitStream* inStream, Entity* 
 
 void GameMessages::HandleClientTradeUpdate(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr)
 {
-	uint64_t currency;
-	uint32_t itemCount;
+	uint64_t currency = 0;
+	uint32_t itemCount = 0;
 
 	inStream->Read(currency);
 	inStream->Read(itemCount);
@@ -4024,12 +4105,15 @@ void GameMessages::HandleClientTradeUpdate(RakNet::BitStream* inStream, Entity* 
 			item = inventoryComponent->FindItemById(recordId);
 		}
 
-		if (item == nullptr || item->GetBound())
+		if (item == nullptr || item->GetBound() || IsInBuyback(item))
 		{
 			Game::logger->Log("GameMessages", "Trade item (%llu) from (%llu) not found or bound, ignoring\n", itemId, entity->GetObjectID());
 
 			continue;
 		}
+
+		// An item offered twice would be given twice.
+		if (std::any_of(items.begin(), items.end(), [item](const TradeItem& other) { return other.itemId == item->GetId(); })) continue;
 
 		uint32_t count = requested;
 		if (count == 0) count = 1;
@@ -4405,7 +4489,7 @@ void GameMessages::SendPetNameChanged(LWOOBJID objectId, int32_t moderationStatu
 
 void GameMessages::HandleClientExitTamingMinigame(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr) 
 {
-	bool bVoluntaryExit = inStream->ReadBit();
+	bool bVoluntaryExit = ReadBit(inStream);
 
 	auto* petComponent = PetComponent::GetTamingPet(entity->GetObjectID());
 
@@ -4431,24 +4515,22 @@ void GameMessages::HandleStartServerPetMinigameTimer(RakNet::BitStream* inStream
 
 void GameMessages::HandlePetTamingTryBuild(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr) 
 {
-	uint32_t brickCount;
+	uint32_t brickCount = 0;
 	std::vector<Brick> bricks;
 	bool clientFailed;
 
 	inStream->Read(brickCount);
 
-	bricks.reserve(brickCount);
-
 	for (uint32_t i = 0; i < brickCount; i++)
 	{
-		Brick brick;
+		Brick brick{};
 
-		inStream->Read(brick);
+		if (!inStream->Read(brick)) break;
 
 		bricks.push_back(brick);
 	}
 
-	clientFailed = inStream->ReadBit();
+	clientFailed = ReadBit(inStream);
 
 	auto* petComponent = PetComponent::GetTamingPet(entity->GetObjectID());
 
@@ -4462,7 +4544,7 @@ void GameMessages::HandlePetTamingTryBuild(RakNet::BitStream* inStream, Entity* 
 
 void GameMessages::HandleNotifyTamingBuildSuccess(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr) 
 {
-	NiPoint3 position;
+	NiPoint3 position = NiPoint3::ZERO;
 
 	inStream->Read(position);
 
@@ -4478,7 +4560,7 @@ void GameMessages::HandleNotifyTamingBuildSuccess(RakNet::BitStream* inStream, E
 
 void GameMessages::HandleRequestSetPetName(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr) 
 {
-	uint32_t nameLength;
+	uint32_t nameLength{};
 	std::u16string name;
 
 	inStream->Read(nameLength);
@@ -4486,7 +4568,7 @@ void GameMessages::HandleRequestSetPetName(RakNet::BitStream* inStream, Entity* 
 	for (size_t i = 0; i < nameLength; i++)
 	{
 		char16_t character;
-		inStream->Read(character);
+		if (!inStream->Read(character)) break;
 		name.push_back(character);
 	}
 	
@@ -4517,7 +4599,7 @@ void GameMessages::HandleCommandPet(RakNet::BitStream* inStream, Entity* entity,
 	inStream->Read(objIdSource);
 	inStream->Read(iPetCommandType);
 	inStream->Read(iTypeID);
-	overrideObey = inStream->ReadBit();
+	overrideObey = ReadBit(inStream);
 
 	auto* petComponent = entity->GetComponent<PetComponent>();
 
@@ -4578,7 +4660,7 @@ void GameMessages::HandleMessageBoxResponse(RakNet::BitStream* inStream, Entity*
 
 	auto* user = UserManager::Instance()->GetUser(sysAddr);
 
-	if (user == nullptr)
+	if (user == nullptr || user->GetLastUsedChar() == nullptr)
 	{
 		return;
 	}
@@ -4615,16 +4697,16 @@ void GameMessages::HandleMessageBoxResponse(RakNet::BitStream* inStream, Entity*
 void GameMessages::HandleChoiceBoxRespond(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr) 
 {
 	int32_t iButton;
-	uint32_t buttonIdentifierLength;
+	uint32_t buttonIdentifierLength{};
 	std::u16string buttonIdentifier;
-	uint32_t identifierLength;
+	uint32_t identifierLength{};
 	std::u16string identifier;
 
 	inStream->Read(buttonIdentifierLength);
 	for (size_t i = 0; i < buttonIdentifierLength; i++)
 	{
 		char16_t character;
-		inStream->Read(character);
+		if (!inStream->Read(character)) break;
 		buttonIdentifier.push_back(character);
 	}
 
@@ -4634,7 +4716,7 @@ void GameMessages::HandleChoiceBoxRespond(RakNet::BitStream* inStream, Entity* e
 	for (size_t i = 0; i < identifierLength; i++)
 	{
 		char16_t character;
-		inStream->Read(character);
+		if (!inStream->Read(character)) break;
 		identifier.push_back(character);
 	}
 	
@@ -4642,7 +4724,7 @@ void GameMessages::HandleChoiceBoxRespond(RakNet::BitStream* inStream, Entity* e
 
 	auto* user = UserManager::Instance()->GetUser(sysAddr);
 
-	if (user == nullptr)
+	if (user == nullptr || user->GetLastUsedChar() == nullptr)
 	{
 		return;
 	}
@@ -4769,8 +4851,8 @@ void GameMessages::HandleModularAssemblyNIFCompleted(RakNet::BitStream* inStream
 
 void GameMessages::HandleVehicleSetWheelLockState(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr) 
 {
-	bool bExtraFriction = inStream->ReadBit();
-	bool bLocked = inStream->ReadBit();
+	bool bExtraFriction = ReadBit(inStream);
+	bool bLocked = ReadBit(inStream);
 }
 
 
@@ -4818,8 +4900,8 @@ void GameMessages::HandleRequestDie(RakNet::BitStream* inStream, Entity* entity,
 	LWOOBJID killerID;
 	LWOOBJID lootOwnerID = LWOOBJID_EMPTY;
 
-	bClientDeath = inStream->ReadBit();
-	bSpawnLoot = inStream->ReadBit();
+	bClientDeath = ReadBit(inStream);
+	bSpawnLoot = ReadBit(inStream);
 	
 	uint32_t deathTypeLength = 0;
 	inStream->Read(deathTypeLength);
@@ -4827,7 +4909,7 @@ void GameMessages::HandleRequestDie(RakNet::BitStream* inStream, Entity* entity,
 	for (size_t i = 0; i < deathTypeLength; i++)
 	{
 		char16_t character;
-		inStream->Read(character);
+		if (!inStream->Read(character)) break;
 
 		deathType.push_back(character);
 	}
@@ -4836,19 +4918,20 @@ void GameMessages::HandleRequestDie(RakNet::BitStream* inStream, Entity* entity,
 	inStream->Read(directionRelativeAngleY);
 	inStream->Read(directionRelativeForce);
 
-	if (inStream->ReadBit())
+	if (ReadBit(inStream))
 	{
 		inStream->Read(killType);
 	}
 
 	inStream->Read(killerID);
 
-	if (inStream->ReadBit())
+	if (ReadBit(inStream))
 	{
 		inStream->Read(lootOwnerID);
 	}
 
 	auto* zoneController = dZoneManager::Instance()->GetZoneControlObject();
+	if (zoneController == nullptr) return;
 
 	auto* racingControlComponent = zoneController->GetComponent<RacingControlComponent>();
 
@@ -4867,6 +4950,9 @@ void GameMessages::HandleRequestDie(RakNet::BitStream* inStream, Entity* entity,
 				return;
 			}
 		}
+
+		// Only the sender, or the car they are driving.
+		if (entity != Player::GetPlayer(sysAddr)) return;
 
 		racingControlComponent->OnRequestDie(entity);
 	}
@@ -4918,10 +5004,10 @@ void GameMessages::HandleVehicleNotifyHitImaginationServer(RakNet::BitStream* in
 	int32_t pickupSpawnerIndex = -1;
 	NiPoint3 vehiclePosition = NiPoint3::ZERO;
 
-	if (inStream->ReadBit()) inStream->Read(pickupObjID);
-	if (inStream->ReadBit()) inStream->Read(pickupSpawnerID);
-	if (inStream->ReadBit()) inStream->Read(pickupSpawnerIndex);
-	if (inStream->ReadBit()) inStream->Read(vehiclePosition);
+	if (ReadBit(inStream)) inStream->Read(pickupObjID);
+	if (ReadBit(inStream)) inStream->Read(pickupSpawnerID);
+	if (ReadBit(inStream)) inStream->Read(pickupSpawnerIndex);
+	if (ReadBit(inStream)) inStream->Read(vehiclePosition);
 
 	auto* pickup = EntityManager::Instance()->GetEntity(pickupObjID);
 
@@ -5243,15 +5329,15 @@ void GameMessages::HandleRequestMoveItemBetweenInventoryTypes(RakNet::BitStream*
 	LWOOBJID subkey = LWOOBJID_EMPTY;
 	LOT itemLOT = 0;
 
-	bAllowPartial = inStream->ReadBit();
-	if (inStream->ReadBit()) inStream->Read(destSlot);
-	if (inStream->ReadBit()) inStream->Read(iStackCount);
-	if (inStream->ReadBit()) inStream->Read(invTypeDst);
-	if (inStream->ReadBit()) inStream->Read(invTypeSrc);
-	if (inStream->ReadBit()) inStream->Read(itemID);
-	showFlyingLoot = inStream->ReadBit();
-	if (inStream->ReadBit()) inStream->Read(subkey);
-	if (inStream->ReadBit()) inStream->Read(itemLOT);
+	bAllowPartial = ReadBit(inStream);
+	if (ReadBit(inStream)) inStream->Read(destSlot);
+	if (ReadBit(inStream)) inStream->Read(iStackCount);
+	if (ReadBit(inStream)) inStream->Read(invTypeDst);
+	if (ReadBit(inStream)) inStream->Read(invTypeSrc);
+	if (ReadBit(inStream)) inStream->Read(itemID);
+	showFlyingLoot = ReadBit(inStream);
+	if (ReadBit(inStream)) inStream->Read(subkey);
+	if (ReadBit(inStream)) inStream->Read(itemLOT);
 
 	if (invTypeDst == invTypeSrc)
 	{
@@ -5352,7 +5438,7 @@ static constexpr bool kVendorAltCurrency = false;
 void GameMessages::HandleBuyFromVendor(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr) {
 	bool bConfirmed{}; // this doesnt even do anything, thanks ND!
 	int count = 1;
-	LOT item;
+	LOT item = LOT_NULL;
 
 	// Alpha BuyFromVendor (323, Serialize 0x00ada2a0): confirmed bit, u32 count, u64 item (the vendor list key,
 	// which is the LOT; see SendVendorStatusUpdate). No default flags.
@@ -5377,10 +5463,18 @@ void GameMessages::HandleBuyFromVendor(RakNet::BitStream* inStream, Entity* enti
 		return;
 	}
 
-	const auto isCommendationVendor = entity->GetLOT() == 13806;
-	
 	VendorComponent* vend = static_cast<VendorComponent*>(entity->GetComponent(COMPONENT_TYPE_VENDOR));
-	if (!vend && !isCommendationVendor) return;
+	if (!vend) return;
+
+	// The client names the item, so it has to be on this vendor's list.
+	if (vend->GetInventory().find(item) == vend->GetInventory().end())
+	{
+		Game::logger->Log("GameMessages", "BuyFromVendor refused: vendor LOT %i does not sell LOT %i\n", entity->GetLOT(), item);
+		return;
+	}
+
+	// Free items would otherwise let one message create any number of stacks.
+	count = std::min(count, 999);
 
 	InventoryComponent* inv = static_cast<InventoryComponent*>(player->GetComponent(COMPONENT_TYPE_INVENTORY));
 	if (!inv) return;
@@ -5397,11 +5491,12 @@ void GameMessages::HandleBuyFromVendor(RakNet::BitStream* inStream, Entity* enti
 	{
 		float buyScalar = vend->GetBuyScalar();
 
-		const auto coinCost = static_cast<uint32_t>(std::floor((itemComp.baseValue * buyScalar) * count));
+		// In 64 bits: the count comes from the client, and a 32 bit cost could wrap around to almost nothing.
+		const auto coinCost = static_cast<int64_t>(std::floor(static_cast<double>(itemComp.baseValue * buyScalar) * count));
 
-		Game::logger->Log("GameMessages", "BuyFromVendor: LOT %i x%i from vendor %i (coins %u, have %llu, currency LOT %i x%i)\n", item, count, entity->GetLOT(), coinCost, static_cast<unsigned long long>(character->GetCoins()), itemComp.currencyLOT, itemComp.altCurrencyCost);
+		Game::logger->Log("GameMessages", "BuyFromVendor: LOT %i x%i from vendor %i (coins %lld, have %llu, currency LOT %i x%i)\n", item, count, entity->GetLOT(), static_cast<long long>(coinCost), static_cast<unsigned long long>(character->GetCoins()), itemComp.currencyLOT, itemComp.altCurrencyCost);
 
-		if (character->GetCoins() < coinCost)
+		if (coinCost < 0 || character->GetCoins() < coinCost)
 		{
 			Game::logger->Log("GameMessages", "BuyFromVendor refused: not enough coins\n");
 			return;
@@ -5429,7 +5524,7 @@ void GameMessages::HandleBuyFromVendor(RakNet::BitStream* inStream, Entity* enti
 
 void GameMessages::HandleSellToVendor(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr) {
 	int count = 1;
-	LWOOBJID iObjID;
+	LWOOBJID iObjID = LWOOBJID_EMPTY;
 
 	// Alpha SellToVendor (324, Serialize 0x00ada930): u32 count, u64 item object id. No default flags.
 	inStream->Read(count);
@@ -5450,6 +5545,10 @@ void GameMessages::HandleSellToVendor(RakNet::BitStream* inStream, Entity* entit
 
 	Item* item = inv->FindItemById(iObjID);
 	if (!item) return;
+
+	// Something already sold would pay out again, and so would more than the stack holds.
+	if (IsInBuyback(item)) return;
+	count = std::min(count, static_cast<int>(item->GetCount()));
 
 	CDComponentsRegistryTable* compRegistryTable = CDClientManager::Instance()->GetTable<CDComponentsRegistryTable>("ComponentsRegistry");
 	CDItemComponentTable* itemComponentTable = CDClientManager::Instance()->GetTable<CDItemComponentTable>("ItemComponent");
@@ -5478,7 +5577,7 @@ void GameMessages::HandleBuybackFromVendor(RakNet::BitStream* inStream, Entity* 
 	bool confirmed = false;
 	bool countIsDefault{};
 	int count = 1;
-	LWOOBJID iObjID;
+	LWOOBJID iObjID = LWOOBJID_EMPTY;
 
 	inStream->Read(confirmed);
 	inStream->Read(countIsDefault);
@@ -5502,6 +5601,9 @@ void GameMessages::HandleBuybackFromVendor(RakNet::BitStream* inStream, Entity* 
 	Item* item = inv->FindItemById(iObjID);
 	if (!item) return;
 
+	// A negative or too large count would give a wrong (even free) price.
+	if (count <= 0 || static_cast<uint32_t>(count) > item->GetCount() || !IsInBuyback(item)) return;
+
 	CDComponentsRegistryTable* compRegistryTable = CDClientManager::Instance()->GetTable<CDComponentsRegistryTable>("ComponentsRegistry");
 	CDItemComponentTable* itemComponentTable = CDClientManager::Instance()->GetTable<CDItemComponentTable>("ItemComponent");
 
@@ -5510,9 +5612,9 @@ void GameMessages::HandleBuybackFromVendor(RakNet::BitStream* inStream, Entity* 
 
 	float sellScalar = vend->GetSellScalar();
 
-	const auto cost = static_cast<uint32_t>(std::floor(((itemComp.baseValue * sellScalar) * count)));
+	const auto cost = static_cast<int64_t>(std::floor(static_cast<double>(itemComp.baseValue * sellScalar) * count));
 
-	if (character->GetCoins() < cost)
+	if (cost < 0 || character->GetCoins() < cost)
 	{
 		return;
 	}
@@ -5541,17 +5643,17 @@ void GameMessages::HandleParseChatMessage(RakNet::BitStream* inStream, Entity* e
 	int iClientState;
 	inStream->Read(iClientState);
 
-	uint32_t wsStringLength;
+	uint32_t wsStringLength{};
 	inStream->Read(wsStringLength);
 	for (uint32_t i = 0; i < wsStringLength; ++i) {
 		uint16_t character;
-		inStream->Read(character);
+		if (!inStream->Read(character)) break;
 		wsString.push_back(character);
 	}
 
 	Game::logger->Log("HandleParseChatMessage", GeneralUtils::UTF16ToWTF8(wsString));
 
-	if (wsString[0] == L'/') {
+	if (!wsString.empty() && wsString[0] == L'/') {
 		SlashCommandHandler::HandleChatCommand(wsString, entity, sysAddr);
 	}
 }
@@ -5570,7 +5672,7 @@ void GameMessages::HandleFireEventServerSide(RakNet::BitStream* inStream, Entity
 	inStream->Read(argsLength);
 	for (uint32_t i = 0; i < argsLength; ++i) {
 		uint16_t character;
-		inStream->Read(character);
+		if (!inStream->Read(character)) break;
 		args.push_back(character);
 	}
 	// Alpha FireEventServerSide (701, Deser 0x00b5aa50): wstring args, then three u32 params and the
@@ -5586,6 +5688,9 @@ void GameMessages::HandleFireEventServerSide(RakNet::BitStream* inStream, Entity
 	if (!player) {
 		return;
 	}
+
+	// Scripts treat the sender as the one acting, so another player can't be named here.
+	if (sender != nullptr && sender->IsPlayer()) sender = player;
 
 	if (args == u"toggleMail") {
 		AMFFalseValue* value = new AMFFalseValue();
@@ -5626,15 +5731,20 @@ void GameMessages::HandleFireEventServerSide(RakNet::BitStream* inStream, Entity
 		// The alpha launchpad (onTimerDone 0x00d43570) leaves the sender empty, so log the player instead.
 		Game::logger->Log("FireEventServerSide", "Player %llu has requested zone transfer to (%i, %i).\n", player->GetObjectID(), (int) mapId, (int) cloneId);
 		
-		auto* character = player->GetCharacter();
-
 		if (mapId <= 0) {
 			return;
 		}
 
 		const auto transferPlayerID = player->GetObjectID();
 
-		ZoneInstanceManager::Instance()->RequestZoneTransfer(Game::server, mapId, cloneId, false, [=](bool mythranShift, uint32_t zoneID, uint32_t zoneInstance, uint32_t zoneClone, std::string serverIP, uint16_t serverPort) {
+		ZoneInstanceManager::Instance()->RequestZoneTransfer(Game::server, mapId, cloneId, false, [transferPlayerID](bool mythranShift, uint32_t zoneID, uint32_t zoneInstance, uint32_t zoneClone, std::string serverIP, uint16_t serverPort) {
+			// The player can be gone by the time the master answers.
+			auto* player = EntityManager::Instance()->GetEntity(transferPlayerID);
+			auto* character = player != nullptr ? player->GetCharacter() : nullptr;
+			if (character == nullptr) return;
+
+			const auto sysAddr = player->GetSystemAddress();
+
 			Game::logger->Log("UserManager", "Transferring %s to Zone %i (Instance %i | Clone %i | Mythran Shift: %s) with IP %s and Port %i\n", character->GetName().c_str(), zoneID, zoneInstance, zoneClone, mythranShift == true ? "true" : "false", serverIP.c_str(), serverPort);
 			
 			if (character) {
@@ -5644,7 +5754,7 @@ void GameMessages::HandleFireEventServerSide(RakNet::BitStream* inStream, Entity
 			}
 
 			// 2D ambient sounds from zone triggers otherwise keep playing in the next world.
-			GameMessages::StopAll2DAmbientSounds(EntityManager::Instance()->GetEntity(transferPlayerID));
+			GameMessages::StopAll2DAmbientSounds(player);
 
 			WorldPackets::SendTransferToWorld(sysAddr, serverIP, serverPort, mythranShift);
 			return;
@@ -5665,9 +5775,9 @@ void GameMessages::HandleRequestPlatformResync(RakNet::BitStream* inStream, Enti
 	SendAlphaPlatformResync(entity, sysAddr);
 }
 
-void GameMessages::HandleRebuildCancel(RakNet::BitStream* inStream, Entity* entity) {
-	bool bEarlyRelease;
-	LWOOBJID userID;
+void GameMessages::HandleRebuildCancel(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr) {
+	bool bEarlyRelease = false;
+	LWOOBJID userID = LWOOBJID_EMPTY;
 
 	inStream->Read(bEarlyRelease);
 	inStream->Read(userID);
@@ -5675,7 +5785,12 @@ void GameMessages::HandleRebuildCancel(RakNet::BitStream* inStream, Entity* enti
 	RebuildComponent* rebComp = static_cast<RebuildComponent*>(entity->GetComponent(COMPONENT_TYPE_REBUILD));
 	if (!rebComp) return;
 
-	rebComp->CancelRebuild(EntityManager::Instance()->GetEntity(userID), eFailReason::REASON_CANCELED_EARLY);
+	// Only the player who is building can stop the build.
+	auto* player = Player::GetPlayer(sysAddr);
+	auto* builder = rebComp->GetBuilder();
+	if (player == nullptr || (builder != nullptr && builder != player)) return;
+
+	rebComp->CancelRebuild(player, eFailReason::REASON_CANCELED_EARLY);
 }
 
 void GameMessages::HandleRequestUse(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr) {
@@ -5701,7 +5816,7 @@ void GameMessages::HandleRequestUse(RakNet::BitStream* inStream, Entity* entity,
 	
 	Game::logger->Log("GameMessages", "RequestUse on %llu (LOT %i)\n", objectID, interactedObject->GetLOT());
 
-	if (interactedObject->GetLOT() == 9524)
+	if (interactedObject->GetLOT() == 9524 && entity->GetCharacter() != nullptr)
 	{
 		entity->GetCharacter()->SetBuildMode(true);
 	}
@@ -5815,7 +5930,7 @@ void GameMessages::HandleModularBuildConvertModel(RakNet::BitStream* inStream, E
 
 	auto* item = inv->FindItemById(modelID);
 
-	if (item == nullptr)
+	if (item == nullptr || IsInBuyback(item))
 	{
 		return;
 	}
@@ -5958,12 +6073,11 @@ void GameMessages::HandleRespondToMission(RakNet::BitStream* inStream, Entity* e
 	}
 }
 
-void GameMessages::HandleMissionDialogOK(RakNet::BitStream* inStream, Entity* entity) {
+void GameMessages::HandleMissionDialogOK(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr) {
 	bool bIsComplete{};
 	MissionState iMissionState{};
 	int missionID{};
 	LWOOBJID responder{};
-	Entity* player = nullptr;
 
 	// Alpha MissionDialogueOK (461, Deserialize 0x00b06ae0): bit, mission id, mission state, responder.
 	inStream->Read(bIsComplete);
@@ -5972,12 +6086,12 @@ void GameMessages::HandleMissionDialogOK(RakNet::BitStream* inStream, Entity* en
 	inStream->Read(iMissionState);
 	inStream->Read(missionID);
 	inStream->Read(responder);
-	if (player == nullptr) player = EntityManager::Instance()->GetEntity(responder);
-	if (player == nullptr) {
-		Game::logger->Log("GameMessages", "MissionDialogueOK: responder %llu not found\n", responder);
+	// A player can only answer for themselves.
+	auto* player = Player::GetPlayer(sysAddr);
+	if (player == nullptr || player->GetObjectID() != responder) {
+		Game::logger->Log("GameMessages", "MissionDialogueOK: responder %llu is not the sender\n", responder);
 		return;
 	}
-	player = EntityManager::Instance()->GetEntity(responder);
 
 	Game::logger->Log("GameMessages", "MissionDialogueOK: mission %i, state %i, complete %i, responder %llu, %u server script(s) on %llu\n", missionID, static_cast<int>(iMissionState), bIsComplete, responder, static_cast<uint32_t>(CppScripts::GetEntityScripts(entity).size()), entity->GetObjectID());
 	for (CppScripts::Script* script : CppScripts::GetEntityScripts(entity)) {
@@ -5995,11 +6109,14 @@ void GameMessages::HandleMissionDialogOK(RakNet::BitStream* inStream, Entity* en
 		missionComponent->AcceptMission(missionID);
 	}
 	else if (iMissionState == MissionState::MISSION_STATE_READY_TO_COMPLETE || iMissionState == MissionState::MISSION_STATE_COMPLETE_READY_TO_COMPLETE) {
-		missionComponent->CompleteMission(missionID);
+		// The state comes from the client. RespondToMission has normally completed the mission already.
+		if (CanHandInMission(missionComponent->GetMission(missionID), entity)) {
+			missionComponent->CompleteMission(missionID);
+		}
 	}
 }
 
-void GameMessages::HandleRequestLinkedMission(RakNet::BitStream* inStream, Entity* entity) {
+void GameMessages::HandleRequestLinkedMission(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr) {
 	LWOOBJID playerId{};
 	int missionId{};
 	bool bMissionOffered{};
@@ -6009,9 +6126,9 @@ void GameMessages::HandleRequestLinkedMission(RakNet::BitStream* inStream, Entit
 	inStream->Read(missionId);
 	inStream->Read(playerId);
 
-	auto* player = EntityManager::Instance()->GetEntity(playerId);
-	if (player == nullptr) {
-		Game::logger->Log("GameMessages", "RequestLinkedMission: player %llu not found\n", playerId);
+	auto* player = Player::GetPlayer(sysAddr);
+	if (player == nullptr || player->GetObjectID() != playerId) {
+		Game::logger->Log("GameMessages", "RequestLinkedMission: player %llu is not the sender\n", playerId);
 		return;
 	}
 
@@ -6023,12 +6140,12 @@ void GameMessages::HandleRequestLinkedMission(RakNet::BitStream* inStream, Entit
 	}
 }
 
-void GameMessages::HandleHasBeenCollected(RakNet::BitStream* inStream, Entity* entity) {
-	LWOOBJID playerID;
+void GameMessages::HandleHasBeenCollected(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr) {
+	LWOOBJID playerID = LWOOBJID_EMPTY;
 	inStream->Read(playerID);
 
-	Entity* player = EntityManager::Instance()->GetEntity(playerID);
-	if (!player || !entity || entity->GetCollectibleID() == 0) return;
+	Entity* player = Player::GetPlayer(sysAddr);
+	if (!player || player->GetObjectID() != playerID || !entity || entity->GetCollectibleID() == 0) return;
 
 	MissionComponent* missionComponent = static_cast<MissionComponent*>(player->GetComponent(COMPONENT_TYPE_MISSION));
 	if (missionComponent) {
@@ -6084,13 +6201,13 @@ void GameMessages::HandleNotifyServerLevelProcessingComplete(RakNet::BitStream* 
 }
 
 void GameMessages::HandlePickupCurrency(RakNet::BitStream* inStream, Entity* entity) {
-	unsigned int currency;
+	unsigned int currency = 0;
 	inStream->Read(currency);
 	
 	if (currency == 0) return;
 
 	auto* ch = entity->GetCharacter();
-	if (entity->CanPickupCoins(currency)) {
+	if (ch != nullptr && entity->CanPickupCoins(currency)) {
 		ch->SetCoins(ch->GetCoins() + currency, LOOT_SOURCE_PICKUP);
 	}
 }
@@ -6450,10 +6567,15 @@ void GameMessages::HandleMoveInventoryBatch(RakNet::BitStream* inStream, Entity*
 	if (inv == nullptr) return;
 
 	auto* item = inv->FindItemById(iObjID);
-	if (item == nullptr) item = inv->FindItemByLot(moveLOT, static_cast<eInventoryType>(srcBag));
+	if (item == nullptr && IsClientBag(srcBag)) item = inv->FindItemByLot(moveLOT, static_cast<eInventoryType>(srcBag));
 	if (item == nullptr) item = inv->FindItemByLot(moveLOT);
 	if (item == nullptr) {
 		Game::logger->Log("GameMessages", "MoveInventoryBatch: no item %llu / LOT %u found\n", iObjID, moveLOT);
+		return;
+	}
+
+	if (!IsClientBag(dstBag) || IsInBuyback(item)) {
+		Game::logger->Log("GameMessages", "MoveInventoryBatch: refused move to bag %u\n", dstBag);
 		return;
 	}
 
@@ -6655,12 +6777,12 @@ void GameMessages::HandleRemoveItemFromInventory(RakNet::BitStream* inStream, En
 	// Resolve the item robustly: the trash flow may carry only the subkey (blueprint id) or only the LOT.
 	auto* item = inv->FindItemById(iObjID);
 	if (item == nullptr && iSubkey != LWOOBJID_EMPTY) item = inv->FindItemBySubKey(iSubkey);
-	if (item == nullptr && iObjTemplate != LOT_NULL) item = inv->FindItemByLot(iObjTemplate, static_cast<eInventoryType>(eInvType));
+	if (item == nullptr && iObjTemplate != LOT_NULL && IsClientBag(eInvType)) item = inv->FindItemByLot(iObjTemplate, static_cast<eInventoryType>(eInvType));
 	if (item == nullptr && iObjTemplate != LOT_NULL) item = inv->FindItemByLot(iObjTemplate);
 
 	// The alpha client's trash sends bConfirmed = 0 and iStackCount = 0 (seen in logs), so bDeleteItem alone means
 	// "delete", and a stack count of 0 means the whole item.
-	if (item != nullptr && iStackCount == 0) iStackCount = item->GetCount();
+	if (item != nullptr && (iStackCount == 0 || iStackCount > item->GetCount())) iStackCount = item->GetCount();
 
 	bool removed = false;
 	if (item != nullptr && bDeleteItem) {
@@ -6683,6 +6805,7 @@ void GameMessages::HandleRemoveItemFromInventory(RakNet::BitStream* inStream, En
 			}
 		}
 
+		const auto itemLot = item->GetLot(); // SetCount deletes the item when nothing is left
 		item->SetCount(item->GetCount() - iStackCount, true);
 		EntityManager::Instance()->SerializeEntity(entity);
 
@@ -6690,7 +6813,7 @@ void GameMessages::HandleRemoveItemFromInventory(RakNet::BitStream* inStream, En
 
 		if (missionComponent != nullptr)
 		{
-			missionComponent->Progress(MissionTaskType::MISSION_TASK_TYPE_ITEM_COLLECTION, item->GetLot(), LWOOBJID_EMPTY, "", -iStackCount);
+			missionComponent->Progress(MissionTaskType::MISSION_TASK_TYPE_ITEM_COLLECTION, itemLot, LWOOBJID_EMPTY, "", -static_cast<int32_t>(iStackCount));
 		}
 		removed = true;
 	}
@@ -6721,10 +6844,10 @@ void GameMessages::HandleRemoveItemFromInventory(RakNet::BitStream* inStream, En
 void GameMessages::HandleMoveItemInInventory(RakNet::BitStream* inStream, Entity* entity) {
 	bool destInvTypeIsDefault = false;
 	int32_t destInvType = eInventoryType::INVALID;
-	LWOOBJID iObjID;
-	int inventoryType;
-	int responseCode;
-	int slot;
+	LWOOBJID iObjID = LWOOBJID_EMPTY;
+	int inventoryType = 0;
+	int responseCode = 0;
+	int slot = -1;
 	inStream->Read(destInvTypeIsDefault);
 	if (destInvTypeIsDefault) { inStream->Read(destInvType); }
 	inStream->Read(iObjID);
@@ -6741,6 +6864,11 @@ void GameMessages::HandleMoveItemInInventory(RakNet::BitStream* inStream, Entity
 	{
 		return;
 	}
+
+	if (slot < 0 || IsInBuyback(item) || destInvType == eInventoryType::VENDOR_BUYBACK) return;
+
+	// Not a real bag (the alpha's own "no bag" is 31): stay in the same one.
+	if (!IsClientBag(destInvType)) destInvType = eInventoryType::INVALID;
 
 	inv->MoveStack(item, static_cast<eInventoryType>(destInvType), slot);
 	EntityManager::Instance()->SerializeEntity(entity);
@@ -6764,10 +6892,12 @@ void GameMessages::HandleMoveItemBetweenInventoryTypes(RakNet::BitStream* inStre
 	InventoryComponent* inv = static_cast<InventoryComponent*>(entity->GetComponent(COMPONENT_TYPE_INVENTORY));
 	if (!inv) return;
 
-	auto* item = inv->FindItemByLot(templateID, static_cast<eInventoryType>(inventoryTypeA));
+	if (!IsClientBag(inventoryTypeB)) return;
+
+	auto* item = IsClientBag(inventoryTypeA) ? inv->FindItemByLot(templateID, static_cast<eInventoryType>(inventoryTypeA)) : nullptr;
 	if (item == nullptr) item = inv->FindItemByLot(templateID);
 
-	if (item == nullptr)
+	if (item == nullptr || IsInBuyback(item))
 	{
 		Game::logger->Log("GameMessages", "MoveItemBetweenInventoryTypes: no LOT %i in bag %u\n", templateID, inventoryTypeA);
 		return;
@@ -6817,20 +6947,36 @@ void GameMessages::HandleModularBuildFinish(RakNet::BitStream* inStream, Entity*
 	//inv->UnequipItem(inv->GetItemStackByLOT(6086, eInventoryType::ITEMS)); // take off the thinking cap
 	//EntityManager::Instance()->SerializeEntity(entity);
 
-	uint8_t count; // 3 for rockets, 7 for cars
+	uint8_t count = 0; // 3 for rockets, 7 for cars
 
 	inStream->Read(count);
 
 	auto* temp = inv->GetInventory(TEMP_MODELS);
 	std::vector<LOT> modList;
+	std::unordered_map<LOT, uint32_t> needed;
 
-	if (count >= 3) {
+	for (uint32_t k = 0; k < count; k++) {
+		uint32_t mod = 0;
+		if (!inStream->Read(mod)) break;
+		modList.push_back(mod);
+		++needed[mod];
+	}
+
+	// The client names the parts. Taking the rocket apart gives them back, so a part the player doesn't have would turn
+	// any LOT into a free item.
+	bool built = count >= 3 && modList.size() == count;
+	for (const auto& part : needed) {
+		const auto* buyback = inv->GetInventory(VENDOR_BUYBACK);
+		if (inv->GetLotCount(part.first) - buyback->GetLotCount(part.first) >= part.second) continue;
+
+		Game::logger->Log("GameMessages", "ModularBuildFinish: %llu does not have part LOT %i x%u\n", character->GetObjectID(), part.first, part.second);
+		built = false;
+	}
+
+	if (built) {
 		std::u16string modules;
 
-		for (uint32_t k = 0; k < count; k++) {
-			uint32_t mod;
-			inStream->Read(mod);
-			modList.push_back(mod);
+		for (const auto mod : modList) {
 			// Alpha form "1:a;1:b;1:c;" (the client's own default is L"1:4713;1:4714;1:4715;", CreateTempRocket 0x00d44e50).
 			modules += u"1:" + (GeneralUtils::to_u16string(mod)) + u";";
 
@@ -6840,7 +6986,16 @@ void GameMessages::HandleModularBuildFinish(RakNet::BitStream* inStream, Entity*
 			}
 			else
 			{
-				inv->RemoveItem(mod, 1);
+				// Normally the part's own bag, else whichever bag the player moved it to.
+				auto bag = Inventory::FindInventoryTypeForLot(mod);
+				if (inv->GetInventory(bag)->GetLotCount(mod) == 0) {
+					for (const auto& pair : inv->GetInventories()) {
+						if (pair.first == VENDOR_BUYBACK || pair.second->GetLotCount(mod) == 0) continue;
+						bag = pair.first;
+						break;
+					}
+				}
+				inv->RemoveItem(mod, 1, bag);
 			}
 		}
 
@@ -6872,7 +7027,7 @@ void GameMessages::HandleModularBuildFinish(RakNet::BitStream* inStream, Entity*
 	ScriptComponent* script = static_cast<ScriptComponent*>(entity->GetComponent(COMPONENT_TYPE_SCRIPT));
 
 	for (CppScripts::Script* script : CppScripts::GetEntityScripts(entity)) {
-		script->OnModularBuildExit(entity, character, count >= 3, modList);
+		script->OnModularBuildExit(entity, character, built, modList);
 	}
 
 	// Move remaining temp models back to models
@@ -7053,7 +7208,7 @@ void GameMessages::HandlePickupItem(RakNet::BitStream* inStream, Entity* entity)
 }
 
 void GameMessages::HandleResurrect(RakNet::BitStream* inStream, Entity* entity) {
-    bool immediate = inStream->ReadBit();
+    bool immediate = ReadBit(inStream);
 
     Entity* zoneControl = EntityManager::Instance()->GetZoneControlEntity();
     for (CppScripts::Script* script : CppScripts::GetEntityScripts(zoneControl)) {
@@ -7086,7 +7241,7 @@ void GameMessages::HandlePopEquippedItemsState(RakNet::BitStream* inStream, Enti
 
 void GameMessages::HandleClientItemConsumed(RakNet::BitStream* inStream, Entity* entity)
 {
-	LWOOBJID itemConsumed;
+	LWOOBJID itemConsumed = LWOOBJID_EMPTY;
 
 	inStream->Read(itemConsumed);
 
@@ -7115,7 +7270,7 @@ void GameMessages::HandleClientItemConsumed(RakNet::BitStream* inStream, Entity*
 
 
 void GameMessages::HandleUseNonEquipmentItem(RakNet::BitStream* inStream, Entity* entity) {
-	LWOOBJID itemConsumed;
+	LWOOBJID itemConsumed = LWOOBJID_EMPTY;
 
 	inStream->Read(itemConsumed);
 	
@@ -7125,7 +7280,8 @@ void GameMessages::HandleUseNonEquipmentItem(RakNet::BitStream* inStream, Entity
 
 	auto* item = inv->FindItemById(itemConsumed);
 
-	if (item == nullptr)
+	// Using something takes it from its normal bag, so a sold package would never run out.
+	if (item == nullptr || IsInBuyback(item))
 	{
 		return;
 	}
@@ -7197,38 +7353,38 @@ void GameMessages::HandleReportBug(RakNet::BitStream* inStream, Entity* entity) 
 	std::string clientVersion;
 	std::string nOtherPlayerID;
 	std::string selection;
-	uint32_t messageLength;
+	uint32_t messageLength{};
 
 	//Reading:
 	inStream->Read(messageLength);
 
 	for (uint32_t i = 0; i < (messageLength); ++i) {
 		uint16_t character;
-		inStream->Read(character);
+		if (!inStream->Read(character)) break;
 		body.push_back(character);
 	}
 
-	uint32_t clientVersionLength;
+	uint32_t clientVersionLength{};
 	inStream->Read(clientVersionLength);
 	for (unsigned int k = 0; k < clientVersionLength; k++) {
 		unsigned char character;
-		inStream->Read(character);
+		if (!inStream->Read(character)) break;
 		clientVersion.push_back(character);
 	}
 
-	uint32_t nOtherPlayerIDLength;
+	uint32_t nOtherPlayerIDLength{};
 	inStream->Read(nOtherPlayerIDLength);
 	for (unsigned int k = 0; k < nOtherPlayerIDLength; k++) {
 		unsigned char character;
-		inStream->Read(character);
+		if (!inStream->Read(character)) break;
 		nOtherPlayerID.push_back(character);
 	}
 
-	uint32_t selectionLength;
+	uint32_t selectionLength{};
 	inStream->Read(selectionLength);
 	for (unsigned int k = 0; k < selectionLength; k++) {
 		unsigned char character;
-		inStream->Read(character);
+		if (!inStream->Read(character)) break;
 		selection.push_back(character);
 	}
 
@@ -7258,7 +7414,7 @@ GameMessages::HandleClientRailMovementReady(RakNet::BitStream *inStream, Entity 
 }
 
 void GameMessages::HandleCancelRailMovement(RakNet::BitStream *inStream, Entity *entity, const SystemAddress &sysAddr) {
-    const auto immediate = inStream->ReadBit();
+    const auto immediate = ReadBit(inStream);
 
     const auto possibleRails = EntityManager::Instance()->GetEntitiesByComponent(COMPONENT_TYPE_RAIL_ACTIVATOR);
     for (const auto* possibleRail : possibleRails) {
@@ -7271,13 +7427,13 @@ void GameMessages::HandleCancelRailMovement(RakNet::BitStream *inStream, Entity 
 
 void GameMessages::HandlePlayerRailArrivedNotification(RakNet::BitStream *inStream, Entity *entity,
 													   const SystemAddress &sysAddr) {
-	uint32_t pathNameLength;
+	uint32_t pathNameLength{};
 	inStream->Read(pathNameLength);
 
 	std::u16string pathName;
 	for (auto k = 0; k < pathNameLength; k++) {
 		uint16_t c;
-		inStream->Read(c);
+		if (!inStream->Read(c)) break;
 		pathName.push_back(c);
 	}
 
@@ -7293,7 +7449,7 @@ void GameMessages::HandlePlayerRailArrivedNotification(RakNet::BitStream *inStre
 }
 
 void GameMessages::HandleModifyPlayerZoneStatistic(RakNet::BitStream *inStream, Entity *entity) {
-    const auto set = inStream->ReadBit();
+    const auto set = ReadBit(inStream);
     const auto statisticsName = GeneralUtils::ReadWString(inStream);
 
     // Alpha ModifyPlayerZoneStatistic (937, Deserialize 0x00b9c140): bSet bit, wstring statName,
@@ -7316,7 +7472,7 @@ void GameMessages::HandleUpdatePlayerStatistic(RakNet::BitStream* inStream, Enti
     inStream->Read<int32_t>(updateID);
 
     int64_t updateValue;
-    if (inStream->ReadBit()) {
+    if (ReadBit(inStream)) {
         inStream->Read<int64_t>(updateValue);
     } else {
         updateValue = 1;

@@ -122,6 +122,15 @@ namespace GeneralUtils {
 
     std::u16string ReadWString(RakNet::BitStream *inStream);
 
+    //! Fills the buffer with random bytes from the operating system, for session keys and the like
+    /*!
+      \return Whether the buffer was filled. Do not use its contents if this is false.
+     */
+    bool GenerateSecureRandomBytes(uint8_t* out, size_t size);
+
+    //! Compares two secrets without giving away through timing where they differ
+    bool TimingSafeEquals(const std::string& left, const std::string& right);
+
 	std::vector<std::wstring> SplitString(std::wstring& str, wchar_t delimiter);
 
 	std::vector<std::u16string> SplitString(std::u16string& str, char16_t delimiter);

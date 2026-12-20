@@ -38,6 +38,61 @@
 
 using namespace std;
 
+// The client picks which object a message is for. NPCs, vendors, pets and builds are normal targets, but a player may
+// only act as their own player. The messages below are always for the player itself (checked against our logs).
+static bool MaySend(const GAME_MSG messageID, Entity* entity, Entity* sender) {
+	if (entity == sender) return true;
+
+	switch (messageID) {
+		// Sent about other players too, and these change nothing.
+		case GAME_MSG_READY_FOR_UPDATES:
+		case GAME_MSG_MODULE_ASSEMBLY_QUERY_DATA:
+			return true;
+
+		case GAME_MSG_GET_ANGULAR_VELOCITY: // handled as chat
+		case GAME_MSG_PARSE_CHAT_MESSAGE:
+		case GAME_MSG_PLAYER_LOADED:
+		case GAME_MSG_REQUEST_SMASH_PLAYER:
+		case GAME_MSG_RESURRECT:
+		case GAME_MSG_REQUEST_RESURRECT:
+		case GAME_MSG_START_SKILL:
+		case GAME_MSG_SYNC_SKILL:
+		case GAME_MSG_REQUEST_SERVER_PROJECTILE_IMPACT:
+		case GAME_MSG_PICKUP_CURRENCY:
+		case GAME_MSG_PICKUP_ITEM:
+		case GAME_MSG_REQUEST_INVENTORY_SYNCH:
+		case GAME_MSG_MOVE_ITEM_IN_INVENTORY:
+		case GAME_MSG_MOVE_INVENTORY_BATCH:
+		case GAME_MSG_MOVE_ITEM_BETWEEN_INVENTORY_TYPES:
+		case GAME_MSG_REMOVE_ITEM_FROM_INVENTORY:
+		case GAME_MSG_EQUIP_INVENTORY:
+		case GAME_MSG_UN_EQUIP_INVENTORY:
+		case GAME_MSG_USE_NON_EQUIPMENT_ITEM:
+		case GAME_MSG_REQUEST_USE_ITEM_ON_TARGET:
+		case GAME_MSG_REQUEST_USE:
+		case GAME_MSG_SET_FLAG:
+		case GAME_MSG_SET_TOOLTIP_FLAG:
+		case GAME_MSG_MATCH_REQUEST:
+		case GAME_MSG_MODIFY_PLAYER_ZONE_STATISTIC:
+		case GAME_MSG_DESPAWN_PET:
+		case GAME_MSG_CLIENT_EXIT_TAMING_MINIGAME:
+		case GAME_MSG_NOTIFY_TAMING_BUILD_SUCCESS:
+		case GAME_MSG_REQUEST_SET_PET_NAME:
+		case GAME_MSG_PET_TAMING_TRY_BUILD:
+		case GAME_MSG_TOGGLE_GHOST_REFERENCE_OVERRIDE:
+		case GAME_MSG_SET_GHOST_REFERENCE_POSITION:
+		case GAME_MSG_CLIENT_TRADE_REQUEST:
+		case GAME_MSG_CLIENT_TRADE_REPLY:
+		case GAME_MSG_CLIENT_TRADE_CANCEL:
+		case GAME_MSG_CLIENT_TRADE_ACCEPT:
+		case GAME_MSG_CLIENT_TRADE_UPDATE:
+			return false;
+
+		default:
+			return !entity->IsPlayer();
+	}
+}
+
 void GameMessageHandler::HandleMessage(RakNet::BitStream* inStream, const SystemAddress& sysAddr, LWOOBJID objectID, GAME_MSG messageID) {
     
 	CBITSTREAM
@@ -46,6 +101,7 @@ void GameMessageHandler::HandleMessage(RakNet::BitStream* inStream, const System
 	Entity* entity = EntityManager::Instance()->GetEntity(objectID);
 
 	User * usr = UserManager::Instance()->GetUser(sysAddr);
+	if (usr == nullptr || usr->GetLastUsedChar() == nullptr) return; // not logged in
 
 	// Alpha DownloadBlueprintMetadataRequest (575): sent with the model item's object id as the target, which is
 	// not a world entity, so it must be routed to the player before the entity lookup aborts it.
@@ -96,6 +152,11 @@ void GameMessageHandler::HandleMessage(RakNet::BitStream* inStream, const System
     }
 
 	Game::logger->Log("GameMessageHandler", "entity (%llu), GM (%X)!\n", objectID, messageID);
+
+	if (!MaySend(messageID, entity, Player::GetPlayer(sysAddr))) {
+		Game::logger->Log("GameMessageHandler", "Refused GM (%X) for %llu: it is not the sender's player\n", messageID, objectID);
+		return;
+	}
 
     switch (messageID) {
 
@@ -155,7 +216,7 @@ void GameMessageHandler::HandleMessage(RakNet::BitStream* inStream, const System
             inStream->Read(inventoryType);
 
             auto* inventoryComponent = entity->GetComponent<InventoryComponent>();
-            auto* inventory = inventoryComponent != nullptr ? inventoryComponent->GetInventory(static_cast<eInventoryType>(inventoryType)) : nullptr;
+            auto* inventory = inventoryComponent != nullptr && inventoryType <= eInventoryType::VAULT_MODELS ? inventoryComponent->GetInventory(static_cast<eInventoryType>(inventoryType)) : nullptr;
 
             // Always answer, even for an empty or unknown bag, so the client stops waiting on it.
             GameMessages::SendInventorySynch(entity, sysAddr, inventoryType, inventory);
@@ -254,7 +315,7 @@ void GameMessageHandler::HandleMessage(RakNet::BitStream* inStream, const System
         }
 
         case GAME_MSG_HAS_BEEN_COLLECTED: {
-            GameMessages::HandleHasBeenCollected(inStream, entity);
+            GameMessages::HandleHasBeenCollected(inStream, entity, sysAddr);
             break;
         }
         
@@ -353,7 +414,7 @@ void GameMessageHandler::HandleMessage(RakNet::BitStream* inStream, const System
 			}
 
 			auto* destroyable = entity->GetComponent<DestroyableComponent>();
-			destroyable->SetImagination(destroyable->GetImagination());
+			if (destroyable != nullptr) destroyable->SetImagination(destroyable->GetImagination());
 			EntityManager::Instance()->SerializeEntity(entity);
 
 			std::vector<Entity*> racingControllers = EntityManager::Instance()->GetEntitiesByComponent(COMPONENT_TYPE_RACING_CONTROL);
@@ -413,12 +474,12 @@ void GameMessageHandler::HandleMessage(RakNet::BitStream* inStream, const System
         }
         
         case GAME_MSG_REQUEST_LINKED_MISSION: {
-            GameMessages::HandleRequestLinkedMission(inStream, entity);
+            GameMessages::HandleRequestLinkedMission(inStream, entity, sysAddr);
             break;
         }
         
         case GAME_MSG_MISSION_DIALOGUE_OK: {
-            GameMessages::HandleMissionDialogOK(inStream, entity);
+            GameMessages::HandleMissionDialogOK(inStream, entity, sysAddr);
             break;
         }
 
@@ -547,11 +608,11 @@ void GameMessageHandler::HandleMessage(RakNet::BitStream* inStream, const System
 
 				auto* skillComponent = entity->GetComponent<SkillComponent>();
 
-				success = skillComponent->CastPlayerSkill(behaviorId, startSkill.uiSkillHandle, bs, startSkill.optionalTargetID);
+				success = skillComponent != nullptr && skillComponent->CastPlayerSkill(behaviorId, startSkill.uiSkillHandle, bs, startSkill.optionalTargetID);
 
 				if (success && entity->GetCharacter()) {
 					DestroyableComponent* destComp = entity->GetComponent<DestroyableComponent>();
-					destComp->SetImagination(destComp->GetImagination() - skillTable->GetSkillByID(startSkill.skillID).imaginationcost);
+					if (destComp != nullptr) destComp->SetImagination(destComp->GetImagination() - skillTable->GetSkillByID(startSkill.skillID).imaginationcost);
 				}
 				
 				delete bs;
@@ -612,7 +673,7 @@ void GameMessageHandler::HandleMessage(RakNet::BitStream* inStream, const System
 
 				auto* skillComponent = entity->GetComponent<SkillComponent>();
 
-				skillComponent->SyncPlayerSkill(sync.uiSkillHandle, sync.uiBehaviorHandle, bs);
+				if (skillComponent != nullptr) skillComponent->SyncPlayerSkill(sync.uiSkillHandle, sync.uiBehaviorHandle, bs);
 
 				delete bs;
 			}
@@ -669,7 +730,7 @@ void GameMessageHandler::HandleMessage(RakNet::BitStream* inStream, const System
 			break;
 
 		case GAME_MSG_REBUILD_CANCEL:
-			GameMessages::HandleRebuildCancel(inStream, entity);
+			GameMessages::HandleRebuildCancel(inStream, entity, sysAddr);
 			break;
 
 		case GAME_MSG_MATCH_REQUEST:

@@ -36,7 +36,7 @@
 
 void ClientPackets::HandleChatMessage(const SystemAddress& sysAddr, Packet* packet) {
 	User* user = UserManager::Instance()->GetUser(sysAddr);
-	if (!user) {
+	if (!user || !user->GetLastUsedChar()) {
 		Game::logger->Log("ClientPackets", "Unable to get user to parse chat message\n");
 		return;
 	}
@@ -50,9 +50,9 @@ void ClientPackets::HandleChatMessage(const SystemAddress& sysAddr, Packet* pack
 	uint64_t header;
 	inStream.Read(header);
 
-	char chatChannel;
-	uint16_t unknown;
-	uint32_t messageLength;
+	char chatChannel = 0;
+	uint16_t unknown = 0;
+	uint32_t messageLength = 0;
 	std::u16string message;
 
 	inStream.Read(chatChannel);
@@ -88,7 +88,7 @@ void ClientPackets::HandleChatMessage(const SystemAddress& sysAddr, Packet* pack
 
 void ClientPackets::HandleClientPositionUpdate(const SystemAddress& sysAddr, Packet* packet) {
 	User* user = UserManager::Instance()->GetUser(sysAddr);
-	if (!user) {
+	if (!user || !user->GetLastUsedChar()) {
 		Game::logger->Log("ClientPackets", "Unable to get user to parse position update\n");
 		return;
 	}
@@ -157,6 +157,11 @@ void ClientPackets::HandleClientPositionUpdate(const SystemAddress& sysAddr, Pac
 		inStream.Read(angVelocity.x);
 		inStream.Read(angVelocity.y);
 		inStream.Read(angVelocity.z);
+	}
+
+	// The same for the rest: these go to every other client.
+	for (const float value : { rotation.x, rotation.y, rotation.z, rotation.w, velocity.x, velocity.y, velocity.z, angVelocity.x, angVelocity.y, angVelocity.z }) {
+		if (!std::isfinite(value)) return;
 	}
 
 	bool hasVehicle = false;
@@ -307,7 +312,7 @@ void ClientPackets::HandleChatModerationRequest(const SystemAddress& sysAddr, Pa
 	stream.Read(header);
 
 	// Data
-	uint16_t messageLength;
+	uint16_t messageLength = 0;
 
 	std::string receiver = "";
 	std::string message = "";
@@ -316,7 +321,7 @@ void ClientPackets::HandleChatModerationRequest(const SystemAddress& sysAddr, Pa
 	// no request id byte (live has one): reading it shifted the name, length and text by one byte, so every non-GM
 	// line failed the word filter.
 	const auto chatMode = static_cast<uint8_t>(header >> 56);
-	uint8_t chatChannel;
+	uint8_t chatChannel = 0;
 	stream.Read(chatChannel);
 
 	// Alpha WORLD STRING_CHECK (LwoChatBox::RequestStringAcceptable @ 0x008c7940):
@@ -324,16 +329,16 @@ void ClientPackets::HandleChatModerationRequest(const SystemAddress& sysAddr, Pa
 	//   +0x4d wchar text[length] (no NUL). Reading 42 name chars ran into the length and the text.
 	bool receiverEnded = false;
 	for (uint32_t i = 0; i < 33; ++i) {
-		uint16_t character;
-		stream.Read(character);
+		uint16_t character = 0;
+		if (!stream.Read(character)) break;
 		if (character == 0) receiverEnded = true;
 		if (!receiverEnded) receiver.push_back(static_cast<uint8_t>(character));
 	}
 
 	stream.Read(messageLength);
 	for (uint32_t i = 0; i < messageLength; ++i) {
-		uint16_t character;
-		stream.Read(character);
+		uint16_t character = 0;
+		if (!stream.Read(character)) break;
 		message.push_back(static_cast<uint8_t>(character));
 	}
 

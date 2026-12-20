@@ -91,7 +91,7 @@ void dLogger::LogBasic(const char * format, ...) {
 }
 
 void dLogger::LogBasic(const std::string & message) {
-	LogBasic(message.c_str());
+	LogBasic("%s", message.c_str()); // never as the format: messages can hold player text
 }
 
 void dLogger::Log(const char * className, const char * format, ...) {
@@ -103,7 +103,7 @@ void dLogger::Log(const char * className, const char * format, ...) {
 }
 
 void dLogger::Log(const std::string & className, const std::string & message) {
-	Log(className.c_str(), message.c_str());
+	Log(className.c_str(), "%s", message.c_str());
 }
 
 void dLogger::LogDebug(const char * className, const char * format, ...) {
@@ -116,7 +116,7 @@ void dLogger::LogDebug(const char * className, const char * format, ...) {
 }
 
 void dLogger::LogDebug(const std::string & className, const std::string & message) {
-	LogDebug(className.c_str(), message.c_str());
+	LogDebug(className.c_str(), "%s", message.c_str());
 }
 
 void dLogger::Flush() {

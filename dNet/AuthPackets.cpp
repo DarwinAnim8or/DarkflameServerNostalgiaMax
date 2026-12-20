@@ -1,5 +1,6 @@
 #include "AuthPackets.h"
 #include "PacketUtils.h"
+#include "GeneralUtils.h"
 #include "dMessageIdentifiers.h"
 
 #include "dNetCommon.h"
@@ -62,6 +63,8 @@ void AuthPackets::HandleLoginRequest(dServer* server, Packet* packet) {
 	
 	if (res->rowsCount() == 0) {
 		server->GetLogger()->Log("AuthPackets", "No user found!\n");
+		delete stmt;
+		delete res;
 		AuthPackets::SendLoginResponse(server, packet->systemAddress, LOGIN_RESPONSE_WRONG_PASS_OR_USER, "", "", 2001, username);
 		return;
 	}
@@ -195,16 +198,31 @@ void AuthPackets::HandleLoginRequest(dServer* server, Packet* packet) {
 }
 
 void AuthPackets::SendLoginResponse(dServer* server, const SystemAddress& sysAddr, eLoginResponse responseCode, const std::string& errorMsg, const std::string& wServerIP, uint16_t wServerPort, std::string username) {
+	// Only a login that succeeded gets a session key. Every response used to carry a valid one that was registered at
+	// the master, so a wrong password was enough to enter the world as that user.
+	std::string sessionKey;
+	if (responseCode == LOGIN_RESPONSE_SUCCESS) {
+		uint8_t bytes[16];
+		if (GeneralUtils::GenerateSecureRandomBytes(bytes, sizeof(bytes))) {
+			constexpr char digits[] = "0123456789abcdef";
+			for (const uint8_t byte : bytes) { // 32 characters + terminator fill the client's wchar[33]
+				sessionKey.push_back(digits[byte >> 4]);
+				sessionKey.push_back(digits[byte & 0xF]);
+			}
+		}
+		else {
+			server->GetLogger()->Log("AuthPackets", "Could not generate a session key, refusing the login of %s\n", username.c_str());
+			responseCode = LOGIN_RESPONSE_GENERAL_FAILED;
+		}
+	}
+
     RakNet::BitStream packet;
     PacketUtils::WriteHeader(packet, CLIENT, MSG_CLIENT_LOGIN_RESPONSE);
     
     packet.Write(static_cast<uint8_t>(responseCode));
     
     // Writes the user key
-	uint32_t sessionKey = rand(); // not mt but whatever
-	std::string userHash = std::to_string(sessionKey);
-    userHash = md5(userHash);
-    PacketUtils::WritePacketWString(userHash, 33, &packet);
+    PacketUtils::WritePacketWString(sessionKey, 33, &packet);
     
     // Write the Character and Chat IPs
     PacketUtils::WritePacketString(wServerIP, 33, &packet);
@@ -214,16 +232,16 @@ void AuthPackets::SendLoginResponse(dServer* server, const SystemAddress& sysAdd
     packet.Write(static_cast<uint16_t>(wServerPort));
     packet.Write(static_cast<uint16_t>(2005)); //this would be the chat port
 
-	server->Send(&packet, sysAddr, false);
-
-	//Inform the master server that we've created a session for this user:
-	{
+	//Inform the master server that we've created a session for this user, before the client can use it:
+	if (!sessionKey.empty()) {
 		CBITSTREAM;
 		PacketUtils::WriteHeader(bitStream, MASTER, MSG_MASTER_SET_SESSION_KEY);
-		bitStream.Write(sessionKey);
+		PacketUtils::WriteString(bitStream, sessionKey, 33);
 		PacketUtils::WriteString(bitStream, username, 66);
 		server->SendToMaster(&bitStream);
 
-		server->GetLogger()->Log("AuthPackets", "Set sessionKey: %i for user %s\n", sessionKey, username.c_str());
+		server->GetLogger()->Log("AuthPackets", "Set session key for user %s\n", username.c_str());
 	}
+
+	server->Send(&packet, sysAddr, false);
 }

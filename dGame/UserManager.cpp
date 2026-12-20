@@ -131,7 +131,7 @@ bool UserManager::IsNameAvailable ( const std::string& requestedName ) {
 }
 
 std::string UserManager::GetPredefinedName ( uint32_t firstNameIndex, uint32_t middleNameIndex, uint32_t lastNameIndex ) {
-	if (firstNameIndex > m_FirstNames.size() || middleNameIndex > m_MiddleNames.size() || lastNameIndex > m_LastNames.size()) return std::string("INVALID");
+	if (firstNameIndex >= m_FirstNames.size() || middleNameIndex >= m_MiddleNames.size() || lastNameIndex >= m_LastNames.size()) return std::string("INVALID");
 	return std::string(m_FirstNames[firstNameIndex] + m_MiddleNames[middleNameIndex] + m_LastNames[lastNameIndex]);
 }
 
@@ -516,14 +516,26 @@ void UserManager::LoginCharacter(const SystemAddress& sysAddr, uint32_t playerID
         uint32_t zoneID = character->GetZoneID();
 		if (zoneID == LWOZONEID_INVALID) zoneID = 1000; //Send char to VE
         
-        ZoneInstanceManager::Instance()->RequestZoneTransfer(Game::server, zoneID, character->GetZoneClone(), false, [=](bool mythranShift, uint32_t zoneID, uint32_t zoneInstance, uint32_t zoneClone, std::string serverIP, uint16_t serverPort) {
+        // Master answers later: by then the user may have left or asked for the character list again, which deletes these
+        // characters. So look the character up again instead of keeping the pointer.
+        const auto transferAddr = sysAddr;
+        ZoneInstanceManager::Instance()->RequestZoneTransfer(Game::server, zoneID, character->GetZoneClone(), false, [transferAddr, playerID](bool mythranShift, uint32_t zoneID, uint32_t zoneInstance, uint32_t zoneClone, std::string serverIP, uint16_t serverPort) {
+            User* user = UserManager::Instance()->GetUser(transferAddr);
+            if (!user) return;
+
+            Character* character = nullptr;
+            for (auto* candidate : user->GetCharacters()) {
+                if (candidate != nullptr && candidate->GetID() == playerID) character = candidate;
+            }
+            if (!character) return;
+
             Game::logger->Log("UserManager", "Transferring %s to Zone %i (Instance %i | Clone %i | Mythran Shift: %s) with IP %s and Port %i\n", character->GetName().c_str(), zoneID, zoneInstance, zoneClone, mythranShift == true ? "true" : "false", serverIP.c_str(), serverPort);
 			if (character) {
 				character->SetZoneID(zoneID);
 				character->SetZoneInstance(zoneInstance);
 				character->SetZoneClone(zoneClone);
 			}
-			WorldPackets::SendTransferToWorld(sysAddr, serverIP, serverPort, mythranShift);
+			WorldPackets::SendTransferToWorld(transferAddr, serverIP, serverPort, mythranShift);
             return;
         });
     } else {

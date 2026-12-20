@@ -177,6 +177,9 @@ Entity::~Entity() {
 
 		m_Components.erase(pair.first);
 	}
+
+	// The character can outlive its entity; don't leave it pointing here.
+	if (m_Character && m_Character->GetEntity() == this) m_Character->SetEntity(nullptr);
 }
 
 void Entity::Initialize() {

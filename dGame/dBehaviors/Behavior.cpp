@@ -513,6 +513,20 @@ std::map<std::string, float> Behavior::GetParameterNames() const
 	return parameters;
 }
 
+bool Behavior::IsOwnAction(const uint32_t behaviorId) const
+{
+	if (behaviorId == 0) return true;
+
+	for (const auto& parameter : GetParameterNames())
+	{
+		if (parameter.first.find("action") != std::string::npos && static_cast<uint32_t>(parameter.second) == behaviorId) return true;
+	}
+
+	Game::logger->Log("Behavior", "Refused sync: behavior %u is not an action of behavior %u\n", behaviorId, this->m_behaviorId);
+
+	return false;
+}
+
 void Behavior::Load()
 {
 }

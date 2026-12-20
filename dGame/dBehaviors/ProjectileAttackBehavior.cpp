@@ -9,7 +9,7 @@
 
 void ProjectileAttackBehavior::Handle(BehaviorContext* context, RakNet::BitStream* bitStream, BehaviorBranchContext branch)
 {
-	LWOOBJID target;
+	LWOOBJID target = LWOOBJID_EMPTY;
 
 	bitStream->Read(target);
 	

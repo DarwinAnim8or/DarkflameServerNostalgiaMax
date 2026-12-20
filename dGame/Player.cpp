@@ -272,7 +272,11 @@ void Player::GhostEntity(int32_t id)
 
 Player* Player::GetPlayer(const SystemAddress& sysAddr)
 {
-	auto* entity = UserManager::Instance()->GetUser(sysAddr)->GetLastUsedChar()->GetEntity();
+	auto* user = UserManager::Instance()->GetUser(sysAddr);
+	auto* character = user != nullptr ? user->GetLastUsedChar() : nullptr;
+	if (character == nullptr) return nullptr;
+
+	auto* entity = character->GetEntity();
 
 	return static_cast<Player*>(entity);
 }
