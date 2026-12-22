@@ -13,6 +13,8 @@ void BaseEnemyMech::OnStartup(Entity* self) {
     auto* destroyableComponent = self->GetComponent<DestroyableComponent>();
     if (destroyableComponent != nullptr) {
         destroyableComponent->SetFaction(4);
+        // Set after construction: without this clients keep the factionless (CDClient -1) mech until it takes damage
+        EntityManager::Instance()->SerializeEntity(self);
     }
 }
 
