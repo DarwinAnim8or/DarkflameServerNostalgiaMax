@@ -6,8 +6,8 @@
 #include <utility>
 
 void GfReneeServer::OnMissionDialogueOK(Entity* self, Entity* target, int missionID, MissionState missionState) {
-	// The state is the one before the answer: "available" is the accept, a later one is the turn-in.
-	if (missionID == SecretEntranceMission && missionState < MissionState::MISSION_STATE_ACTIVE) GiveIdolBricks(self, target);
+	// Accepting arrives as "active" (RespondToMission has already run), or "available"; the turn-in is a later state.
+	if (missionID == SecretEntranceMission && missionState <= MissionState::MISSION_STATE_ACTIVE) GiveIdolBricks(self, target);
 }
 
 void GfReneeServer::OnUse(Entity* self, Entity* user) {

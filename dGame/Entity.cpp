@@ -468,6 +468,13 @@ void Entity::Initialize() {
 			comp->AddFaction(destCompData[0].faction);
 		}
 
+		// The darkling mechs have faction -1 in the CDClient. Their scripts set darkling (4) a frame after the client
+		// has already constructed them, so set it here too and the construction packet carries it.
+		if (m_TemplateID == 6253 || m_TemplateID == 6563 || m_TemplateID == 6668 || m_TemplateID == 8090
+			|| m_TemplateID == 8091 || m_TemplateID == 8222) {
+			comp->SetFaction(4);
+		}
+
 		m_Components.insert(std::make_pair(COMPONENT_TYPE_DESTROYABLE, comp));
 	}
 
