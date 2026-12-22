@@ -254,6 +254,40 @@ namespace {
 		}
 	}
 
+	// The IdolShowcase pedestal by the Battle Trench shows nothing until its level is left and entered again, i.e. until
+	// it asks for its models a second time (why the first answer doesn't show is unknown). So send the list again each
+	// time a player walks up to it. Every response respawns the shown model, hence once per approach only.
+	const std::string ResendInstance = "IdolShowcase";
+	constexpr float ResendInterval = 0.5f;
+	constexpr float ResendEnter = 80.0f;
+	constexpr float ResendLeave = 100.0f; // further, so standing on the edge doesn't keep respawning it
+	std::set<std::pair<LWOOBJID, LWOOBJID>> nearPedestal; // player, pedestal
+	float sinceNearCheck = 0;
+
+	void ResendOnApproach(float deltaTime) {
+		sinceNearCheck += deltaTime;
+		if (sinceNearCheck < ResendInterval) return;
+		sinceNearCheck = 0;
+
+		std::set<std::pair<LWOOBJID, LWOOBJID>> stillNear;
+		for (auto* exhibit : EntityManager::Instance()->GetEntitiesByComponent(COMPONENT_TYPE_EXHIBIT)) {
+			if (ExhibitModeration::InstanceOf(exhibit) != ResendInstance) continue;
+			for (auto* player : Player::GetAllPlayers()) {
+				const auto key = std::make_pair(player->GetObjectID(), exhibit->GetObjectID());
+				const bool wasNear = nearPedestal.count(key) != 0;
+				const float range = wasNear ? ResendLeave : ResendEnter;
+				if (NiPoint3::DistanceSquared(exhibit->GetPosition(), player->GetPosition()) > range * range) continue;
+				stillNear.insert(key);
+
+				ExhibitModeration::ModelList models;
+				if (!wasNear && ExhibitModeration::ModelsFor(exhibit, player, models)) {
+					GameMessages::SendExhibitModelList(exhibit->GetObjectID(), models, player->GetSystemAddress(), false);
+				}
+			}
+		}
+		nearPedestal.swap(stillNear);
+	}
+
 	// Ends spotlights that ran out: back to the full list.
 	void UpdateSpotlights(float deltaTime) {
 		std::vector<Spotlit> ended;
@@ -424,6 +458,7 @@ bool ExhibitModeration::Place(const std::string& instance, uint64_t ugcId, Entit
 
 void ExhibitModeration::Update(float deltaTime) {
 	if (!spotlights.empty()) UpdateSpotlights(deltaTime);
+	ResendOnApproach(deltaTime);
 
 	sinceCheck += deltaTime;
 	if (sinceCheck < CheckInterval) return;

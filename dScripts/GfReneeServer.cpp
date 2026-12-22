@@ -6,14 +6,15 @@
 #include <utility>
 
 void GfReneeServer::OnMissionDialogueOK(Entity* self, Entity* target, int missionID, MissionState missionState) {
-	if (missionID == FindReneeMission) GiveIdolBricks(self, target);
+	// The state is the one before the answer: "available" is the accept, a later one is the turn-in.
+	if (missionID == SecretEntranceMission && missionState < MissionState::MISSION_STATE_ACTIVE) GiveIdolBricks(self, target);
 }
 
 void GfReneeServer::OnUse(Entity* self, Entity* user) {
 	auto* missionComponent = user != nullptr ? user->GetComponent<MissionComponent>() : nullptr;
 	if (missionComponent == nullptr) return;
 
-	if (missionComponent->GetMissionState(FindReneeMission) >= MissionState::MISSION_STATE_COMPLETE) {
+	if (missionComponent->GetMissionState(SecretEntranceMission) == MissionState::MISSION_STATE_ACTIVE) {
 		GiveIdolBricks(self, user);
 	}
 }
@@ -21,10 +22,8 @@ void GfReneeServer::OnUse(Entity* self, Entity* user) {
 void GfReneeServer::GiveIdolBricks(Entity* self, Entity* player) {
 	if (self->GetLOT() != ReneeLOT || player == nullptr) return;
 
-	auto* missionComponent = player->GetComponent<MissionComponent>();
 	auto* inventoryComponent = player->GetComponent<InventoryComponent>();
-	if (missionComponent == nullptr || inventoryComponent == nullptr) return;
-	if (missionComponent->GetMissionState(SecretEntranceMission) >= MissionState::MISSION_STATE_COMPLETE) return;
+	if (inventoryComponent == nullptr) return;
 
 	// L_GF_IDOL_BRICKS.lua; the same list as the IdolShowcase pedestal's exhibit_must_use_brick_lots.
 	static const std::pair<LOT, uint32_t> idolBricks[] = { {610, 1}, {109, 2}, {1199, 1}, {576, 1}, {72, 2} };

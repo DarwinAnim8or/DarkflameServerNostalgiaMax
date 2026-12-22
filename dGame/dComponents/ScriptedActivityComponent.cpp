@@ -111,6 +111,16 @@ void ScriptedActivityComponent::PlayerJoin(Entity* player) {
 		return;
 	}
 
+	// GF survival opens once Renee's 381 "Secret Entrance" is done. The client checks precondition 30 on the
+	// entrances; this covers a client without the patched data.
+	if (m_ActivityInfo.instanceMapID == 1301) {
+		auto* missionComponent = player->GetComponent<MissionComponent>();
+		if (missionComponent == nullptr || missionComponent->GetMissionState(381) < MissionState::MISSION_STATE_COMPLETE) {
+			GameMessages::SendNotifyClientFailedPrecondition(player->GetObjectID(), player->GetSystemAddress(), u"", 30);
+			return;
+		}
+	}
+
 	// If we have a lobby, queue the player and allow others to join, otherwise spin up an instance on the spot
 	if (HasLobby()) {
 	    PlayerJoinLobby(player);
