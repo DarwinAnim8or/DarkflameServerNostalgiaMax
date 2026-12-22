@@ -49,6 +49,7 @@
 #include "FvGuildCreate.h"
 #include "AgMonumentRaceCancel.h"
 #include "AgSurvivalBuffStation.h"
+#include "AgSurvivalShieldGenerator.h"
 
 // NS Scripts
 #include "NsGetFactionMissionServer.h"
@@ -216,8 +217,10 @@ CppScripts::Script* CppScripts::GetScript(Entity* parent, const std::string& scr
 		script = new ZoneAgSurvival();
 	else if (scriptName == "scripts\\zone\\GF\\L_ZONE_GF_SURVIVAL_INSTANCE.lua")
 		script = new ZoneGfSurvival();
-	else if (scriptName == "scripts\\02_server\\Objects\\L_BUFF_STATION_SERVER.lua")
+	else if (scriptName == "scripts\\02_server\\Objects\\L_BUFF_STATION_SERVER.lua" || scriptName == "scripts\\ai\\AG\\L_AG_BUFF_STATION.lua")
 		script = new AgSurvivalBuffStation();
+	else if (scriptName == "scripts\\ai\\AG\\L_AG_SHIELD_GENERATOR.lua")
+		script = new AgSurvivalShieldGenerator();
 	else if (scriptName == "scripts\\ai\\AG\\L_AG_BUS_DOOR.lua")
 		script = new AgBusDoor();
 	else if (scriptName == "scripts\\ai\\AG\\L_AG_TURRET.lua" || scriptName == "scripts\\ai\\AG\\L_AG_TURRET_FOR_SHIP.lua")
@@ -461,11 +464,11 @@ CppScripts::Script* CppScripts::GetScript(Entity* parent, const std::string& scr
 		script = new DLUVanityNPC();
 
 	// Survival minigame
-	else if (scriptName == "scripts\\02_server\\Enemy\\Survival\\L_AG_SURVIVAL_STROMBIE.lua")
+	else if (scriptName == "scripts\\02_server\\Enemy\\Survival\\L_AG_SURVIVAL_STROMBIE.lua" || scriptName == "scripts\\ai\\AG\\Survival\\L_AG_SURVIVAL_STROMBIE.lua")
 	    script = new AgSurvivalStromling();
-	else if (scriptName == "scripts\\02_server\\Enemy\\Survival\\L_AG_SURVIVAL_DARKLING_MECH.lua")
+	else if (scriptName == "scripts\\02_server\\Enemy\\Survival\\L_AG_SURVIVAL_DARKLING_MECH.lua" || scriptName == "scripts\\ai\\AG\\Survival\\L_AG_SURVIVAL_DARKLING_MECH.lua")
 	    script = new AgSurvivalMech();
-	else if (scriptName == "scripts\\02_server\\Enemy\\Survival\\L_AG_SURVIVAL_DARK_SPIDERLING.lua")
+	else if (scriptName == "scripts\\02_server\\Enemy\\Survival\\L_AG_SURVIVAL_DARK_SPIDERLING.lua" || scriptName == "scripts\\ai\\AG\\Survival\\L_AG_SURVIVAL_DARK_SPIDERLING.lua")
 	    script = new AgSurvivalSpiderling();
 	else if (scriptName == "scripts\\ai\\GF\\Survival\\L_GF_SURVIVAL_DARKLING_PIRATE.lua")
 	    script = new GfSurvivalPirate();
