@@ -57,5 +57,6 @@ Then open http://localhost:8095. Client addresses are shown as Ghidra shows them
 ## Limits
 
 10 reports an hour per player, 300 an hour in total, 4 MB each. Reports are deleted after 90 days, or oldest first
-above 500 MB; change that with `--max-days` and `--max-mb`. Player IP addresses are not stored, but dumps can contain
-a Windows user name in file paths, so tell players that crash reports are sent.
+above 500 MB; change that with `--max-days` and `--max-mb`. Player IP addresses are not stored, but every report
+names the player's PC, character, location in the world and graphics card, and dumps can contain a Windows user name
+in file paths. Tell players that crash reports are sent, and what is in them.

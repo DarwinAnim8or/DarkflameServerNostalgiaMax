@@ -35,6 +35,7 @@ MAX_TEXT = 256 * 1024
 MAX_UPLOADS_AT_ONCE = 4
 UPLOADS_PER_HOUR = 10         # per player address
 UPLOADS_PER_HOUR_ALL = 300    # everyone together
+CLEAN_UP_EVERY = 3600         # seconds
 
 EXCEPTIONS = {
     0xC0000005: "access violation", 0xC0000094: "division by zero", 0xC00000FD: "stack overflow",
@@ -151,6 +152,7 @@ class Store:
         self.lock = threading.Lock()
         self.db = sqlite3.connect(folder / "crashes.sqlite", check_same_thread=False)
         self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA secure_delete = ON")  # overwrite deleted reports instead of only unlinking them
         self.db.execute(
             "CREATE TABLE IF NOT EXISTS reports (id INTEGER PRIMARY KEY AUTOINCREMENT, received INTEGER NOT NULL,"
             " hash TEXT NOT NULL UNIQUE, crash TEXT NOT NULL, summary TEXT NOT NULL, stack TEXT NOT NULL,"
@@ -189,6 +191,16 @@ class Store:
             self._clean_up()
         return report_id
 
+    def clean_up_forever(self):
+        """Old reports have to go on time even when no new ones come in."""
+        while True:
+            try:
+                with self.lock:
+                    self._clean_up()
+            except (OSError, sqlite3.Error) as e:
+                print(f"cleanup failed, trying again later: {e}", flush=True)
+            time.sleep(CLEAN_UP_EVERY)
+
     def _clean_up(self):
         """Drops reports past the age limit, then the oldest ones until the rest fits the size limit."""
         cutoff = time.time() - self.max_age
@@ -203,6 +215,8 @@ class Store:
             self.dump_path(report_id).unlink(missing_ok=True)
             self.db.execute("DELETE FROM reports WHERE id = ?", (report_id,))
         self.db.commit()
+        if expired:
+            print(f"deleted {len(expired)} old report(s)", flush=True)
 
     def query(self, sql: str, args=()):
         with self.lock:
@@ -355,6 +369,7 @@ def main():
     args = p.parse_args()
 
     Handler.store = Store(args.data, args.max_mb, args.max_days)
+    threading.Thread(target=Handler.store.clean_up_forever, daemon=True).start()
     server = ThreadingHTTPServer((args.bind, args.port), Handler)
     server.daemon_threads = True
     print(f"Listening on http://{args.bind}:{args.port} (reports in {args.data})", flush=True)
