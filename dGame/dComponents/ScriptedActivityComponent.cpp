@@ -519,13 +519,14 @@ void ActivityInstance::StartZone() {
 		bitStream.Write(participant);
 	}
 
-	LWOZONEID zoneId = LWOZONEID(m_ActivityInfo.instanceMapID, 0, leader->GetCharacter()->GetPropertyCloneID());
+	// Chat drops a minigame team member whose world does not match this zone and clone, so it must be the clone we transfer to
+	const auto cloneId = GeneralUtils::GenerateRandomNumber<uint32_t>(1, UINT32_MAX);
+	LWOZONEID zoneId = LWOZONEID(m_ActivityInfo.instanceMapID, 0, cloneId);
 
 	bitStream.Write(zoneId);
 
 	Game::chatServer->Send(&bitStream, SYSTEM_PRIORITY, RELIABLE, 0, Game::chatSysAddr, false);
 
-	const auto cloneId = GeneralUtils::GenerateRandomNumber<uint32_t>(1, UINT32_MAX);
 	for (Entity* player : participants) {
 		const auto objid = player->GetObjectID();
 		ZoneInstanceManager::Instance()->RequestZoneTransfer(Game::server, m_ActivityInfo.instanceMapID, cloneId, false, [objid](bool mythranShift, uint32_t zoneID, uint32_t zoneInstance, uint32_t zoneClone, std::string serverIP, uint16_t serverPort) {
