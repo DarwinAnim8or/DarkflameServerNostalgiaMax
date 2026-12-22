@@ -446,6 +446,7 @@ namespace AlphaGameMessages {
 		case 671:  // NotifyClientZoneObject  GameMessages::SendNotifyClientZoneObject (wstring, u32, u32, u64, string; Ser 0x00b4fd90)
 		case 933:  // NotifyClientObject      GameMessages::SendNotifyClientObject (wstring, u32, u32, u64, string; Ser 0x00b9a1f0)
 		case 354:  // ActivityStop            GameMessages::SendActivityStop (bit bExit, bit bUserCancel; Ser 0x00ae4e00)
+		case 364:  // ResetMissions           GameMessages::SendResetMissions (u32 mission ID, -1 = all; Deser 0x00ae9f40)
 		case 369:  // NotifyClientShootingGalleryScore GameMessages::SendNotifyClientShootingGalleryScore (f32 addTime, s32 score, u64 target, 3 f32 targetPos; field names from ToString 0x00aea710)
 		case 471:  // DisplayMessageBox       GameMessages::SendDisplayMessageBox (bit show, u64 callback, wstring identifier, u32 imageID, wstring text; Ser 0x00b0a810)
 		case 516:  // StartActivityTime       GameMessages::SendStartActivityTime (f32 startTime; ToString 0x00b19cd0)

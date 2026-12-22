@@ -6332,6 +6332,27 @@ static bool HandleShowcaseNpcModel(Entity* player, Entity* npc, LWOOBJID itemToU
 	return true;
 }
 
+// Opens brick-by-brick for a brick dropped inside a showcase build area or on a claimed property owned by this player.
+static bool TryOpenBrickMode(Entity* entity, Item* item) {
+	if (item == nullptr || item->GetInventory() == nullptr || item->GetInventory()->GetType() != eInventoryType::BRICKS) return false;
+
+	auto* exhibit = GameMessages::FindBuildAreaExhibit(entity->GetPosition());
+	if (exhibit != nullptr) {
+		Game::logger->Log("GameMessages", "%llu opens brick-by-brick in build area %s (exhibit %llu)\n", entity->GetObjectID(), ExhibitModeration::InstanceOf(exhibit).c_str(), exhibit->GetObjectID());
+		GameMessages::SendToggleBBB(entity->GetObjectID(), entity->GetSystemAddress(), 0, true);
+		return true;
+	}
+
+	auto* propertyManager = PropertyManagementComponent::Instance();
+	if (propertyManager != nullptr && propertyManager->GetOwnerId() == entity->GetObjectID()) {
+		Game::logger->Log("GameMessages", "%llu opens brick-by-brick on claimed property %llu\n", entity->GetObjectID(), propertyManager->GetPropertyId());
+		GameMessages::SendToggleBBB(entity->GetObjectID(), entity->GetSystemAddress(), 0, true);
+		return true;
+	}
+
+	return false;
+}
+
 void GameMessages::HandleRequestUseItemOnTarget(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr) {
 	// Alpha RequestUseItemOnTarget (545, Deserialize 0x00b228f0): u32 itemLOT, u64 itemToUse, u64 targetObject,
 	// NiPoint3 targetPosition -- all always present.
@@ -6349,8 +6370,16 @@ void GameMessages::HandleRequestUseItemOnTarget(RakNet::BitStream* inStream, Ent
 
 	Game::logger->Log("GameMessages", "RequestUseItemOnTarget: item %llu (LOT %i) on %llu\n", itemToUse, itemLOT, targetObject);
 
+	if (entity == nullptr) return;
+
+	auto* inventory = entity->GetComponent<InventoryComponent>();
+	auto* item = inventory != nullptr ? inventory->FindItemById(itemToUse) : nullptr;
+
 	auto* target = EntityManager::Instance()->GetEntity(targetObject);
-	if (target == nullptr || entity == nullptr) return;
+	if (target == nullptr) {
+		TryOpenBrickMode(entity, item);
+		return;
+	}
 
 	// A rocket used on a launchpad (e.g. the Venture Explorer pads, LOT 15): Launch() sends FireEventClientSide
 	// "RocketEquipped", the client plays the launch and answers with FireEventServerSide "ZonePlayer".
@@ -6369,6 +6398,9 @@ void GameMessages::HandleRequestUseItemOnTarget(RakNet::BitStream* inStream, Ent
 		HandleExhibitPlacement(entity, target, itemToUse, sysAddr);
 		return;
 	}
+
+	// The floor of a build area can be an object instead of terrain: GF's idol cave stands on LOT 6485.
+	TryOpenBrickMode(entity, item);
 }
 
 // `ugc.filename` is stored WTF8 (UTF-8 compatible); decode back to UTF-16 for the wire.
@@ -7311,22 +7343,8 @@ void GameMessages::HandleUseNonEquipmentItem(RakNet::BitStream* inStream, Entity
 		return;
 	}
 
-	// Dropping a brick on the ground ends up here (NDUIScene::UseItemOn found no target object). Inside a showcase
-	// build area or on a claimed property owned by this player, open brick-by-brick directly.
-	if (item->GetInventory() != nullptr && item->GetInventory()->GetType() == eInventoryType::BRICKS) {
-		auto* exhibit = FindBuildAreaExhibit(entity->GetPosition());
-		if (exhibit != nullptr) {
-			Game::logger->Log("GameMessages", "%llu opens brick-by-brick in build area %s (exhibit %llu)\n", entity->GetObjectID(), ExhibitModeration::InstanceOf(exhibit).c_str(), exhibit->GetObjectID());
-			SendToggleBBB(entity->GetObjectID(), entity->GetSystemAddress(), 0, true);
-			return;
-		}
-		auto* propertyManager = PropertyManagementComponent::Instance();
-		if (propertyManager != nullptr && propertyManager->GetOwnerId() == entity->GetObjectID()) {
-			Game::logger->Log("GameMessages", "%llu opens brick-by-brick on claimed property %llu\n", entity->GetObjectID(), propertyManager->GetPropertyId());
-			SendToggleBBB(entity->GetObjectID(), entity->GetSystemAddress(), 0, true);
-			return;
-		}
-	}
+	// Dropping a brick on the ground ends up here (NDUIScene::UseItemOn found no target object).
+	if (TryOpenBrickMode(entity, item)) return;
 
 	item->UseNonEquip();
 }
