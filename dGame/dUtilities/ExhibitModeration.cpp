@@ -1,5 +1,6 @@
 #include "ExhibitModeration.h"
 
+#include "CDClientManager.h"
 #include "Character.h"
 #include "ChatPackets.h"
 #include "Database.h"
@@ -12,11 +13,14 @@
 #include "GameMessages.h"
 #include "GeneralUtils.h"
 #include "Player.h"
+#include "ZCompression.h"
 #include "dZoneManager.h"
+#include "tinyxml2.h"
 
 #include <algorithm>
 #include <cfloat>
 #include <cstdlib>
+#include <cstring>
 #include <map>
 #include <set>
 #include <sstream>
@@ -101,6 +105,52 @@ namespace {
 			Game::logger->Log("ExhibitModeration", "update failed: %s\n", e.what());
 			return -1;
 		}
+	}
+
+	// A saved model as LXFML text. The client uploads it as sd0: "sd0" 01 FF, then chunks of [u32 size][zlib stream],
+	// each at most 256 KiB inflated. Anything else is taken to be plain LXFML already.
+	bool ReadLxfml(uint64_t ugcId, std::string& out) {
+		std::string blob;
+		try {
+			auto* stmt = Database::CreatePreppedStmt("SELECT `lxfml` FROM `ugc` WHERE `id` = ? LIMIT 1;");
+			stmt->setUInt64(1, ugcId);
+			auto* res = stmt->executeQuery();
+			if (res->next()) {
+				auto* stream = res->getBlob(1);
+				if (stream != nullptr) {
+					std::stringstream data;
+					data << stream->rdbuf();
+					blob = data.str();
+					delete stream;
+				}
+			}
+			delete res;
+			delete stmt;
+		} catch (sql::SQLException& e) {
+			Game::logger->Log("ExhibitModeration", "reading blueprint %llu failed: %s\n", ugcId, e.what());
+			return false;
+		}
+
+		if (blob.compare(0, 3, "sd0") != 0) {
+			out = blob;
+			return !out.empty();
+		}
+
+		constexpr size_t maxSize = 16 * 1024 * 1024; // players send these: don't inflate without end
+		std::vector<uint8_t> chunk(0x40000);
+		out.clear();
+		for (size_t at = 5; at + 4 <= blob.size();) {
+			uint32_t size = 0;
+			std::memcpy(&size, blob.data() + at, 4);
+			at += 4;
+			if (size > blob.size() - at) return false;
+			int32_t error = 0;
+			const auto inflated = ZCompression::Decompress(reinterpret_cast<const uint8_t*>(blob.data() + at), size, chunk.data(), static_cast<int32_t>(chunk.size()), error);
+			if (inflated < 0 || out.size() + inflated > maxSize) return false;
+			out.append(reinterpret_cast<const char*>(chunk.data()), inflated);
+			at += size;
+		}
+		return !out.empty();
 	}
 
 	Entity* FindExhibit(const std::string& instance) {
@@ -590,6 +640,52 @@ void ExhibitModeration::Spotlight(Entity* exhibit, uint64_t ugcId, Entity* onlyF
 	const ModelList models{ { ugcId | SubkeyFlags, ModelName(ugcId) } };
 	if (onlyFor != nullptr) GameMessages::SendExhibitModelList(exhibitId, models, onlyFor->GetSystemAddress(), false);
 	else GameMessages::SendExhibitModelList(exhibitId, models, UNASSIGNED_SYSTEM_ADDRESS, true);
+}
+
+bool ExhibitModeration::HasRequiredBricks(Entity* exhibit, uint64_t ugcId) {
+	if (exhibit == nullptr) return false;
+	const auto list = exhibit->GetVarAsString(u"exhibit_must_use_brick_lots");
+	if (list.empty()) return true;
+
+	// Models name bricks by LEGO design ID, the level by LOT.
+	auto* brickTable = CDClientManager::Instance()->GetTable<CDBrickIDTableTable>("BrickIDTable");
+	std::map<int, int> required;
+	for (const auto& entry : GeneralUtils::SplitString(list, ':')) {
+		const auto parts = GeneralUtils::SplitString(entry, '-');
+		int32_t lot = 0;
+		int32_t count = 1;
+		if (parts.empty() || !GeneralUtils::TryParse(parts[0], lot)) continue;
+		if (parts.size() > 1 && !GeneralUtils::TryParse(parts[1], count)) count = 1;
+
+		const auto bricks = brickTable->Query([lot](const CDBrickIDTable& brick) { return brick.NDObjectID == lot; });
+		if (bricks.empty()) {
+			Game::logger->Log("ExhibitModeration", "%s asks for LOT %i, which is no brick\n", InstanceOf(exhibit).c_str(), lot);
+			return false;
+		}
+		required[bricks[0].LEGOBrickID] += count;
+	}
+
+	std::string lxfml;
+	tinyxml2::XMLDocument doc;
+	if (!ReadLxfml(ugcId, lxfml) || doc.Parse(lxfml.c_str(), lxfml.size()) != tinyxml2::XML_SUCCESS) {
+		Game::logger->Log("ExhibitModeration", "blueprint %llu can't be read, so its bricks can't be checked\n", ugcId);
+		return false;
+	}
+
+	std::map<int, int> used;
+	std::string usedText;
+	const auto* root = doc.FirstChildElement("LXFML");
+	const auto* bricks = root != nullptr ? root->FirstChildElement("Bricks") : nullptr;
+	for (const auto* brick = bricks != nullptr ? bricks->FirstChildElement("Brick") : nullptr; brick != nullptr; brick = brick->NextSiblingElement("Brick")) {
+		const int design = brick->IntAttribute("designID");
+		++used[design];
+		usedText += " " + std::to_string(design);
+	}
+
+	const bool matches = used == required;
+	Game::logger->Log("ExhibitModeration", "blueprint %llu %s the bricks of %s (%s); design IDs used:%s\n",
+		ugcId, matches ? "has" : "does not have", InstanceOf(exhibit).c_str(), list.c_str(), usedText.substr(0, 200).c_str());
+	return matches;
 }
 
 bool ExhibitModeration::ModelsFor(Entity* exhibit, Entity* viewer, ModelList& models) {

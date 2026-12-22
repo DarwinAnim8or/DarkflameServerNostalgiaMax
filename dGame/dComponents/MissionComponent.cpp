@@ -144,6 +144,8 @@ void MissionComponent::RemoveMission(uint32_t missionId) {
     delete mission;
 
     m_Missions.erase(missionId);
+
+    GameMessages::SendResetMissions(m_Parent, m_Parent->GetSystemAddress(), missionId);
 }
 
 void MissionComponent::Progress(MissionTaskType type, int32_t value, LWOOBJID associate, const std::string& targets, int32_t count, bool ignoreAchievements) {

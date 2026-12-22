@@ -617,6 +617,26 @@ void Mission::SetCompletions(const uint32_t value) {
     m_Completions = value;
 }
 
+void Mission::Reset() {
+    auto* entity = GetAssociate();
+
+    // The client would keep its own task progress otherwise
+    if (entity != nullptr) {
+        GameMessages::SendResetMissions(entity, entity->GetSystemAddress(), info->id);
+    }
+
+    m_Completions = 0;
+
+    for (auto* task : m_Tasks) {
+        task->SetUnique({});
+        task->SetProgress(0, false);
+    }
+
+    SetMissionState(MissionState::MISSION_STATE_ACTIVE);
+
+    Catchup();
+}
+
 void Mission::SetReward(const LOT lot) {
     m_Reward = lot;
 }

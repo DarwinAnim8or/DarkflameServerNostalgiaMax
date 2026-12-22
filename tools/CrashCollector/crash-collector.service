@@ -1,0 +1,18 @@
+[Unit]
+Description=LEGO Universe client crash collector
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/python3 /opt/crash-collector/crash_collector.py --data /var/lib/crash-collector
+DynamicUser=yes
+StateDirectory=crash-collector
+StateDirectoryMode=0700
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+MemoryMax=256M
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

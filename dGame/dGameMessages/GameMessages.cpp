@@ -567,6 +567,20 @@ void GameMessages::SendNotifyMission(Entity* entity, const SystemAddress& sysAdd
 	SEND_PACKET
 }
 
+void GameMessages::SendResetMissions(Entity* entity, const SystemAddress& sysAddr, int missionID) {
+	CBITSTREAM
+	CMSGHEADER
+
+	bitStream.Write(entity->GetObjectID());
+	bitStream.Write(uint16_t(GAME_MSG_RESET_MISSIONS));
+
+	// Alpha ResetMissions (364, Deserialize 0x00ae9f40): one u32. The handler (0x00cd3bd0) drops that mission from the
+	// player's list and refreshes the mission UI; -1 drops all of them.
+	bitStream.Write(missionID);
+
+	SEND_PACKET
+}
+
 void GameMessages::SendNotifyMissionTask(Entity* entity, const SystemAddress& sysAddr, int missionID, int taskMask, std::vector<float> updates) {
 	CBITSTREAM
 	CMSGHEADER
@@ -5827,7 +5841,10 @@ void GameMessages::HandleRequestUse(RakNet::BitStream* inStream, Entity* entity,
 	auto* useMissionComponent = static_cast<MissionComponent*>(entity->GetComponent(COMPONENT_TYPE_MISSION));
 	if (useMissionComponent != nullptr) {
 		useMissionComponent->Progress(MissionTaskType::MISSION_TASK_TYPE_MISSION_INTERACTION, interactedObject->GetLOT(), interactedObject->GetObjectID());
-		useMissionComponent->Progress(MissionTaskType::MISSION_TASK_TYPE_NON_MISSION_INTERACTION, interactedObject->GetLOT(), interactedObject->GetObjectID());
+		// Not for pedestals: clicking one completed 381 "Secret Entrance". Those count when the right model is placed.
+		if (interactedObject->GetComponent<ExhibitComponent>() == nullptr) {
+			useMissionComponent->Progress(MissionTaskType::MISSION_TASK_TYPE_NON_MISSION_INTERACTION, interactedObject->GetLOT(), interactedObject->GetObjectID());
+		}
 	}
 
 	if (bIsMultiInteractUse)
@@ -6401,8 +6418,16 @@ void GameMessages::HandleExhibitPlacement(Entity* player, Entity* exhibit, LWOOB
 	if (auto* missionComponent = player->GetComponent<MissionComponent>()) {
 		missionComponent->Progress(MissionTaskType::MISSION_TASK_TYPE_SHOWCASE_MODEL, 6662, exhibit->GetObjectID());
 		// Pedestal challenges count as interacting with the pedestal, e.g. GF's 381 "Secret Entrance"
-		// (task type 15, target 6406): placing the idol unlocks the Battle Trench survival entrance.
-		missionComponent->Progress(MissionTaskType::MISSION_TASK_TYPE_NON_MISSION_INTERACTION, exhibit->GetLOT(), exhibit->GetObjectID());
+		// (task type 15, target 6406): placing the idol unlocks the Battle Trench survival entrance. The client only
+		// checks the model's size, so the bricks are checked here. LOT 6406 is not only the idol's pedestal: one
+		// without a brick list doesn't count.
+		if (!exhibit->GetVarAsString(u"exhibit_must_use_brick_lots").empty()) {
+			if (ExhibitModeration::HasRequiredBricks(exhibit, ugcId)) {
+				missionComponent->Progress(MissionTaskType::MISSION_TASK_TYPE_NON_MISSION_INTERACTION, exhibit->GetLOT(), exhibit->GetObjectID());
+			} else if (missionComponent->GetMissionState(381) == MissionState::MISSION_STATE_ACTIVE && instanceName == "IdolShowcase") {
+				ChatPackets::SendSystemMessage(sysAddr, u"That's not the Idol yet. Build it with exactly the bricks Renee gave you.");
+			}
+		}
 	}
 
 	// The pedestal cycles through everything it has shown so far; the new model is shown alone first, so the player

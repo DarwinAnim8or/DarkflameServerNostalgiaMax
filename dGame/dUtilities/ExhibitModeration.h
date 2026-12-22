@@ -61,6 +61,13 @@ namespace ExhibitModeration {
 	/// Shows one model alone on the pedestal for 30 seconds, to everyone or only to `onlyFor`; then the list returns.
 	void Spotlight(Entity* exhibit, uint64_t ugcId, Entity* onlyFor);
 
+	/**
+	 * Whether a blueprint is made of exactly the bricks the pedestal asks for: its level setting
+	 * exhibit_must_use_brick_lots, "LOT[-count]:LOT[-count]...", e.g. "610:109-2:1199:576:72-2". Colours don't matter.
+	 * True if the pedestal has no list, false if the model can't be read.
+	 */
+	bool HasRequiredBricks(Entity* exhibit, uint64_t ugcId);
+
 	/// What to answer when `viewer`'s client asks for the pedestal's models: its spotlight, if any, else LookupAll.
 	bool ModelsFor(Entity* exhibit, Entity* viewer, ModelList& models);
 

@@ -67,6 +67,11 @@ public:
     void SetCompletions(uint32_t value);
 
     /**
+     * Starts the mission over: active, never completed, no task progress. For debugging.
+     */
+    void Reset();
+
+    /**
      * Returns the last timestamp at which the entity completed this mission
      * @return the last timestamp at which the entity completed this mission
      */

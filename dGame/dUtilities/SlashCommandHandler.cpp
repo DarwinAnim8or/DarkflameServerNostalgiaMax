@@ -772,8 +772,29 @@ void SlashCommandHandler::HandleChatCommand(const std::u16string& command, Entit
 			return;
 		}
 		
-		mission->SetMissionState(MissionState::MISSION_STATE_ACTIVE);
+		mission->Reset();
 
+		return;
+	}
+
+	// Takes a mission off the character as if it was never accepted, so its giver offers it again.
+	if (chatCommand == "removemission" && entity->GetGMLevel() >= GAME_MASTER_LEVEL_DEVELOPER) {
+		uint32_t missionID;
+
+		if (args.empty() || !GeneralUtils::TryParse(args[0], missionID)) {
+			ChatPackets::SendSystemMessage(sysAddr, u"Usage: /removemission <mission id>");
+			return;
+		}
+
+		auto* comp = entity->GetComponent<MissionComponent>();
+
+		if (comp == nullptr || !comp->HasMission(missionID)) {
+			ChatPackets::SendSystemMessage(sysAddr, u"You don't have that mission.");
+			return;
+		}
+
+		comp->RemoveMission(missionID);
+		ChatPackets::SendSystemMessage(sysAddr, u"Mission removed.");
 		return;
 	}
 
