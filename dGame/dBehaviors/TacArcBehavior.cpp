@@ -223,13 +223,11 @@ void TacArcBehavior::Calculate(BehaviorContext* context, RakNet::BitStream* bitS
 
 		bitStream->Write(count);
 
+		// Alpha layout (client read 0x00a2c1b0, write 0x00a2b540): each id is followed by its action's bits (see Handle).
 		for (auto* target : targets)
 		{
 			bitStream->Write(target->GetObjectID());
-		}
 
-		for (auto* target : targets)
-		{
 			branch.target = target->GetObjectID();
 
 			this->m_action->Calculate(context, bitStream, branch);
