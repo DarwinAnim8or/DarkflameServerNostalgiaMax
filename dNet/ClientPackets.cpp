@@ -74,9 +74,9 @@ void ClientPackets::HandleChatMessage(const SystemAddress& sysAddr, Packet* pack
 
 	std::string sMessage = GeneralUtils::UTF16ToWTF8(message);
 
-	// The alpha client only sends a STRING_CHECK first in some chat modes; otherwise the line arrives here unchecked,
-	// and requiring an earlier approval silently dropped all non-GM chat. Filter the line itself in that case.
-	if (!isMythran && !user->GetLastChatMessageApproved() &&
+	// Always filter the line itself: a STRING_CHECK only covers words the chat box had not seen yet, and the alpha
+	// client doesn't send one in every chat mode.
+	if (!isMythran &&
 		!Game::chatFilter->IsSentenceOkay(sMessage, user->GetLastUsedChar()->GetGMLevel())) {
 		Game::logger->Log("Chat", "Blocked by the word filter: %s: %s\n", playerName.c_str(), sMessage.c_str());
 		return;
@@ -308,25 +308,21 @@ void ClientPackets::HandleChatModerationRequest(const SystemAddress& sysAddr, Pa
 
 	RakNet::BitStream stream(packet->data, packet->length, false);
 
-	uint64_t header;
+	uint64_t header; // 0x53, u16, u32 and the padding byte
 	stream.Read(header);
 
-	// Data
-	uint16_t messageLength = 0;
-
-	std::string receiver = "";
-	std::string message = "";
-
-	// The alpha header is 7 bytes, so the u64 header read above also took ucChatMode (+0x07, its top byte). There is
-	// no request id byte (live has one): reading it shifted the name, length and text by one byte, so every non-GM
-	// line failed the word filter.
-	const auto chatMode = static_cast<uint8_t>(header >> 56);
+	// Alpha WORLD STRING_CHECK (LwoChatBox::RequestStringAcceptable @ 0x008c7940). The client's struct starts after the
+	// 0x53 byte, so everything is one byte further on the wire than in its code:
+	//   0x08 u8 ucChatMode, 0x09 u8 ucChatChannel, 0x0a wchar wsWhisperName[33], 0x4c u16 length, 0x4e wchar text[length] (no NUL).
+	uint8_t chatMode = 0;
 	uint8_t chatChannel = 0;
+	uint16_t messageLength = 0;
+	std::string receiver = "";
+	std::u16string message;
+
+	stream.Read(chatMode);
 	stream.Read(chatChannel);
 
-	// Alpha WORLD STRING_CHECK (LwoChatBox::RequestStringAcceptable @ 0x008c7940):
-	//   +0x07 u8 ucChatMode, +0x08 u8 ucChatChannel, +0x09 wchar wsWhisperName[33], +0x4b u16 length,
-	//   +0x4d wchar text[length] (no NUL). Reading 42 name chars ran into the length and the text.
 	bool receiverEnded = false;
 	for (uint32_t i = 0; i < 33; ++i) {
 		uint16_t character = 0;
@@ -339,20 +335,18 @@ void ClientPackets::HandleChatModerationRequest(const SystemAddress& sysAddr, Pa
 	for (uint32_t i = 0; i < messageLength; ++i) {
 		uint16_t character = 0;
 		if (!stream.Read(character)) break;
-		message.push_back(static_cast<uint8_t>(character));
+		message.push_back(character);
 	}
 
-	std::unordered_map<char, char> unacceptedItems;
-	bool bAllClean = Game::chatFilter->IsSentenceOkay(message, user->GetLastUsedChar()->GetGMLevel());
-	if (!bAllClean) {
-		unacceptedItems.insert(std::make_pair((char)0, (char)message.length()));
+	// The text is the words the chat box has not asked about yet. It marks the ones sent back red, so check them one by one.
+	const auto gmLevel = user->GetLastUsedChar()->GetGMLevel();
+	std::vector<std::u16string> rejectedWords;
+	for (const auto& word : GeneralUtils::SplitString(message, u' ')) {
+		if (!Game::chatFilter->IsSentenceOkay(GeneralUtils::UTF16ToWTF8(word), gmLevel)) rejectedWords.push_back(word);
 	}
 
-	if (user->GetIsMuted()) {
-		bAllClean = false;
-	}
+	const bool bAllClean = rejectedWords.empty() && !user->GetIsMuted();
 
-	Game::logger->Log("ChatModeration", "%s (mode %i, channel %i): \"%s\" -> %s\n", user->GetLastUsedChar()->GetName().c_str(), int(chatMode), int(chatChannel), message.c_str(), bAllClean ? "ok" : "blocked");
-	user->SetLastChatMessageApproved(bAllClean);
-	WorldPackets::SendChatModerationResponse(sysAddr, bAllClean, chatChannel, receiver, unacceptedItems, chatMode);
+	Game::logger->Log("ChatModeration", "%s (mode %i, channel %i): \"%s\" -> %s\n", user->GetLastUsedChar()->GetName().c_str(), int(chatMode), int(chatChannel), GeneralUtils::UTF16ToWTF8(message).c_str(), bAllClean ? "ok" : "blocked");
+	WorldPackets::SendChatModerationResponse(sysAddr, bAllClean, chatChannel, receiver, rejectedWords, chatMode);
 }

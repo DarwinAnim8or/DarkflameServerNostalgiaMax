@@ -21,7 +21,7 @@ namespace WorldPackets {
 	void SendTransferToWorld(const SystemAddress& sysAddr, const std::string& serverIP, uint32_t serverPort, bool mythranShift);
 	void SendServerState(const SystemAddress& sysAddr);
     void SendCreateCharacter(const SystemAddress& sysAddr, const LWOOBJID& objectID, const std::string& xmlData, const std::u16string& username, int32_t gm, const std::vector<LDFBaseData*>& saveData = {}, const NiPoint3& position = NiPoint3(-629.0f, 613.4f, -30.0f), const NiQuaternion& rotation = NiQuaternion::IDENTITY);
-	void SendChatModerationResponse(const SystemAddress& sysAddr, bool requestAccepted, uint32_t requestID, const std::string& receiver, std::unordered_map<char, char> unacceptedItems, uint8_t chatMode = 0);
+	void SendChatModerationResponse(const SystemAddress& sysAddr, bool requestAccepted, uint8_t chatChannel, const std::string& receiver, const std::vector<std::u16string>& rejectedWords, uint8_t chatMode);
     void SendGMLevelChange(const SystemAddress& sysAddr, bool success, uint8_t highestLevel, uint8_t prevLevel, uint8_t newLevel);
 }
 

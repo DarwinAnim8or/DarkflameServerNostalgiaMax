@@ -217,23 +217,23 @@ void WorldPackets::SendCreateCharacter(const SystemAddress& sysAddr, const LWOOB
     Game::logger->Log("WorldPackets", "Sent CreateCharacter for ID: %llu\n", objectID);
 }
 
-void WorldPackets::SendChatModerationResponse(const SystemAddress& sysAddr, bool requestAccepted, uint32_t requestID, const std::string& receiver, std::unordered_map<char, char> unacceptedItems, uint8_t chatMode) {
+void WorldPackets::SendChatModerationResponse(const SystemAddress& sysAddr, bool requestAccepted, uint8_t chatChannel, const std::string& receiver, const std::vector<std::u16string>& rejectedWords, uint8_t chatMode) {
 	CBITSTREAM
-	// Process_World_ChatStringModeration (0x009aa4b0) reads bAcceptable @0x07, ucChatChannel @0x0a, ucChatMode @0x0b and
-	// wsWhisperName[33] @0x0c, so the header is the 7 bytes before bAcceptable: WriteHeader's padding byte would sit at
-	// 0x07 and make every line read as rejected (and shift the rest), which blocked all non-GM chat.
-	// Rejected words would follow from 0x4e as u16-length strings; none are sent (the chat box doesn't need them).
-	(void)unacceptedItems;
-	bitStream.Write(MessageID(ID_USER_PACKET_ENUM));
-	bitStream.Write(static_cast<uint16_t>(CLIENT));
-	bitStream.Write(static_cast<uint32_t>(MSG_CLIENT_CHAT_MODERATION_STRING));
+	// Process_World_ChatStringModeration (0x009aa4b0) reads bAcceptable @0x07, ucChatChannel @0x0a, ucChatMode @0x0b,
+	// wsWhisperName[33] @0x0c and, if not acceptable, the rejected words from 0x4e (u16 length + wchars each). Those
+	// offsets start after the 0x53 byte, so 0x07 is the first byte after WriteHeader's padding.
+	PacketUtils::WriteHeader(bitStream, CLIENT, MSG_CLIENT_CHAT_MODERATION_STRING);
 
-	bitStream.Write(static_cast<uint8_t>(requestAccepted)); // 0x07 bAcceptable
-	bitStream.Write(static_cast<uint16_t>(0));              // 0x08
-	bitStream.Write(static_cast<uint8_t>(requestID));       // 0x0a ucChatChannel: callers pass the request's channel here
-	bitStream.Write(static_cast<uint8_t>(chatMode));        // 0x0b ucChatMode, echoed from the request
+	bitStream.Write(static_cast<uint8_t>(requestAccepted));
+	bitStream.Write(static_cast<uint16_t>(0));
+	bitStream.Write(chatChannel); // the chat box finds the waiting tab by channel (and name, for whispers)
+	bitStream.Write(chatMode);
+	PacketUtils::WritePacketWString(receiver, 33, &bitStream);
 
-	PacketUtils::WriteWString(bitStream, receiver, 33);     // 0x0c..0x4d
+	for (const auto& word : rejectedWords) {
+		bitStream.Write(static_cast<uint16_t>(word.size()));
+		for (const auto character : word) bitStream.Write(static_cast<uint16_t>(character));
+	}
 
 	SEND_PACKET
 }

@@ -112,6 +112,7 @@ bool dChatFilter::IsSentenceOkay(const std::string& message, int gmLevel) {
 	while (std::getline(sMessage, segment, ' ')) {
 		std::transform(segment.begin(), segment.end(), segment.begin(), ::tolower); //Transform to lowercase
 		segment = std::regex_replace(segment, reg, "");
+		if (segment.empty()) continue; // only punctuation, or a double space
 
 		size_t hash = CalculateHash(segment);
 

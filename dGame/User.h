@@ -39,8 +39,6 @@ public:
     void SetLoggedInChar(const LWOOBJID& objID) { m_LoggedInCharID = objID; }
     LWOOBJID& GetLoggedInChar() { return m_LoggedInCharID; }
 
-	bool GetLastChatMessageApproved() { return m_LastChatMessageApproved; }
-	void SetLastChatMessageApproved(bool approved) { m_LastChatMessageApproved = approved; }
 
 	bool GetIsMuted() const;
 
@@ -63,7 +61,6 @@ private:
 	std::vector<Character*> m_Characters;
     LWOOBJID m_LoggedInCharID;
 
-	bool m_LastChatMessageApproved = false;
 	int m_AmountOfTimesOutOfSync = 0;
 	const int m_MaxDesyncAllowed = 12;
 	time_t m_MuteExpire;
