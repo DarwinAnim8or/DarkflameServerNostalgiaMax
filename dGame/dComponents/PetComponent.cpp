@@ -824,6 +824,21 @@ void PetComponent::RequestSetPetName(std::u16string name)
 
             if (status == 1)
             {
+                // Save the waiting state with the old name: the watch list is per world process, so after a world
+                // change only Activate can pick up the verdict, and it re-reads pet_names only when the state isn't 2.
+                m_ModerationStatus = 1;
+
+                auto* waitingInventory = owner->GetComponent<InventoryComponent>();
+                if (waitingInventory != nullptr)
+                {
+                    auto waitingPet = waitingInventory->GetDatabasePet(m_DatabaseId);
+                    if (waitingPet.lot != LOT_NULL)
+                    {
+                        waitingPet.moderationState = m_ModerationStatus;
+                        waitingInventory->SetDatabasePet(m_DatabaseId, waitingPet);
+                    }
+                }
+
                 ChatPackets::SendSystemMessage(owner->GetSystemAddress(), u"Your pet's new name is waiting for review.");
                 return;
             }
