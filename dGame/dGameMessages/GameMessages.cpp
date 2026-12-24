@@ -186,11 +186,11 @@ void GameMessages::SendPlayAnimation(Entity* entity, const std::u16string& anima
 	bitStream.Write(entity->GetObjectID());
 	bitStream.Write(GAME_MSG::GAME_MSG_PLAY_ANIMATION);
 
-	// Alpha PlayAnimation (38) Serialize 0x00a7f720: wstring animation id (u32 len + chars), two bools, one float.
+	// Alpha PlayAnimation (38) Serialize 0x00a7f720: animationID (u32 len + chars), bPlayImmediate, bTriggerOnCompleteMsg, fPriority (names from ToString 0x00a7eda0).
 	bitStream.Write<uint32_t>(animationName.size());
 	for (const auto c : animationName) bitStream.Write<uint16_t>(c);
-	bitStream.Write(true);  // bExpectAnimToExist
 	bitStream.Write(false); // bPlayImmediate
+	bitStream.Write(false); // bTriggerOnCompleteMsg
 	bitStream.Write(fPriority);
 
 	SEND_PACKET_BROADCAST;
