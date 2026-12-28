@@ -5,6 +5,8 @@
 #include "DetourCrowd.h"
 #include "NiPoint3.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <string>
@@ -231,6 +233,7 @@ bool dpWorld::ShouldUseSP(unsigned int zoneID) {
 	case 1100: //Avant Gardens
 	case 1200: //Nimbus Station
 	case 1300: //Gnarled Forest
+	case 1304: //Gnarled Forest with the tiki area restored
 	case 1400: //Forbidden Valley
 	case 1800: //Crux Prime
 	case 1900: //Nexus Tower
@@ -280,6 +283,44 @@ bool dpWorld::TryGetNavmeshHeight(const NiPoint3& location, float verticalExtent
 	float polyHeight = 0.0f;
 	if (dtStatusFailed(m_navQuery->getPolyHeight(nearestRef, nearest, &polyHeight))) polyHeight = nearest[1];
 	height = polyHeight;
+	return true;
+}
+
+bool dpWorld::TryStepAlongNavmesh(const NiPoint3& start, const NiPoint3& delta, NiPoint3& result) {
+	if (m_navMesh == nullptr || m_navQuery == nullptr) return false;
+
+	const float length = std::sqrt(delta.x * delta.x + delta.z * delta.z);
+	if (length < 0.001f) return false;
+
+	float pos[3] = { start.x, start.y, start.z };
+	float extents[3] = { 2.0f, 4.0f, 2.0f };
+	dtQueryFilter filter{};
+	dtPolyRef startRef = 0;
+	float from[3] = {};
+	if (dtStatusFailed(m_navQuery->findNearestPoly(pos, extents, &filter, &startRef, from)) || startRef == 0) return false;
+
+	const float to[3] = { from[0] + delta.x, from[1], from[2] + delta.z };
+	float t = 0.0f;
+	float hitNormal[3] = {};
+	dtPolyRef visited[MAX_POLYS];
+	int visitedCount = 0;
+	if (dtStatusFailed(m_navQuery->raycast(startRef, from, to, &filter, &t, hitNormal, visited, &visitedCount, MAX_POLYS))) return false;
+
+	// t is FLT_MAX when nothing was hit; otherwise stop just short of the edge so the end point stays on the mesh.
+	const float fraction = t >= 1.0f ? 1.0f : std::max(0.0f, t - 0.05f / length);
+	float end[3] = { from[0] + delta.x * fraction, from[1], from[2] + delta.z * fraction };
+
+	const dtPolyRef endRef = visitedCount > 0 ? visited[visitedCount - 1] : startRef;
+	float height = 0.0f;
+	if (dtStatusFailed(m_navQuery->getPolyHeight(endRef, end, &height))) {
+		// Right on a polygon border: take the closest point instead.
+		float closest[3] = {};
+		if (dtStatusFailed(m_navQuery->closestPointOnPoly(endRef, end, closest, nullptr))) return false;
+		dtVcopy(end, closest);
+		height = closest[1];
+	}
+
+	result = NiPoint3(end[0], height, end[2]);
 	return true;
 }
 
