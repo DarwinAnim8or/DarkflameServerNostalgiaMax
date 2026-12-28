@@ -662,6 +662,17 @@ void BaseCombatAIComponent::Wander() {
 	}
 
 	m_MovementAI->SetHaltDistance(0);
+
+	if (!m_EntrancePath.empty()) {
+		m_StartPosition = m_EntrancePath.back();
+
+		m_MovementAI->SetSpeed(m_TetherSpeed);
+		m_MovementAI->SetStraightPath(m_EntrancePath);
+
+		m_EntrancePath.clear();
+
+		return;
+	}
 	
 	const auto& info = m_MovementAI->GetInfo();
 

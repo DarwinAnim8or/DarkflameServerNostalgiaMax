@@ -68,6 +68,8 @@
 #include "ExhibitModeration.h"
 #include "GameConfig.h"
 #include "ScriptedActivityComponent.h"
+#include "BaseCombatAIComponent.h"
+#include "Zone.h"
 
 void SlashCommandHandler::HandleChatCommand(const std::u16string& command, Entity* entity, const SystemAddress& sysAddr) {
     std::string chatCommand;
@@ -1459,6 +1461,76 @@ void SlashCommandHandler::HandleChatCommand(const std::u16string& command, Entit
 
         EntityManager::Instance()->ConstructEntity(newEntity);
     }
+
+	// /spawnpath <path name or the start of one> [lot]: one enemy per matching movement path, walking it once.
+	if (chatCommand == "spawnpath" && entity->GetGMLevel() >= GAME_MASTER_LEVEL_DEVELOPER) {
+		LOT lot = 6551; // GF - Tiki Darkling
+
+		if (args.empty() || (args.size() >= 2 && !GeneralUtils::TryParse(args[1], lot))) {
+			ChatPackets::SendSystemMessage(sysAddr, u"Usage: /spawnpath <path name or its start> [lot], e.g. /spawnpath TikiPath01");
+			return;
+		}
+
+		const auto lower = [](std::string text) {
+			std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+			return text;
+		};
+
+		const auto prefix = lower(args[0]);
+		constexpr float stepLength = 4.0f;
+		constexpr uint32_t maxSpawns = 50;
+		uint32_t spawned = 0;
+
+		for (const auto& path : dZoneManager::Instance()->GetZone()->GetPaths()) {
+			if (spawned >= maxSpawns) break;
+			if (path.pathType != PathType::Movement || path.pathWaypoints.size() < 2) continue;
+			if (lower(path.pathName).rfind(prefix, 0) != 0) continue;
+
+			// The first leg is the way out of the hut, through the air. After that, follow the ground.
+			std::vector<NiPoint3> points;
+			for (size_t i = 1; i < path.pathWaypoints.size(); ++i) {
+				const auto& to = path.pathWaypoints[i].position;
+
+				if (i > 1) {
+					const auto& from = path.pathWaypoints[i - 1].position;
+					const auto delta = to - from;
+					const auto steps = static_cast<int>(std::sqrt(delta.x * delta.x + delta.z * delta.z) / stepLength);
+
+					for (int step = 1; step < steps; ++step) {
+						const float part = static_cast<float>(step) / steps;
+						NiPoint3 point(from.x + delta.x * part, from.y + delta.y * part, from.z + delta.z * part);
+						float height = 0.0f;
+						if (dpWorld::Instance().TryGetNavmeshHeight(point, 16.0f, height)) point.y = height;
+						points.push_back(point);
+					}
+				}
+
+				points.push_back(to);
+			}
+
+			EntityInfo info;
+			info.lot = lot;
+			info.pos = path.pathWaypoints[0].position;
+			// Level, so the enemy doesn't lean towards the ground below the exit.
+			info.rot = NiQuaternion::LookAt(info.pos, NiPoint3(points[0].x, info.pos.y, points[0].z));
+			info.spawner = nullptr;
+			info.spawnerID = entity->GetObjectID();
+			info.spawnerNodeID = 0;
+
+			auto* enemy = EntityManager::Instance()->CreateEntity(info, nullptr);
+			if (enemy == nullptr) continue;
+
+			auto* combatAI = enemy->GetComponent<BaseCombatAIComponent>();
+			if (combatAI != nullptr) combatAI->SetEntrancePath(points);
+
+			EntityManager::Instance()->ConstructEntity(enemy);
+			++spawned;
+		}
+
+		ChatPackets::SendSystemMessage(sysAddr, spawned == 0
+			? std::u16string(u"No movement paths in this zone start with that name.")
+			: u"Spawned " + GeneralUtils::to_u16string(spawned) + u" on their paths.");
+	}
 
 	if ((chatCommand == "giveuscore") && args.size() == 1 && entity->GetGMLevel() >= GAME_MASTER_LEVEL_DEVELOPER) {
 		int32_t uscore;

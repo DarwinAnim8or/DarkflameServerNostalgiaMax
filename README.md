@@ -388,6 +388,20 @@ Here is a summary of the commands available in-game. All commands are prefixed b
   </tr>
   <tr>
     <td>
+      spawnpath
+    </td>
+    <td>
+      /spawnpath &#60;path&#62; (id)
+    </td>
+    <td>
+      Spawns an enemy on every movement path whose name starts with &#60;path&#62; and has it walk the path. Uses the Tiki Darkling (6551) without an id.
+    </td>
+    <td>
+      8
+    </td>
+  </tr>
+  <tr>
+    <td>
       metrics
     </td>
     <td>

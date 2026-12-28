@@ -584,6 +584,11 @@ void Entity::Initialize() {
 		client = true;
 	}
 
+	// The campfire (LOT 2248) has a script of its own, so the custom one in the restored tiki village would be ignored.
+	if (customScriptServerName == "scripts\\TestAndExample\\L_FIREPUZZLE.lua") {
+		scriptName = customScriptServerName;
+	}
+
 	if (hasCustomServerScript && scriptName.empty()) {
 		scriptName = customScriptServer;
 	}

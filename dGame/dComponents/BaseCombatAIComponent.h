@@ -66,6 +66,13 @@ public:
      */
 	void SetState(AiState state) { m_State = state; }
 
+	/**
+	 * Gives the enemy a route to walk once it has finished spawning. The end of the route becomes its home. It still
+	 * reacts to players on the way.
+	 * @param path the points to walk through, in order
+	 */
+	void SetEntrancePath(std::vector<NiPoint3> path) { m_EntrancePath = std::move(path); }
+
     /**
      * Checks if the target may be an enemy of this entity
      * @param target the target to check for
@@ -326,6 +333,11 @@ private:
      * The position at which this entity spawned
      */
 	NiPoint3 m_StartPosition;
+
+	/**
+	 * Route to walk after spawning, empty once started
+	 */
+	std::vector<NiPoint3> m_EntrancePath;
 
     /**
      * For how long this entity has been stunned

@@ -217,6 +217,13 @@ public:
      */
 	void SetPath(std::vector<NiPoint3> path);
 
+    /**
+     * Walks through the points in straight lines, without looking for a route or snapping them to the ground.
+     * Any later SetDestination (combat, wandering) takes over from there.
+     * @param points the points to pass, in order
+     */
+	void SetStraightPath(const std::vector<NiPoint3>& points);
+
 	/**
 	 * Called once when the entity reaches the last waypoint of its path (not when it stops early).
 	 * The callback may destroy the entity: deletion is deferred to the end of the frame.

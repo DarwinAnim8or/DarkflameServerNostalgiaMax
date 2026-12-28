@@ -383,6 +383,27 @@ void MovementAIComponent::SetPath(std::vector<NiPoint3> path)
 	m_Queue.pop();
 }
 
+void MovementAIComponent::SetStraightPath(const std::vector<NiPoint3>& points)
+{
+	if (points.empty() || m_Interrupted)
+	{
+		return;
+	}
+
+	Stop();
+
+	ReleaseCrowdAgent();
+
+	m_CurrentPath = { GetCurrentPosition() };
+	m_CurrentPath.insert(m_CurrentPath.end(), points.begin(), points.end());
+
+	m_PathIndex = 0;
+
+	m_TotalTime = m_Timer = 0;
+
+	m_Done = false;
+}
+
 float MovementAIComponent::GetBaseSpeed(LOT lot) 
 {
 	// Check if the lot is in the cache
