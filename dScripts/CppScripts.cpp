@@ -81,6 +81,7 @@
 // GF Scripts
 #include "GfTikiTorch.h"
 #include "GfCampfire.h"
+#include "GfFirePuzzle.h"
 #include "GfOrgan.h"
 #include "GfBanana.h"
 #include "GfBananaCluster.h"
@@ -307,6 +308,8 @@ CppScripts::Script* CppScripts::GetScript(Entity* parent, const std::string& scr
 		script = new GfTikiTorch();
 	else if (scriptName == "scripts\\ai\\GF\\L_SPECIAL_FIREPIT.lua")
 		script = new GfCampfire();
+	else if (scriptName == "scripts\\TestAndExample\\L_FIREPUZZLE.lua") // cut GF tiki village
+		script = new GfFirePuzzle();
 	else if (scriptName == "scripts\\ai\\GF\\L_GF_ORGAN.lua")
 		script = new GfOrgan();
 	else if (scriptName == "scripts\\ai\\GF\\L_GF_BANANA.lua")

@@ -324,6 +324,37 @@ void MovementAIComponent::PullToPoint(const NiPoint3& point)
 	m_PullPoint = point;
 }
 
+void MovementAIComponent::StepBy(const NiPoint3& delta)
+{
+	if (m_Interrupted || (m_ScriptedPath && !m_Done))
+	{
+		return;
+	}
+
+	NiPoint3 destination;
+
+	if (!dpWorld::Instance().TryStepAlongNavmesh(ApproximateLocation(), delta, destination))
+	{
+		return;
+	}
+
+	if (m_CrowdAgent >= 0)
+	{
+		SetPosition(destination);
+
+		// Not left to UpdateCrowd: it ignores moves under half a unit and would drag the entity back.
+		ReplaceCrowdAgent();
+	}
+	else
+	{
+		Stop(); // Combat AI sends a new destination from here.
+
+		SetPosition(destination);
+	}
+
+	EntityManager::Instance()->SerializeEntity(m_Parent);
+}
+
 void MovementAIComponent::SetPath(std::vector<NiPoint3> path) 
 {
 	if (path.empty())
@@ -696,6 +727,29 @@ void MovementAIComponent::ReleaseCrowdAgent()
 	m_CrowdAgent = -1;
 }
 
+void MovementAIComponent::ReplaceCrowdAgent()
+{
+	const auto wasMoving = !m_Done;
+	const auto target = m_CrowdTarget;
+
+	ReleaseCrowdAgent();
+
+	if (!AcquireCrowdAgent())
+	{
+		m_Done = true;
+		m_CurrentPath = {};
+		SetVelocity(NiPoint3::ZERO);
+		EntityManager::Instance()->SerializeEntity(m_Parent);
+
+		return;
+	}
+
+	if (wasMoving && !dpWorld::Instance().SetCrowdAgentTarget(m_CrowdAgent, target))
+	{
+		Stop();
+	}
+}
+
 void MovementAIComponent::UpdateCrowd(const float deltaTime)
 {
 	auto& world = dpWorld::Instance();
@@ -714,25 +768,7 @@ void MovementAIComponent::UpdateCrowd(const float deltaTime)
 	// Something other than the crowd moved us (warp, knockback, a script): put the agent where the entity is.
 	if (Vector3::DistanceSquared(GetCurrentPosition(), m_LastCrowdPosition) > 0.5f * 0.5f)
 	{
-		const auto wasMoving = !m_Done;
-		const auto target = m_CrowdTarget;
-
-		ReleaseCrowdAgent();
-
-		if (!AcquireCrowdAgent())
-		{
-			m_Done = true;
-			m_CurrentPath = {};
-			SetVelocity(NiPoint3::ZERO);
-			EntityManager::Instance()->SerializeEntity(m_Parent);
-
-			return;
-		}
-
-		if (wasMoving && !world.SetCrowdAgentTarget(m_CrowdAgent, target))
-		{
-			Stop();
-		}
+		ReplaceCrowdAgent();
 
 		return;
 	}

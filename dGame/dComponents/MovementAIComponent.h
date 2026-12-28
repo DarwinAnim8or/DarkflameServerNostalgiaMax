@@ -205,6 +205,13 @@ public:
 	void PullToPoint(const NiPoint3& point);
 
     /**
+     * Steps the entity along the navmesh at once, stopping at walls and ledges, after which it carries on with what
+     * it was doing. Does nothing on zones without a navmesh or while following a scripted path.
+     * @param delta how far to step, the y coordinate is ignored
+     */
+	void StepBy(const NiPoint3& delta);
+
+    /**
      * Sets a path to follow for the AI
      * @param path the path to follow
      */
@@ -232,6 +239,8 @@ private:
 	bool CanUseCrowd() const;
 	bool AcquireCrowdAgent();
 	void ReleaseCrowdAgent();
+	// Moves the crowd agent to where the entity is now, keeping its target.
+	void ReplaceCrowdAgent();
 	void UpdateCrowd(float deltaTime);
 	float GetCrowdMaxSpeed() const;
 
