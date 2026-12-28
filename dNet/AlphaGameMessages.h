@@ -377,6 +377,10 @@ namespace AlphaGameMessages {
 		case 310: // RebuildNotifyState       GameMessages::SendRebuildNotifyState
 		case 265: // InventorySynch           GameMessages::SendInventorySynch (u32 type, u32 count, {u64 id, 0x48 record})
 		case 362: // VendorStatusUpdate       GameMessages::SendVendorStatusUpdate
+		case 341: // PrepareForPossession     GameMessages::SendPrepareForPossession (u64 objToPossess; Ser 0x00ae0650)
+		case 343: // SetPossessedObject       GameMessages::SendSetPossessedObject (u64 possessedObject; handler 0x00c65ad3)
+		case 1101: // VehicleLockInput       GameMessages::SendVehicleLockInput (bit bLockWheels; Ser 0x00bc6d60)
+		case 1102: // VehicleUnlockInput     GameMessages::SendVehicleUnlockInput (bit bLockWheels; Ser 0x00bc70e0)
 		case 345: // EnableActivity           GameMessages::SendEnableActivity (bit fEnable, bit fFlag2; Ser 0x00ae1850)
 		case 455: // LootSelectionUpdate      GameMessages::SendLootSelectionUpdate (u32 count, {u64 key, 0x48 record}; Ser 0x00b02750)
 		case 416: // Help                     NpcAgCourseStarter SendCourseHelp (single u32 dwHelpId; Ser 0x00af7b30)
@@ -419,6 +423,7 @@ namespace AlphaGameMessages {
 		case 652: // DownloadPropertyData     GameMessages::SendDownloadPropertyData (40-field PropertyDataMessage matching Deser FUN_00d1cdf0)
 		case 658: // PropertyEditorBegin      GameMessages::SendPropertyEditorBegin (u64 propertyID; Ser 0x00b4c810)
 		case 682: // PropertyRentalResponse   GameMessages::SendPropertyRentalResponse (u32 cloneId, u32 code, u64 propertyId, u64 rentDue; Ser 0x00b52700)
+		case 772: // PropertySelectQuery      GameMessages::SendPropertySelectQuery (i32 navOffset, i32 total, bit, i32 sort, i32 myCloneID, u32 count + entries; Deser 0x00b6eae0)
 		case 791: // ToggleBBB                GameMessages::SendToggleBBB (u32 mode, bit enable; Ser 0x00b74630)
 		case 832: // PropertyModerationActionResponse GameMessages::SendPropertyModerationActionResponse (wstring, u64, u64, u32, u32; Ser 0x00b7ff60)
 		case 833: // PropertyModerationStatusUpdate   GameMessages::SendPropertyModerationStatusUpdate (wstring, u32; Ser 0x00b803b0)

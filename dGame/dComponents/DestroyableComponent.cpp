@@ -711,9 +711,10 @@ void DestroyableComponent::Smash(const LWOOBJID source, const eKillType killType
 
 	if (owner != nullptr)
 	{
-		auto* team = TeamManager::Instance()->GetTeam(owner->GetObjectID());
-
 		owner = owner->GetOwner(); // If the owner is overwritten, we collect that here
+
+		// Look up the team of the actual owner, or kills by things a player set off (e.g. explosive crates) skip the teammates
+		auto* team = TeamManager::Instance()->GetTeam(owner->GetObjectID());
 
 		const auto isEnemy = m_Parent->GetComponent<BaseCombatAIComponent>() != nullptr;
 

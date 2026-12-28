@@ -39,10 +39,18 @@ void SpawnBehavior::Handle(BehaviorContext* context, RakNet::BitStream* bitStrea
 	info.spawnerNodeID = 0;
 	info.pos = info.pos + (info.rot.GetForwardVector() * m_Distance);
 
+	// What a car drops outlives the car (it's replaced after every crash), so it can't be the parent.
+	auto* parent = EntityManager::Instance()->GetEntity(context->originator);
+
+	if (parent != nullptr && parent->HasComponent(COMPONENT_TYPE_VEHICLE_PHYSICS))
+	{
+		parent = nullptr;
+	}
+
 	auto* entity = EntityManager::Instance()->CreateEntity(
 		info,
 		nullptr,
-        EntityManager::Instance()->GetEntity(context->originator)
+		parent
 	);
 
 	if (entity == nullptr)

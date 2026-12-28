@@ -18,7 +18,7 @@
  */
 class RigidbodyPhantomPhysicsComponent : public Component {
 public:
-    static const uint32_t ComponentType = COMPONENT_TYPE_PHANTOM_PHYSICS;
+    static const uint32_t ComponentType = COMPONENT_TYPE_RIGID_BODY_PHANTOM_PHYSICS;
 	
     RigidbodyPhantomPhysicsComponent(Entity* parent);
     ~RigidbodyPhantomPhysicsComponent() override;

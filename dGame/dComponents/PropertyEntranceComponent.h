@@ -1,10 +1,13 @@
-﻿#pragma once
+#pragma once
 
 #include "Entity.h"
 #include "EntityManager.h"
 #include "GameMessages.h"
 #include "Component.h"
+#include "PropertySelectQueryProperty.h"
 #include <map>
+#include <set>
+#include <string>
 
 /**
  * Represents the launch pad that's used to select and browse properties
@@ -13,7 +16,7 @@ class PropertyEntranceComponent : public Component
 {
 public:
     static const uint32_t ComponentType = COMPONENT_TYPE_PROPERTY_ENTRANCE;
-    explicit PropertyEntranceComponent(uint32_t componentID, Entity* parent);
+    explicit PropertyEntranceComponent(Entity* parent);
 
     /**
      * Handles an OnUse request for some other entity, rendering the property browse menu
@@ -22,66 +25,48 @@ public:
     void OnUse(Entity* entity) override;
 
     /**
+     * Opens the property browse menu for a player
+     * @param entity the player
+     * @param rocketId the rocket to launch with once a property is picked, or LWOOBJID_EMPTY for the last used one
+     */
+    void OpenMenu(Entity* entity, LWOOBJID rocketId);
+
+    /**
      * Handles the event triggered when the entity selects a property to visit and makes the entity to there
      * @param entity the entity that triggered the event
-     * @param index the clone ID of the property to visit
-     * @param returnToZone whether or not the entity wishes to go back to the launch zone
-     * @param sysAddr the address to send gamemessage responses to
+     * @param cloneId the clone ID of the property to visit
      */
-    void OnEnterProperty(Entity* entity, uint32_t index, bool returnToZone, const SystemAddress &sysAddr);
+    void OnEnterProperty(Entity* entity, LWOCLONEID cloneId);
 
     /**
-     * Handles a request for information on available properties when an entity lands on the property
+     * Handles a request from the browse menu for one page of the properties the player may visit
      * @param entity the entity that triggered the event
-     * @param includeNullAddress unused
-     * @param includeNullDescription unused
-     * @param playerOwn only query properties owned by the entity
-     * @param updateUi unused
-     * @param numResults unused
-     * @param reputation unused
-     * @param sortMethod unused
-     * @param startIndex the minimum index to start the query off
-     * @param filterText property names to search for
-     * @param sysAddr the address to send gamemessage responses to
+     * @param updateUi echoed back to the client
+     * @param numResults the page size
+     * @param sortMethod 0 = friends first, 1 = reputation, 2 = population, 3 = newest
+     * @param startIndex the index of the first property on the page
+     * @param filterText text to search for in the property name, description and owner name
      */
-    void OnPropertyEntranceSync(Entity* entity,
-                                bool includeNullAddress,
-                                bool includeNullDescription,
-                                bool playerOwn,
-                                bool updateUi,
-                                int32_t numResults,
-                                int32_t reputation,
-                                int32_t sortMethod,
-                                int32_t startIndex,
-                                std::string filterText, 
-                                const SystemAddress &sysAddr);
-
-    /**
-     * Returns the name of this property
-     * @return the name of this property
-     */
-    [[nodiscard]] std::string GetPropertyName() const { return m_PropertyName; };
-
-    /**
-     * Returns the map ID for this property
-     * @return the map ID for this property
-     */
-    [[nodiscard]] LWOMAPID GetMapID() const { return m_MapID; };
+    void OnPropertyEntranceSync(Entity* entity, bool updateUi, int32_t numResults, int32_t sortMethod, int32_t startIndex, const std::string& filterText);
 
 private:
 
     /**
-     * Cache of property information that was queried for property launched, indexed by property ID
+     * What a player who has the menu open came with and was shown
      */
-    std::map<LWOOBJID, std::vector<PropertySelectQueryProperty>> propertyQueries;
+    struct Visit
+    {
+        LWOOBJID rocketId = LWOOBJID_EMPTY;
+        std::set<LWOCLONEID> offeredClones;
+    };
 
     /**
-     * The custom name for this property
+     * Returns the menu entry for the player's own property, whether or not it's claimed yet
      */
-    std::string m_PropertyName;
+    PropertySelectQueryProperty GetOwnEntry(Entity* entity) const;
 
     /**
-     * The base map ID for this property (Avant Grove, etc).
+     * Players who opened the menu, by object ID
      */
-    LWOMAPID m_MapID;
+    std::map<LWOOBJID, Visit> m_Visits;
 };

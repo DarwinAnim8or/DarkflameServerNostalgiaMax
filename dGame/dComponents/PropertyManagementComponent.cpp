@@ -23,6 +23,7 @@
 #include "CppScripts.h"
 #include "InventoryComponent.h"
 #include "BehaviorSlot.h"
+#include "ChatPackets.h"
 
 PropertyManagementComponent* PropertyManagementComponent::instance = nullptr;
 
@@ -262,7 +263,8 @@ void PropertyManagementComponent::OnStartBuilding()
 
 	const auto entrance = EntityManager::Instance()->GetEntitiesByComponent(COMPONENT_TYPE_PROPERTY_ENTRANCE);
 
-	originalPrivacyOption = privacyOption;
+	if (!building) originalPrivacyOption = privacyOption;
+	building = true;
 
 	SetPrivacyOption(PropertyPrivacyOption::Private); // Cant visit player which is building
 
@@ -290,9 +292,23 @@ void PropertyManagementComponent::OnFinishBuilding()
 
 	if (ownerEntity == nullptr) return;
 
+	// Only undo what OnStartBuilding did. The alpha editor normally never triggers it, and restoring the never-saved
+	// privacy option made the property private and unapproved after every edit.
+	if (!building) return;
+	building = false;
+
 	SetPrivacyOption(originalPrivacyOption);
 
 	UpdateApprovedStatus(false);
+}
+
+// Spawner id of a placed premade model. Persistent ids are small and count up from 1, and so do the object ids in the
+// level file: with only the client bit, a model took over a level spawner's id. The client then copied that spawner's
+// settings (is_smashable, loot, ...) onto the model. The persistent bit keeps the two ranges apart.
+static LWOOBJID GetModelSpawnerId(LWOOBJID id)
+{
+	id = GeneralUtils::SetBit(id, OBJECT_BIT_CLIENT);
+	return GeneralUtils::SetBit(id, OBJECT_BIT_PERSISTENT);
 }
 
 // Players for whom BeginPropertyEdit sent the hat's skill directly because they own no Thinking Hat.
@@ -475,7 +491,7 @@ void PropertyManagementComponent::UpdateModelPosition(const LWOOBJID id, const N
 			info.emulated = true;
 			info.emulator = EntityManager::Instance()->GetZoneControlEntity()->GetObjectID();
 
-			LWOOBJID id = static_cast<LWOOBJID>(persistentId) | 1ull << OBJECT_BIT_CLIENT;
+			LWOOBJID id = GetModelSpawnerId(persistentId);
 
 			info.spawnerID = id;
 			
@@ -530,7 +546,19 @@ void PropertyManagementComponent::DeleteModel(const LWOOBJID id, const int delet
 	}
 
 	const auto spawnerId = index->second;
-	
+
+	// Taking the model away without room for its item would destroy it.
+	auto* modelEntity = EntityManager::Instance()->GetEntity(id);
+
+	if (modelEntity != nullptr && modelEntity->GetLOT() == 14
+		&& inventoryComponent->FindItemBySubKey(spawnerId, eInventoryType::MODELS) == nullptr
+		&& inventoryComponent->GetInventory(eInventoryType::MODELS)->FindEmptySlot() == -1)
+	{
+		ChatPackets::SendSystemMessage(entity->GetSystemAddress(), u"Your models bag is full. Make some room before picking this up.");
+
+		return;
+	}
+
 	auto* spawner = dZoneManager::Instance()->GetSpawner(spawnerId);
 
 	models.erase(id);
@@ -555,41 +583,17 @@ void PropertyManagementComponent::DeleteModel(const LWOOBJID id, const int delet
 
 	if (model->GetLOT() == 14)
 	{
-		//add it to the inv
-		std::vector<LDFBaseData*> settings;
+		// Placing a brick-built model used up its item, so give it back. For LOT 14 the spawner ID is the blueprint ID.
+		// (Re-saving the blueprint while it was placed may already have added an item for it.)
+		auto* item = inventoryComponent->FindItemBySubKey(spawnerId, eInventoryType::MODELS);
 
-		//fill our settings with BBB gurbage
-		LDFBaseData* ldfBlueprintID = new LDFData<LWOOBJID>(u"blueprintid", model->GetVar<LWOOBJID>(u"blueprintid"));
-		LDFBaseData* userModelDesc = new LDFData<std::u16string>(u"userModelDesc", u"A cool model you made!");
-		LDFBaseData* userModelHasBhvr = new LDFData<bool>(u"userModelHasBhvr", false);
-		LDFBaseData* userModelID = new LDFData<LWOOBJID>(u"userModelID", model->GetVar<LWOOBJID>(u"userModelID"));
-		LDFBaseData* userModelMod = new LDFData<bool>(u"userModelMod", false);
-		LDFBaseData* userModelName = new LDFData<std::u16string>(u"userModelName", u"My Cool Model");
-		LDFBaseData* propertyObjectID = new LDFData<bool>(u"userModelOpt", true);
-		LDFBaseData* modelType = new LDFData<int>(u"userModelPhysicsType", 2);
-
-		settings.push_back(ldfBlueprintID);
-		settings.push_back(userModelDesc);
-		settings.push_back(userModelHasBhvr);
-		settings.push_back(userModelID);
-		settings.push_back(userModelMod);
-		settings.push_back(userModelName);
-		settings.push_back(propertyObjectID);
-		settings.push_back(modelType);
-
-		inventoryComponent->AddItem(6662, 1, HIDDEN, settings, LWOOBJID_EMPTY, false, false, spawnerId, INVALID, 13, false, -1);
-		auto* item = inventoryComponent->FindItemBySubKey(spawnerId);
-
-		if (item == nullptr) {
-			return;
-		}
-
-		if (deleteReason == 0)
+		if (item == nullptr)
 		{
-			//item->Equip();
+			inventoryComponent->AddItem(6662, 1, eInventoryType::MODELS, {}, LWOOBJID_EMPTY, false, false, spawnerId);
+			item = inventoryComponent->FindItemBySubKey(spawnerId, eInventoryType::MODELS);
 		}
 
-		if (deleteReason == 0 || deleteReason == 2)
+		if (item != nullptr && (deleteReason == 0 || deleteReason == 2))
 		{
 			GameMessages::SendUGCEquipPostDeleteBasedOnEditMode(entity->GetObjectID(), entity->GetSystemAddress(), item->GetId(), item->GetCount());
 		}
@@ -606,8 +610,6 @@ void PropertyManagementComponent::DeleteModel(const LWOOBJID id, const int delet
 		{
 			model->Smash(SILENT);
 		}
-
-		item->SetCount(0, true, false, false);
 
 		return;
 	}
@@ -709,8 +711,11 @@ void PropertyManagementComponent::Load()
 
 	while (lookupResult->next())
 	{
-		const LWOOBJID id = lookupResult->getUInt64(1);
 		const LOT lot = lookupResult->getInt(2);
+
+		// Brick-built models are stored under their blueprint id. Rows of other models saved before GetModelSpawnerId
+		// lack the persistent bit; Save() writes them back under the new id and drops the old row.
+		const LWOOBJID id = lot == 14 ? lookupResult->getUInt64(1) : GetModelSpawnerId(lookupResult->getUInt64(1));
 
 		const NiPoint3 position = 
 		{
@@ -807,7 +812,7 @@ void PropertyManagementComponent::Save()
 		return;
 	}
 
-	auto* insertion = Database::CreatePreppedStmt("INSERT INTO properties_contents (id, property_id, ugc_id, lot, x, y, z, rx, ry, rz, rw) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);");
+	auto* insertion = Database::CreatePreppedStmt("INSERT INTO properties_contents (id, property_id, ugc_id, lot, x, y, z, rx, ry, rz, rw) VALUES (?, ?, (SELECT id FROM ugc WHERE id = ?), ?, ?, ?, ?, ?, ?, ?, ?);");
 	auto* update = Database::CreatePreppedStmt("UPDATE properties_contents SET x = ?, y = ?, z = ?, rx = ?, ry = ?, rz = ?, rw = ? WHERE id = ?;");
 	auto* lookup = Database::CreatePreppedStmt("SELECT id FROM properties_contents WHERE property_id = ?;");
 	auto* remove = Database::CreatePreppedStmt("DELETE FROM properties_contents WHERE id = ?;");
@@ -849,7 +854,9 @@ void PropertyManagementComponent::Save()
 		{
 			insertion->setInt64(1, id);
 			insertion->setUInt64(2, propertyId);
-			insertion->setNull(3, 0);
+			// Brick-built models (LOT 14) are stored under their blueprint ID and need it to load again. Stays NULL for
+			// other models, and when the blueprint no longer exists.
+			insertion->setUInt64(3, entity->GetLOT() == 14 ? id & ~((1ULL << 32) | (1ULL << 60)) : 0);
 			insertion->setInt(4, entity->GetLOT());
 			insertion->setDouble(5, position.x);
 			insertion->setDouble(6, position.y);

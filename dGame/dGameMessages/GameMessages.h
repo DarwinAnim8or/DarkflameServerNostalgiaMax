@@ -135,8 +135,9 @@ namespace GameMessages {
 	void SendUncastSkill(Entity* entity, TSkillID skillID);
 	void SendPlayerReachedRespawnCheckpoint(Entity* entity, const NiPoint3& position, const NiQuaternion& rotation);
 
-	void SendAddSkill(Entity* entity, TSkillID skillID, int slotID);
-	void SendRemoveSkill(Entity* entity, TSkillID skillID);
+	// sysAddr: who to tell, for objects that aren't a player themselves, such as a car
+	void SendAddSkill(Entity* entity, TSkillID skillID, int slotID, const SystemAddress& sysAddr = UNASSIGNED_SYSTEM_ADDRESS);
+	void SendRemoveSkill(Entity* entity, TSkillID skillID, const SystemAddress& sysAddr = UNASSIGNED_SYSTEM_ADDRESS);
 
 	void SendFinishArrangingWithItem(Entity* entity, const LWOOBJID& buildAreaID);
 	void SendModularBuildEnd(Entity* entity);
@@ -303,9 +304,7 @@ namespace GameMessages {
 
 	void SendRemoveRunSpeedModifier(LWOOBJID objectId, uint32_t modifier, const SystemAddress& sysAddr);
 
-	void SendPropertyEntranceBegin(LWOOBJID objectId, const SystemAddress& sysAddr);
-
-	void SendPropertySelectQuery(LWOOBJID objectId, int32_t navOffset, bool thereAreMore, int32_t cloneId, bool hasFeaturedProperty, bool wasFriends, const std::vector<PropertySelectQueryProperty>& entries, const SystemAddress& sysAddr);
+	void SendPropertySelectQuery(LWOOBJID objectId, int32_t navOffset, int32_t totalProperties, bool isUISortRequest, int32_t currentSortType, LWOCLONEID myCloneId, const std::vector<PropertySelectQueryProperty>& entries, const SystemAddress& sysAddr);
 
 	void SendNotifyObject(LWOOBJID objectId, LWOOBJID objIDSender, std::u16string name, const SystemAddress& sysAddr, int param1 = 0, int param2 = 0);
 
@@ -425,10 +424,18 @@ namespace GameMessages {
 
 	void SendModuleAssemblyDBDataForClient(LWOOBJID objectId, LWOOBJID assemblyID, const std::u16string& data, const SystemAddress& sysAddr);
 
+	void SendPrepareForPossession(LWOOBJID objectId, LWOOBJID objToPossess, const SystemAddress& sysAddr);
+
+	void HandleReadyToPossess(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);
+
+	void SendSetPossessedObject(LWOOBJID objectId, LWOOBJID possessedObject, const SystemAddress& sysAddr);
+
 	void SendNotifyVehicleOfRacingObject(LWOOBJID objectId, LWOOBJID racingObjectID, const SystemAddress& sysAddr);
 
 	void SendRacingPlayerLoaded(LWOOBJID objectId, LWOOBJID playerID, LWOOBJID vehicleID, const SystemAddress& sysAddr);
 
+	void SendVehicleLockInput(LWOOBJID objectId, bool bLockWheels, const SystemAddress& sysAddr);
+	void HandleRacingPlayerClientEvent(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);
 	void SendVehicleUnlockInput(LWOOBJID objectId, bool bLockWheels, const SystemAddress& sysAddr);
 
 	void SendVehicleSetWheelLockState(LWOOBJID objectId, bool bExtraFriction, bool bLocked, const SystemAddress& sysAddr);

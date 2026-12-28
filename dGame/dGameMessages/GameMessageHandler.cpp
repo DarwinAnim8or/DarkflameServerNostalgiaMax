@@ -38,6 +38,19 @@
 
 using namespace std;
 
+// The race manager, if the player is driving this loaner car
+static RacingControlComponent* GetRaceOfDriver(Entity* player, Entity* vehicle) {
+	if (player == nullptr || !vehicle->HasComponent(COMPONENT_TYPE_VEHICLE_PHYSICS)) return nullptr;
+
+	for (auto* racingController : EntityManager::Instance()->GetEntitiesByComponent(COMPONENT_TYPE_RACING_CONTROL)) {
+		auto* racingControlComponent = racingController->GetComponent<RacingControlComponent>();
+
+		if (racingControlComponent != nullptr && racingControlComponent->IsDrivingLoanerCar(player, vehicle)) return racingControlComponent;
+	}
+
+	return nullptr;
+}
+
 // The client picks which object a message is for. NPCs, vendors, pets and builds are normal targets, but a player may
 // only act as their own player. The messages below are always for the player itself (checked against our logs).
 static bool MaySend(const GAME_MSG messageID, Entity* entity, Entity* sender) {
@@ -55,9 +68,6 @@ static bool MaySend(const GAME_MSG messageID, Entity* entity, Entity* sender) {
 		case GAME_MSG_REQUEST_SMASH_PLAYER:
 		case GAME_MSG_RESURRECT:
 		case GAME_MSG_REQUEST_RESURRECT:
-		case GAME_MSG_START_SKILL:
-		case GAME_MSG_SYNC_SKILL:
-		case GAME_MSG_REQUEST_SERVER_PROJECTILE_IMPACT:
 		case GAME_MSG_PICKUP_CURRENCY:
 		case GAME_MSG_PICKUP_ITEM:
 		case GAME_MSG_REQUEST_INVENTORY_SYNCH:
@@ -87,6 +97,12 @@ static bool MaySend(const GAME_MSG messageID, Entity* entity, Entity* sender) {
 		case GAME_MSG_CLIENT_TRADE_ACCEPT:
 		case GAME_MSG_CLIENT_TRADE_UPDATE:
 			return false;
+
+		// While driving, the car casts the skills.
+		case GAME_MSG_START_SKILL:
+		case GAME_MSG_SYNC_SKILL:
+		case GAME_MSG_REQUEST_SERVER_PROJECTILE_IMPACT:
+			return GetRaceOfDriver(sender, entity) != nullptr;
 
 		default:
 			return !entity->IsPlayer();
@@ -569,6 +585,10 @@ void GameMessageHandler::HandleMessage(RakNet::BitStream* inStream, const System
 
 			if (skill_component != nullptr)
 			{
+				// A hit on another car is up to the race; without data, the projectile is only cleared.
+				auto* race = GetRaceOfDriver(Player::GetPlayer(sysAddr), entity);
+				if (race != nullptr && race->OnLoanerCarProjectileImpact(entity, message.i64TargetID)) message.sBitStream.clear();
+
 				auto* bs = new RakNet::BitStream((unsigned char*) message.sBitStream.c_str(), message.sBitStream.size(), false);
 				
 				skill_component->SyncPlayerProjectile(message.i64LocalID, bs, message.i64TargetID);
@@ -643,7 +663,11 @@ void GameMessageHandler::HandleMessage(RakNet::BitStream* inStream, const System
 				echoStartSkill.timeToRecast = startSkill.timeToRecast;
 				echoStartSkill.Serialize(&bitStreamLocal);
 
-				Game::server->Send(&bitStreamLocal, entity->GetSystemAddress(), true);
+				// Not the caster's address: a car has none, and then its driver would cast twice.
+				Game::server->Send(&bitStreamLocal, sysAddr, true);
+
+				auto* race = GetRaceOfDriver(Player::GetPlayer(sysAddr), entity);
+				if (race != nullptr) race->OnLoanerCarSkill(entity, startSkill.skillID);
 			}
 		} break;
 
@@ -873,11 +897,11 @@ void GameMessageHandler::HandleMessage(RakNet::BitStream* inStream, const System
 			GameMessages::HandlePropertyEntranceSync(inStream, entity, sysAddr);
 			break;
 
-		/*case GAME_MSG_ENTER_PROPERTY1:
+		case GAME_MSG_ENTER_PROPERTY:
 			GameMessages::HandleEnterProperty(inStream, entity, sysAddr);
 			break;
 
-		case GAME_MSG_ZONE_PROPERTY_MODEL_ROTATED:
+		/*case GAME_MSG_ZONE_PROPERTY_MODEL_ROTATED:
 			EntityManager::Instance()->GetZoneControlEntity()->OnZonePropertyModelRotated(usr->GetLastUsedChar()->GetEntity());
 			break;
 
@@ -892,6 +916,14 @@ void GameMessageHandler::HandleMessage(RakNet::BitStream* inStream, const System
 		// Racing
 		case GAME_MSG_MODULE_ASSEMBLY_QUERY_DATA:
 			GameMessages::HandleModuleAssemblyQueryData(inStream, entity, sysAddr);
+			break;
+
+		case GAME_MSG_READY_TO_POSSESS:
+			GameMessages::HandleReadyToPossess(inStream, entity, sysAddr);
+			break;
+
+		case GAME_MSG_RACING_PLAYER_CLIENT_EVENT:
+			GameMessages::HandleRacingPlayerClientEvent(inStream, entity, sysAddr);
 			break;
 
 		//case GAME_MSG_ACKNOWLEDGE_POSSESSION:

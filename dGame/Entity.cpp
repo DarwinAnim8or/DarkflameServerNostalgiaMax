@@ -298,10 +298,10 @@ void Entity::Initialize() {
 		m_Components.insert(std::make_pair(COMPONENT_TYPE_RACING_CONTROL, new RacingControlComponent(this)));
 	}
 
-	const auto propertyEntranceComponentID = compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_PROPERTY_ENTRANCE);
-	if (propertyEntranceComponentID > 0) {
+	// The alpha registers this component with id 0 (LOT 3998, 4664, 7243).
+	if (compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_PROPERTY_ENTRANCE, -1) != -1) {
 		m_Components.insert(std::make_pair(COMPONENT_TYPE_PROPERTY_ENTRANCE,
-			new PropertyEntranceComponent(propertyEntranceComponentID, this)));
+			new PropertyEntranceComponent(this)));
 	}
 
 	if (compRegistryTable->GetByIDAndType(m_TemplateID, COMPONENT_TYPE_CONTROLLABLE_PHYSICS) > 0) {
@@ -473,6 +473,12 @@ void Entity::Initialize() {
 		if (m_TemplateID == 6253 || m_TemplateID == 6563 || m_TemplateID == 6668 || m_TemplateID == 8090
 			|| m_TemplateID == 8091 || m_TemplateID == 8222) {
 			comp->SetFaction(4);
+		}
+
+		// The race barricade, crates, chest and barrel have no is_smashable setting in the level, so the override above
+		// turned them off. The client plays the smash itself when a car hits them, but only if they are smashable.
+		if (m_TemplateID >= 8163 && m_TemplateID <= 8167) {
+			comp->SetIsSmashable(true);
 		}
 
 		m_Components.insert(std::make_pair(COMPONENT_TYPE_DESTROYABLE, comp));
@@ -1113,7 +1119,12 @@ void Entity::WriteBaseReplicaData(RakNet::BitStream* outBitStream, eReplicaPacke
         // (0x00ca4040) forwards a use to that object. So a quick build activator must name its quick build here.
         outBitStream->Write(m_ParentEntity != nullptr);
         if (m_ParentEntity != nullptr) outBitStream->Write(m_ParentEntity->GetObjectID());
-        outBitStream->Write0();           // field 7: subkey flag (no data)
+        // field 7: subkey (flag + u64). It becomes the object's LDF "subkey", from which LWOBlueprintComponent
+        // (PrepareConfigData 0x00c5be00) derives the nif/hkx of a brick-built model. Its replica data comes too late.
+        auto* blueprintComponent = GetComponent<BlueprintComponent>();
+        const LWOOBJID blueprintId = blueprintComponent != nullptr ? blueprintComponent->GetSubkey() : LWOOBJID_EMPTY;
+        outBitStream->Write(blueprintId != LWOOBJID_EMPTY);
+        if (blueprintId != LWOOBJID_EMPTY) outBitStream->Write(blueprintId);
         outBitStream->Write0();           // field 8: trigger_id (just a bool)
 
         // field 9: spawnerid (flag + opt uint64)
@@ -2333,6 +2344,12 @@ const NiPoint3& Entity::GetPosition() const {
 		return vehicel->GetPosition();
 	}
 
+	auto* rigidBodyPhantom = GetComponent<RigidbodyPhantomPhysicsComponent>();
+
+	if (rigidBodyPhantom != nullptr) {
+		return rigidBodyPhantom->GetPosition();
+	}
+
 	return NiPoint3::ZERO;
 }
 
@@ -2359,6 +2376,12 @@ const NiQuaternion& Entity::GetRotation() const {
 
 	if (vehicel != nullptr) {
 		return vehicel->GetRotation();
+	}
+
+	auto* rigidBodyPhantom = GetComponent<RigidbodyPhantomPhysicsComponent>();
+
+	if (rigidBodyPhantom != nullptr) {
+		return rigidBodyPhantom->GetRotation();
 	}
 
 	return NiQuaternion::IDENTITY;
@@ -2389,6 +2412,12 @@ void Entity::SetPosition(NiPoint3 position) {
 		vehicel->SetPosition(position);
 	}
 
+	auto* rigidBodyPhantom = GetComponent<RigidbodyPhantomPhysicsComponent>();
+
+	if (rigidBodyPhantom != nullptr) {
+		rigidBodyPhantom->SetPosition(position);
+	}
+
 	EntityManager::Instance()->SerializeEntity(this);
 }
 
@@ -2415,6 +2444,12 @@ void Entity::SetRotation(NiQuaternion rotation) {
 
 	if (vehicel != nullptr) {
 		vehicel->SetRotation(rotation);
+	}
+
+	auto* rigidBodyPhantom = GetComponent<RigidbodyPhantomPhysicsComponent>();
+
+	if (rigidBodyPhantom != nullptr) {
+		rigidBodyPhantom->SetRotation(rotation);
 	}
 
 	EntityManager::Instance()->SerializeEntity(this);

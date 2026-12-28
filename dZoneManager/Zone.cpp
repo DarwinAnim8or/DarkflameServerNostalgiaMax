@@ -530,13 +530,11 @@ void Zone::LoadPath(std::ifstream & file) {
 			BinaryIO::BinaryRead(file, waypoint.camera.bias);
 		}
 		else if (path.pathType == PathType::Race) {
-			uint8_t unknown;
-			BinaryIO::BinaryRead(file, unknown);
-			BinaryIO::BinaryRead(file, unknown);
-			float unknown1;
-			BinaryIO::BinaryRead(file, unknown1);
-			BinaryIO::BinaryRead(file, unknown1);
-			BinaryIO::BinaryRead(file, unknown1);
+			BinaryIO::BinaryRead(file, waypoint.racing.isResetNode);
+			BinaryIO::BinaryRead(file, waypoint.racing.isNonHorizontalCamera);
+			BinaryIO::BinaryRead(file, waypoint.racing.planeWidth);
+			BinaryIO::BinaryRead(file, waypoint.racing.planeHeight);
+			BinaryIO::BinaryRead(file, waypoint.racing.shortestDistanceToEnd);
 		}
 		else if (path.pathType == PathType::Rail) {
 			float unknown;

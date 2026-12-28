@@ -28,6 +28,7 @@
 #include "ChatPackets.h"
 #include "GameConfig.h"
 
+#include <algorithm>
 #include <sstream>
 #include <future>
 #include <chrono>
@@ -457,7 +458,8 @@ void GameMessages::SendChatModeUpdate(const LWOOBJID& objectID, uint8_t level) {
 	CMSGHEADER
 	bitStream.Write(objectID);
 	bitStream.Write((uint16_t)GAME_MSG_UPDATE_CHAT_MODE);
-	bitStream.Write(level);
+	// 0: the chat box has its words checked, 2: it does not. Same rule as "chatmode" in SendCreateCharacter.
+	bitStream.Write<uint8_t>(level > GAME_MASTER_LEVEL_FORUM_MODERATOR ? 2 : 0);
 	SEND_PACKET_BROADCAST
 }
 
@@ -1498,7 +1500,7 @@ void GameMessages::SendPlayerReachedRespawnCheckpoint(Entity* entity, const NiPo
 	SEND_PACKET;
 }
 
-void GameMessages::SendAddSkill(Entity* entity, TSkillID skillID, int slotID) {
+void GameMessages::SendAddSkill(Entity* entity, TSkillID skillID, int slotID, const SystemAddress& receiver) {
 	// Alpha AddSkill (109, Serialize 0x00a9ba90, names from ToString 0x00a9afe0): u32 AICombatWeight, u32 castType,
 	// u32 skillID, bit temporary, bit temporaryReplaceAttack -- all always present, no slot. The client
 	// (LWOSkillComponent::msgAddSkill 0x00d58060) makes any skill whose castType isn't 3/4/5 the active attack,
@@ -1518,11 +1520,11 @@ void GameMessages::SendAddSkill(Entity* entity, TSkillID skillID, int slotID) {
 	bitStream.Write(false); // temporary
 	bitStream.Write(false); // temporaryReplaceAttack
 
-	SystemAddress sysAddr = entity->GetSystemAddress();
+	SystemAddress sysAddr = receiver != UNASSIGNED_SYSTEM_ADDRESS ? receiver : entity->GetSystemAddress();
 	SEND_PACKET;
 }
 
-void GameMessages::SendRemoveSkill(Entity* entity, TSkillID skillID) {
+void GameMessages::SendRemoveSkill(Entity* entity, TSkillID skillID, const SystemAddress& receiver) {
 	CBITSTREAM;
 	CMSGHEADER;
 
@@ -1531,7 +1533,7 @@ void GameMessages::SendRemoveSkill(Entity* entity, TSkillID skillID) {
 	// Alpha RemoveSkill (110, Serialize 0x00a9bf20): only the u32 skill id (no 1.10 fromSkillSet bit).
 	bitStream.Write(static_cast<uint32_t>(skillID));
 
-	SystemAddress sysAddr = entity->GetSystemAddress();
+	SystemAddress sysAddr = receiver != UNASSIGNED_SYSTEM_ADDRESS ? receiver : entity->GetSystemAddress();
 	SEND_PACKET;
 }
 
@@ -3379,23 +3381,21 @@ void GameMessages::HandleBBBSaveRequest(RakNet::BitStream* inStream, Entity* ent
 
 void GameMessages::HandlePropertyEntranceSync(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr)
 {
-	bool includeNullAddress{};
-	bool includeNullDescription{};
-	bool playerOwn{};
+	// Alpha PropertyEntranceSync (769, Serialize 0x00b6e2a0): bit bPlayersOwn (always 0 from the menu), bit bUpdateUI,
+	// i32 lNumResults, i32 lReputationTime (always 0 from the menu), i32 lSortMethod, i32 lStartIndex, u32 length + chars sfilterText.
+	bool playersOwn{};
 	bool updateUi{};
 	int32_t numResults{};
-	int32_t reputation{};
+	int32_t reputationTime{};
 	int32_t sortMethod{};
 	int32_t startIndex{};
 	uint32_t filterTextLength{};
 	std::string filterText{};
 
-	inStream->Read(includeNullAddress);
-	inStream->Read(includeNullDescription);
-	inStream->Read(playerOwn);
+	inStream->Read(playersOwn);
 	inStream->Read(updateUi);
 	inStream->Read(numResults);
-	inStream->Read(reputation);
+	inStream->Read(reputationTime);
 	inStream->Read(sortMethod);
 	inStream->Read(startIndex);
 	inStream->Read(filterTextLength);
@@ -3417,35 +3417,23 @@ void GameMessages::HandlePropertyEntranceSync(RakNet::BitStream* inStream, Entit
 	numResults = std::clamp(numResults, 0, 100);
 	startIndex = std::max(startIndex, 0);
 
-	entranceComponent->OnPropertyEntranceSync(player,
-		includeNullAddress,
-		includeNullDescription,
-		playerOwn,
-		updateUi,
-		numResults,
-		reputation,
-		sortMethod,
-		startIndex,
-		filterText,
-		sysAddr
-	);
+	entranceComponent->OnPropertyEntranceSync(player, updateUi, numResults, sortMethod, startIndex, filterText);
 }
 
 void GameMessages::HandleEnterProperty(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr)
 {
-	uint32_t index{};
-	bool returnToZone{};
+	// Alpha EnterProperty (768, Serialize 0x00b6dce0): only the u32 clone ID of the chosen property.
+	LWOCLONEID cloneId = 0;
 
-	inStream->Read(index);
-	inStream->Read(returnToZone);
+	if (!inStream->Read(cloneId)) return;
 
 	auto* player = Player::GetPlayer(sysAddr);
 
 	auto* entranceComponent = entity->GetComponent<PropertyEntranceComponent>();
 
-	if (entranceComponent == nullptr) return;
+	if (entranceComponent == nullptr || player == nullptr) return;
 
-	entranceComponent->OnEnterProperty(player, index, returnToZone, sysAddr);
+	entranceComponent->OnEnterProperty(player, cloneId);
 }
 
 void GameMessages::HandleSetConsumableItem(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr) 
@@ -3670,20 +3658,10 @@ void GameMessages::SendRemoveRunSpeedModifier(LWOOBJID objectId, uint32_t modifi
 	SEND_PACKET;
 }
 
-void GameMessages::SendPropertyEntranceBegin(LWOOBJID objectId, const SystemAddress& sysAddr)
+void GameMessages::SendPropertySelectQuery(LWOOBJID objectId, int32_t navOffset, int32_t totalProperties, bool isUISortRequest, int32_t currentSortType, LWOCLONEID myCloneId, const std::vector<PropertySelectQueryProperty>& entries, const SystemAddress& sysAddr)
 {
-	CBITSTREAM;
-	CMSGHEADER;
-
-	bitStream.Write(objectId);
-        bitStream.Write(GAME_MSG::END);
-
-	if (sysAddr == UNASSIGNED_SYSTEM_ADDRESS) SEND_PACKET_BROADCAST;
-	SEND_PACKET;
-}
-
-void GameMessages::SendPropertySelectQuery(LWOOBJID objectId, int32_t navOffset, bool thereAreMore, int32_t cloneId, bool hasFeaturedProperty, bool wasFriends, const std::vector<PropertySelectQueryProperty>& entries, const SystemAddress& sysAddr)
-{
+	// Alpha PropertySelectQuery (772, Deserialize 0x00b6eae0): i32 navOffset, i32 totalProperties, bit isUISortRequest,
+	// i32 iCurrentSortType, i32 myCloneID, u32 count, entries.
 	CBITSTREAM;
 	CMSGHEADER;
 
@@ -3691,14 +3669,14 @@ void GameMessages::SendPropertySelectQuery(LWOOBJID objectId, int32_t navOffset,
 	bitStream.Write(GAME_MSG::GAME_MSG_PROPERTY_SELECT_QUERY);
 
 	bitStream.Write(navOffset);
-	bitStream.Write(thereAreMore);
-	bitStream.Write(cloneId);
-	bitStream.Write(hasFeaturedProperty);
-	bitStream.Write(wasFriends);
+	bitStream.Write(totalProperties);
+	bitStream.Write(isUISortRequest);
+	bitStream.Write(currentSortType);
+	bitStream.Write(myCloneId);
 
 	bitStream.Write<uint32_t>(entries.size());
 
-	for (auto& entry : entries)
+	for (const auto& entry : entries)
 	{
 		entry.Serialize(bitStream);
 	}
@@ -4965,8 +4943,21 @@ void GameMessages::HandleRequestDie(RakNet::BitStream* inStream, Entity* entity,
 			}
 		}
 
+		auto* sender = Player::GetPlayer(sysAddr);
+
+		// The alpha's cars have no possessable component, so also check it from the driver's side.
+		if (sender != nullptr && entity != sender)
+		{
+			auto* possessorComponent = sender->GetComponent<PossessorComponent>();
+
+			if (possessorComponent != nullptr && possessorComponent->GetPossessable() == entity->GetObjectID())
+			{
+				entity = sender;
+			}
+		}
+
 		// Only the sender, or the car they are driving.
-		if (entity != Player::GetPlayer(sysAddr)) return;
+		if (sender == nullptr || entity != sender) return;
 
 		racingControlComponent->OnRequestDie(entity);
 	}
@@ -5074,6 +5065,55 @@ void GameMessages::SendModuleAssemblyDBDataForClient(LWOOBJID objectId, LWOOBJID
 }
 
 
+void GameMessages::SendPrepareForPossession(LWOOBJID objectId, LWOOBJID objToPossess, const SystemAddress& sysAddr)
+{
+	CBITSTREAM;
+	CMSGHEADER;
+
+	bitStream.Write(objectId);
+	bitStream.Write(GAME_MSG::GAME_MSG_PREPARE_FOR_POSSESSION);
+
+	// The client answers with ReadyToPossess (0x00c64336).
+	bitStream.Write(objToPossess);
+
+	if (sysAddr == UNASSIGNED_SYSTEM_ADDRESS) SEND_PACKET_BROADCAST;
+	SEND_PACKET;
+}
+
+
+void GameMessages::HandleReadyToPossess(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr)
+{
+	LWOOBJID objToPossess = LWOOBJID_EMPTY;
+	if (!inStream->Read(objToPossess)) return;
+
+	// Players may only possess things as themselves.
+	if (entity != Player::GetPlayer(sysAddr)) return;
+
+	for (auto* racingController : EntityManager::Instance()->GetEntitiesByComponent(COMPONENT_TYPE_RACING_CONTROL))
+	{
+		auto* racingControlComponent = racingController->GetComponent<RacingControlComponent>();
+
+		if (racingControlComponent != nullptr) racingControlComponent->OnReadyToPossess(entity, objToPossess);
+	}
+}
+
+
+void GameMessages::SendSetPossessedObject(LWOOBJID objectId, LWOOBJID possessedObject, const SystemAddress& sysAddr)
+{
+	CBITSTREAM;
+	CMSGHEADER;
+
+	bitStream.Write(objectId);
+	bitStream.Write(GAME_MSG::GAME_MSG_SET_POSSESSED_OBJECT);
+
+	// Sent to the player; the client passes it on to the object as ChangePossession (0x00c65ad3). Empty = get out.
+	bitStream.Write(possessedObject);
+
+	if (sysAddr == UNASSIGNED_SYSTEM_ADDRESS) SEND_PACKET_BROADCAST;
+	SEND_PACKET;
+}
+
+
 void GameMessages::SendNotifyVehicleOfRacingObject(LWOOBJID objectId, LWOOBJID racingObjectID, const SystemAddress& sysAddr)
 {
 	CBITSTREAM;
@@ -5105,6 +5145,43 @@ void GameMessages::SendRacingPlayerLoaded(LWOOBJID objectId, LWOOBJID playerID, 
 	SEND_PACKET;
 }
 
+
+void GameMessages::SendVehicleLockInput(LWOOBJID objectId, bool bLockWheels, const SystemAddress& sysAddr)
+{
+	CBITSTREAM;
+	CMSGHEADER;
+
+	bitStream.Write(objectId);
+	bitStream.Write(GAME_MSG::GAME_MSG_VEHICLE_LOCK_INPUT);
+
+	bitStream.Write(bLockWheels);
+
+	if (sysAddr == UNASSIGNED_SYSTEM_ADDRESS) SEND_PACKET_BROADCAST;
+	SEND_PACKET;
+}
+
+void GameMessages::HandleRacingPlayerClientEvent(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr)
+{
+	// Alpha RacingPlayerClientEvent (1192, Serialize 0x00bdf5d0), sent to the car. The scripts put the car or something
+	// else in playerID, so the sender is taken from the connection instead.
+	uint32_t clientEventType = 0;
+	LWOOBJID objectID = LWOOBJID_EMPTY;
+	LWOOBJID playerID = LWOOBJID_EMPTY;
+
+	if (!inStream->Read(clientEventType)) return;
+	if (!inStream->Read(objectID)) return;
+	if (!inStream->Read(playerID)) return;
+
+	auto* player = Player::GetPlayer(sysAddr);
+	if (player == nullptr) return;
+
+	for (auto* racingController : EntityManager::Instance()->GetEntitiesByComponent(COMPONENT_TYPE_RACING_CONTROL))
+	{
+		auto* racingControlComponent = racingController->GetComponent<RacingControlComponent>();
+
+		if (racingControlComponent != nullptr) racingControlComponent->OnRacingPlayerClientEvent(player, entity, clientEventType, objectID);
+	}
+}
 
 void GameMessages::SendVehicleUnlockInput(LWOOBJID objectId, bool bLockWheels, const SystemAddress& sysAddr)
 {
@@ -6300,6 +6377,16 @@ void GameMessages::HandleEquipItem(RakNet::BitStream* inStream, Entity* entity) 
 		return;
 	}
 
+	// Putting on a Thinking Hat on your own property also enters edit mode (HandleUnequipItem ends it again).
+	// Build mode has to be on before the equip: InventoryComponent::EquipItem refuses hat 6086 outside it.
+	if (ModularBuildComponent::IsThinkingHat(item->GetLot()) && propertyManager != nullptr && propertyManager->GetOwnerId() == entity->GetObjectID()) {
+		propertyManager->BeginPropertyEdit(entity);
+
+		if (!item->IsEquipped()) item->Equip(); // BeginPropertyEdit may have picked another owned hat
+		EntityManager::Instance()->SerializeEntity(entity);
+		return;
+	}
+
 	/*if (item->GetLot() == 6416) { // if it's a rocket
 		std::vector<Entity*> rocketPads = EntityManager::Instance()->GetEntitiesByComponent(COMPONENT_TYPE_ROCKET_LAUNCH);
 		for (Entity* rocketPad : rocketPads) {
@@ -6385,6 +6472,13 @@ void GameMessages::HandleRequestUseItemOnTarget(RakNet::BitStream* inStream, Ent
 	// "RocketEquipped", the client plays the launch and answers with FireEventServerSide "ZonePlayer".
 	auto* rocketPad = target->GetComponent<RocketLaunchpadControlComponent>();
 	if (rocketPad != nullptr) {
+		// Property pads first let the player pick a property; EnterProperty then launches with this rocket.
+		auto* propertyEntrance = target->GetComponent<PropertyEntranceComponent>();
+		if (propertyEntrance != nullptr) {
+			propertyEntrance->OpenMenu(entity, itemToUse);
+			return;
+		}
+
 		rocketPad->Launch(entity, itemToUse);
 		return;
 	}
@@ -6652,6 +6746,20 @@ void GameMessages::HandleDownloadBlueprintMetadataRequest(RakNet::BitStream* inS
 	auto* player = Player::GetPlayer(sysAddr);
 	auto* inv = player != nullptr ? player->GetComponent<InventoryComponent>() : nullptr;
 	auto* item = inv != nullptr ? inv->FindItemById(targetObjectID) : nullptr;
+
+	// While a brick-built model is carried, the client asks on behalf of the display objects it made itself (ids only it
+	// knows, payload id 0). Those show the equipped model, so answer with that item's blueprint. Without the metadata
+	// LWOPropertyEditorComponent::RequestHKX (0x00d25af0) never loads the model's hkx and it cannot be placed.
+	if (item == nullptr && requestedId == LWOOBJID_EMPTY && inv != nullptr) {
+		auto* models = inv->GetInventory(eInventoryType::MODELS);
+		if (models != nullptr) {
+			for (const auto& pair : models->GetItems()) {
+				if (pair.second == nullptr || pair.second->GetLot() != 6662 || !pair.second->IsEquipped()) continue;
+				item = pair.second;
+				break;
+			}
+		}
+	}
 
 	// The blueprint id: the payload's id when the client knows it, else the item's subkey.
 	LWOOBJID blueprintSubKey = requestedId != LWOOBJID_EMPTY ? requestedId : (item != nullptr ? item->GetSubKey() : LWOOBJID_EMPTY);

@@ -227,6 +227,11 @@ private:
      */
 	PropertyPrivacyOption originalPrivacyOption = PropertyPrivacyOption::Private;
 
+    /**
+     * Whether OnStartBuilding ran and OnFinishBuilding has yet to undo it
+     */
+	bool building = false;
+
 	uint32_t moderationStatus = 0;
 	std::string moderationReason = "";
 };

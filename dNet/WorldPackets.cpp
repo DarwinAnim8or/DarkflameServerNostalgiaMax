@@ -137,13 +137,15 @@ void WorldPackets::SendCreateCharacter(const SystemAddress& sysAddr, const LWOOB
     
     RakNet::BitStream data;
     // The alpha client restores the character from flat LDF keys (missions, inventory, stats); saveData carries them.
-    data.Write<uint32_t>(13 + static_cast<uint32_t>(saveData.size())); //LDF key count
+    data.Write<uint32_t>(14 + static_cast<uint32_t>(saveData.size())); //LDF key count
 
     LDFData<LWOOBJID>* objid = new LDFData<LWOOBJID>(u"objid", objectID);
     LDFData<LOT>* lot = new LDFData<LOT>(u"template", 1);
     LDFData<std::u16string>* name = new LDFData<std::u16string>(u"name", username);
     LDFData<int32_t>* gmlevel = new LDFData<int32_t>(u"gmlevel", gm);
-    //LDFData<int32_t>* chatmode = new LDFData<int32_t>(u"chatmode", gm);
+    // Without this key the chat box stays in mode 2 and never asks the server to check the words in general chat.
+    // GMs above forum moderator skip the word filter, so they keep mode 2.
+    LDFData<int32_t>* chatmode = new LDFData<int32_t>(u"chatmode", gm > GAME_MASTER_LEVEL_FORUM_MODERATOR ? 2 : 0);
     LDFData<bool>* editor_enabled = new LDFData<bool>(u"editor_enabled", true);
     LDFData<int32_t>* editor_level = new LDFData<int32_t>(u"editor_level", 9);
 
@@ -162,7 +164,7 @@ void WorldPackets::SendCreateCharacter(const SystemAddress& sysAddr, const LWOOB
     lot->WriteToPacket(&data);
     name->WriteToPacket(&data);
     gmlevel->WriteToPacket(&data);
-    //chatmode->WriteToPacket(&data);
+    chatmode->WriteToPacket(&data);
     editor_enabled->WriteToPacket(&data);
     editor_level->WriteToPacket(&data);
     posX->WriteToPacket(&data);
@@ -180,7 +182,7 @@ void WorldPackets::SendCreateCharacter(const SystemAddress& sysAddr, const LWOOB
     delete objid;
     delete lot;
     delete gmlevel;
-    //delete chatmode;
+    delete chatmode;
     delete name;
     delete editor_level;
     delete editor_enabled;
