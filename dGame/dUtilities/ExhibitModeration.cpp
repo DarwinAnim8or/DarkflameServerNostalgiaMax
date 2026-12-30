@@ -294,14 +294,64 @@ namespace {
 		return ids;
 	}
 
+	// The client never shows a model on two pedestals of the same instance: each one picks from what the others don't
+	// have (0x00c97960, with the registry at 0x0176ad8c). AG's BattyShowcase has a real, rotating pedestal and six
+	// invisible ones in the bat cave, which used to take every model first and leave the real one empty. So the
+	// invisible ones ("secondary") never get the model that is reserved for the real one ("main").
+	bool ShowsModels(Entity* exhibit) {
+		return exhibit->GetVarAsString(u"exhibit_include_models_mine") == "1" || exhibit->GetVarAsString(u"exhibit_include_models_public") == "1";
+	}
+
+	bool IsMain(Entity* exhibit) {
+		return ShowsModels(exhibit) && exhibit->GetVarAsString(u"exhibit_accepts_dropped_models") == "1";
+	}
+
+	// The pedestals of the instance, the secondary ones first: they have to let go of a model before the main one can
+	// pick it.
+	struct Pedestals {
+		std::vector<Entity*> secondary;
+		std::vector<Entity*> others;
+	};
+
+	Pedestals PedestalsOf(const std::string& instance) {
+		Pedestals pedestals;
+		bool hasMain = false;
+		for (auto* exhibit : EntityManager::Instance()->GetEntitiesByComponent(COMPONENT_TYPE_EXHIBIT)) {
+			if (ExhibitModeration::InstanceOf(exhibit) != instance) continue;
+			hasMain |= IsMain(exhibit);
+			(ShowsModels(exhibit) && !IsMain(exhibit) ? pedestals.secondary : pedestals.others).push_back(exhibit);
+		}
+		if (!hasMain) {
+			pedestals.others.insert(pedestals.others.end(), pedestals.secondary.begin(), pedestals.secondary.end());
+			pedestals.secondary.clear();
+		}
+		return pedestals;
+	}
+
+	// The model only the main pedestal may show: the one in its spotlight, else the newest.
+	uint64_t ReservedModel(const std::string& instance, LWOOBJID viewer, const ExhibitModeration::ModelList& models) {
+		uint64_t reserved = models.empty() ? 0 : models.front().first;
+		for (const auto& spot : spotlights) {
+			if (spot.instance != instance) continue;
+			if (viewer != LWOOBJID_EMPTY && spot.player == viewer) return spot.ugcId | SubkeyFlags; // their own goes first
+			if (spot.player == LWOOBJID_EMPTY) reserved = spot.ugcId | SubkeyFlags;
+		}
+		return reserved;
+	}
+
+	void SendSecondary(Entity* exhibit, ExhibitModeration::ModelList models, uint64_t reserved, const SystemAddress& sysAddr, bool broadcast) {
+		models.erase(std::remove_if(models.begin(), models.end(), [&](const auto& model) { return model.first == reserved; }), models.end());
+		GameMessages::SendExhibitModelList(exhibit->GetObjectID(), models, sysAddr, broadcast, true);
+	}
+
 	// Sends every pedestal of the instance to one player, with their own pending model.
 	void SendModelsTo(const std::string& instance, Entity* player) {
 		ExhibitModeration::ModelList models;
 		if (player == nullptr || !ExhibitModeration::LookupAll(instance, player, models)) return;
-		for (auto* exhibit : EntityManager::Instance()->GetEntitiesByComponent(COMPONENT_TYPE_EXHIBIT)) {
-			if (ExhibitModeration::InstanceOf(exhibit) != instance) continue;
-			GameMessages::SendExhibitModelList(exhibit->GetObjectID(), models, player->GetSystemAddress(), false);
-		}
+		const auto pedestals = PedestalsOf(instance);
+		const auto reserved = ReservedModel(instance, player->GetObjectID(), models);
+		for (auto* exhibit : pedestals.secondary) SendSecondary(exhibit, models, reserved, player->GetSystemAddress(), false);
+		for (auto* exhibit : pedestals.others) GameMessages::SendExhibitModelList(exhibit->GetObjectID(), models, player->GetSystemAddress(), false);
 	}
 
 	// The IdolShowcase pedestal by the Battle Trench shows nothing until its level is left and entered again, i.e. until
@@ -608,17 +658,16 @@ bool ExhibitModeration::Lookup(const std::string& instance, Entity* viewer, bool
 }
 
 void ExhibitModeration::BroadcastModels(const std::string& instance) {
-	// Every pedestal of the instance, not just one: AG's bat cave has a real pedestal plus six phantom ones, all named
-	// BattyShowcase, and each picks its own random model from the list.
+	// Every pedestal of the instance, not just one: see PedestalsOf.
 	if (FindExhibit(instance) == nullptr) return; // other worlds notice the change in their own Update()
 	ModelList models;
 	if (!LookupAll(instance, nullptr, models)) return;
 	sent[instance] = SortedIds(models);
 	spotlights.erase(std::remove_if(spotlights.begin(), spotlights.end(), [&](const Spotlit& s) { return s.instance == instance; }), spotlights.end());
-	for (auto* exhibit : EntityManager::Instance()->GetEntitiesByComponent(COMPONENT_TYPE_EXHIBIT)) {
-		if (InstanceOf(exhibit) != instance) continue;
-		GameMessages::SendExhibitModelList(exhibit->GetObjectID(), models, UNASSIGNED_SYSTEM_ADDRESS, true);
-	}
+	const auto pedestals = PedestalsOf(instance);
+	const auto reserved = ReservedModel(instance, LWOOBJID_EMPTY, models);
+	for (auto* exhibit : pedestals.secondary) SendSecondary(exhibit, models, reserved, UNASSIGNED_SYSTEM_ADDRESS, true);
+	for (auto* exhibit : pedestals.others) GameMessages::SendExhibitModelList(exhibit->GetObjectID(), models, UNASSIGNED_SYSTEM_ADDRESS, true);
 
 	// That list has no pending model in it; the player who is waiting for theirs keeps seeing it.
 	if (RowBlueprint(instance, "pending_blueprint_id") == 0) return;
@@ -636,6 +685,17 @@ void ExhibitModeration::Spotlight(Entity* exhibit, uint64_t ugcId, Entity* onlyF
 		return s.exhibit == exhibitId && (playerId == LWOOBJID_EMPTY || s.player == playerId);
 	}), spotlights.end());
 	spotlights.push_back({ InstanceOf(exhibit), exhibitId, ugcId, playerId, SpotlightTime });
+
+	// Make the instance's secondary pedestals let go of it, or this one couldn't show it.
+	const auto instance = InstanceOf(exhibit);
+	const auto& sysAddr = onlyFor != nullptr ? onlyFor->GetSystemAddress() : UNASSIGNED_SYSTEM_ADDRESS;
+	ModelList all;
+	const auto pedestals = PedestalsOf(instance);
+	if (!pedestals.secondary.empty() && LookupAll(instance, onlyFor, all)) {
+		for (auto* other : pedestals.secondary) {
+			if (other != exhibit) SendSecondary(other, all, ugcId | SubkeyFlags, sysAddr, onlyFor == nullptr);
+		}
+	}
 
 	const ModelList models{ { ugcId | SubkeyFlags, ModelName(ugcId) } };
 	if (onlyFor != nullptr) GameMessages::SendExhibitModelList(exhibitId, models, onlyFor->GetSystemAddress(), false);
@@ -760,6 +820,20 @@ bool ExhibitModeration::LookupAll(const std::string& instance, Entity* viewer, M
 	models = std::move(history);
 	for (auto& model : models) model.first |= SubkeyFlags;
 	return true;
+}
+
+void ExhibitModeration::SendModelsFor(Entity* exhibit, Entity* viewer, const SystemAddress& sysAddr) {
+	ModelList models;
+	if (!ModelsFor(exhibit, viewer, models)) return;
+	const auto instance = InstanceOf(exhibit);
+	const auto secondary = PedestalsOf(instance).secondary;
+	const bool spotlit = std::any_of(spotlights.begin(), spotlights.end(), [&](const Spotlit& s) { return s.exhibit == exhibit->GetObjectID(); });
+	if (!spotlit && std::find(secondary.begin(), secondary.end(), exhibit) != secondary.end()) {
+		const auto viewerId = viewer != nullptr ? viewer->GetObjectID() : LWOOBJID_EMPTY;
+		SendSecondary(exhibit, models, ReservedModel(instance, viewerId, models), sysAddr, false);
+	} else {
+		GameMessages::SendExhibitModelList(exhibit->GetObjectID(), models, sysAddr, false);
+	}
 }
 
 void ExhibitModeration::OnBlueprintDeleted(uint64_t ugcId) {

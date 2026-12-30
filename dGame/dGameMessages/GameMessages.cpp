@@ -73,6 +73,7 @@
 #include "NsJonnyFlagMissionServer.h"
 #include "ExhibitModeration.h"
 #include "ExhibitVotes.h"
+#include "BuildAreas.h"
 
 #include <cmath>
 #include <unordered_map>
@@ -454,14 +455,14 @@ void GameMessages::SendServerDoneLoadingAllObjects(Entity* entity, const SystemA
 	SEND_PACKET
 }
 
-void GameMessages::SendChatModeUpdate(const LWOOBJID& objectID, uint8_t level) {
+void GameMessages::SendChatModeUpdate(const LWOOBJID& objectID, uint8_t level, const SystemAddress& sysAddr) {
 	CBITSTREAM
 	CMSGHEADER
 	bitStream.Write(objectID);
 	bitStream.Write((uint16_t)GAME_MSG_UPDATE_CHAT_MODE);
 	// 0: the chat box has its words checked, 2: it does not. Same rule as "chatmode" in SendCreateCharacter.
 	bitStream.Write<uint8_t>(level > GAME_MASTER_LEVEL_FORUM_MODERATOR ? 2 : 0);
-	SEND_PACKET_BROADCAST
+	SEND_PACKET // only this player's own chat box
 }
 
 void GameMessages::SendGMLevelBroadcast(const LWOOBJID& objectID, uint8_t level) {
@@ -475,6 +476,16 @@ void GameMessages::SendGMLevelBroadcast(const LWOOBJID& objectID, uint8_t level)
 }
 
 void GameMessages::SendAddItemToInventoryClientSync(Entity* entity, const SystemAddress& sysAddr, Item* item, const LWOOBJID& objectID, bool showFlyingLoot, int itemCount, LWOOBJID subKey) {
+	auto* inventory = item->GetInventory();
+	const auto inventoryType = inventory != nullptr ? static_cast<uint32_t>(inventory->GetType()) : 0u;
+
+	// Their client shows a challenge's bricks now; it gets the whole bag when they leave the build area.
+	if (inventoryType == eInventoryType::BRICKS && BuildAreas::HidesBricks(entity->GetObjectID())) return;
+
+	SendAddItemToInventoryClientSync(entity, sysAddr, item->GetLot(), inventoryType, item->GetSlot(), objectID, showFlyingLoot, itemCount, subKey);
+}
+
+void GameMessages::SendAddItemToInventoryClientSync(Entity* entity, const SystemAddress& sysAddr, LOT lot, uint32_t inventoryType, uint32_t slot, const LWOOBJID& objectID, bool showFlyingLoot, int itemCount, LWOOBJID subKey) {
 	CBITSTREAM
 	CMSGHEADER
 
@@ -483,10 +494,7 @@ void GameMessages::SendAddItemToInventoryClientSync(Entity* entity, const System
 
 	// Alpha AddItemToInventoryClientSync (199, Serialize 0x00ab9850; names from the Lua marshaller 0x00ab8da0).
 	// Every field is always present: no bound/BOE/BOP bits, no extraInfo, no default flags.
-	auto* inventory = item->GetInventory();
-	const auto inventoryType = inventory != nullptr ? static_cast<uint32_t>(inventory->GetType()) : 0u;
-
-	bitStream.Write<uint32_t>(item->GetLot());                                   // iObjTemplate
+	bitStream.Write<uint32_t>(lot);                                              // iObjTemplate
 	bitStream.Write<int64_t>(subKey != LWOOBJID_EMPTY ? subKey : 0);             // iSubkey
 	bitStream.Write<uint32_t>(inventoryType);                                    // invType
 	bitStream.Write<uint32_t>(itemCount);                                        // itemCount
@@ -496,7 +504,7 @@ void GameMessages::SendAddItemToInventoryClientSync(Entity* entity, const System
 	bitStream.Write(0.0f);
 	bitStream.Write(0.0f);
 	bitStream.Write(showFlyingLoot);                                             // showFlyingLoot
-	bitStream.Write<uint32_t>(item->GetSlot());                                  // slotID
+	bitStream.Write<uint32_t>(slot);                                             // slotID
 
 	SEND_PACKET
 }
@@ -6426,16 +6434,25 @@ static bool HandleShowcaseNpcModel(Entity* player, Entity* npc, LWOOBJID itemToU
 	if (lot != 6662) return true;
 
 	auto* missionComponent = player->GetComponent<MissionComponent>();
-	if (missionComponent != nullptr) missionComponent->Progress(MissionTaskType::MISSION_TASK_TYPE_SHOWCASE_MODEL, 6662, npc->GetObjectID());
+	if (missionComponent != nullptr && BuildAreas::CountsForShowcaseMission(player, nullptr, ExhibitVotes::ToUgcId(item->GetSubKey()))) {
+		missionComponent->Progress(MissionTaskType::MISSION_TASK_TYPE_SHOWCASE_MODEL, 6662, npc->GetObjectID());
+	}
 	return true;
 }
 
 // Opens brick-by-brick for a brick dropped inside a showcase build area or on a claimed property owned by this player.
-static bool TryOpenBrickMode(Entity* entity, Item* item) {
+static bool TryOpenBrickMode(Entity* entity, Item* item, LWOOBJID itemId) {
+	// A challenge's bricks are only on the client.
+	if (item == nullptr && BuildAreas::IsLent(entity->GetObjectID(), itemId)) {
+		GameMessages::SendToggleBBB(entity->GetObjectID(), entity->GetSystemAddress(), 0, true);
+		return true;
+	}
+
 	if (item == nullptr || item->GetInventory() == nullptr || item->GetInventory()->GetType() != eInventoryType::BRICKS) return false;
 
 	auto* exhibit = GameMessages::FindBuildAreaExhibit(entity->GetPosition());
 	if (exhibit != nullptr) {
+		BuildAreas::BeforeBrickMode(entity, exhibit);
 		Game::logger->Log("GameMessages", "%llu opens brick-by-brick in build area %s (exhibit %llu)\n", entity->GetObjectID(), ExhibitModeration::InstanceOf(exhibit).c_str(), exhibit->GetObjectID());
 		GameMessages::SendToggleBBB(entity->GetObjectID(), entity->GetSystemAddress(), 0, true);
 		return true;
@@ -6475,7 +6492,7 @@ void GameMessages::HandleRequestUseItemOnTarget(RakNet::BitStream* inStream, Ent
 
 	auto* target = EntityManager::Instance()->GetEntity(targetObject);
 	if (target == nullptr) {
-		TryOpenBrickMode(entity, item);
+		TryOpenBrickMode(entity, item, itemToUse);
 		return;
 	}
 
@@ -6505,7 +6522,7 @@ void GameMessages::HandleRequestUseItemOnTarget(RakNet::BitStream* inStream, Ent
 	}
 
 	// The floor of a build area can be an object instead of terrain: GF's idol cave stands on LOT 6485.
-	TryOpenBrickMode(entity, item);
+	TryOpenBrickMode(entity, item, itemToUse);
 }
 
 // `ugc.filename` is stored WTF8 (UTF-8 compatible); decode back to UTF-16 for the wire.
@@ -6553,7 +6570,9 @@ void GameMessages::HandleExhibitPlacement(Entity* player, Entity* exhibit, LWOOB
 	// (0x00d4f740) hands it to a pedestal in the NPC's groups as local DoNPCShowcaseModelSubmission (1023), which
 	// opens the normal pedestal placement UI. So the mission completes when the model lands on the pedestal.
 	if (auto* missionComponent = player->GetComponent<MissionComponent>()) {
-		missionComponent->Progress(MissionTaskType::MISSION_TASK_TYPE_SHOWCASE_MODEL, 6662, exhibit->GetObjectID());
+		if (BuildAreas::CountsForShowcaseMission(player, exhibit, ugcId)) {
+			missionComponent->Progress(MissionTaskType::MISSION_TASK_TYPE_SHOWCASE_MODEL, 6662, exhibit->GetObjectID());
+		}
 		// Pedestal challenges count as interacting with the pedestal, e.g. GF's 381 "Secret Entrance"
 		// (task type 15, target 6406): placing the idol unlocks the Battle Trench survival entrance. The client only
 		// checks the model's size, so the bricks are checked here. LOT 6406 is not only the idol's pedestal: one
@@ -6621,12 +6640,19 @@ void GameMessages::HandleExhibitQueryCurrentModel(Entity* exhibit, const SystemA
 
 	// The approved models, and the asking player's own pending one. An exhibit that was cleared (row, no model) gets an
 	// empty list so a model shown before disappears; one that never had a row is left as the level made it.
-	ExhibitModeration::ModelList models;
-	if (!ExhibitModeration::ModelsFor(exhibit, Player::GetPlayer(sysAddr), models)) return;
-	SendExhibitModelList(exhibit->GetObjectID(), models, sysAddr, false);
+	ExhibitModeration::SendModelsFor(exhibit, Player::GetPlayer(sysAddr), sysAddr);
 }
 
-void GameMessages::SendExhibitModelList(LWOOBJID exhibitId, const std::vector<std::pair<uint64_t, std::u16string>>& models, const SystemAddress& sysAddr, bool broadcast) {
+void GameMessages::SendExhibitModelList(LWOOBJID exhibitId, const std::vector<std::pair<uint64_t, std::u16string>>& models, const SystemAddress& sysAddr, bool broadcast, bool releaseIfEmpty) {
+	// An empty list takes the model off the pedestal, but the client still counts it as shown there, so no other pedestal
+	// of the instance can show it (FUN_00c98bf0 skips displayModel, 0x00c982d0, which would clear that). An element in none
+	// of the five groups does get there, and then nothing is picked.
+	if (models.empty() && releaseIfEmpty) {
+		SendExhibitModelList(exhibitId, { { 0, u"" } }, sysAddr, broadcast, true);
+		return;
+	}
+	const bool release = releaseIfEmpty && models.size() == 1 && models.front().first == 0;
+
 	// Alpha ExhibitModelQueryResponse (643, Serialize 0x00b471f0): 5 u32 header counts, u32 element count,
 	// then per element (stride 0x1a8) the field list from reference_only/gamemessages/serialization/0500-0749.md.
 	// The client (FUN_00c98bf0) stores the counts and copies the vector; FUN_00c97960 then picks one element at random
@@ -6652,11 +6678,11 @@ void GameMessages::SendExhibitModelList(LWOOBJID exhibitId, const std::vector<st
 	bitStream.Write(exhibitId);
 	bitStream.Write(static_cast<uint16_t>(GAME_MSG::GAME_MSG_EXHIBIT_MODEL_QUERY_RESPONSE));
 	const uint32_t count = static_cast<uint32_t>(models.size());
-	bitStream.Write<uint32_t>(voting ? 0 : count); // header count 1: mine
+	bitStream.Write<uint32_t>(voting || release ? 0 : count); // header count 1: mine
 	bitStream.Write<uint32_t>(0);
 	bitStream.Write<uint32_t>(0);
 	bitStream.Write<uint32_t>(0);
-	bitStream.Write<uint32_t>(voting ? count : 0); // header count 5: public
+	bitStream.Write<uint32_t>(voting && !release ? count : 0); // header count 5: public
 	bitStream.Write<uint32_t>(count); // element count
 	for (const auto& model : models) {
 		const uint64_t blueprintSubKey = model.first;
@@ -6746,31 +6772,52 @@ void GameMessages::SendAdjustVotesLeft(LWOOBJID playerId, int32_t delta, const S
 	SEND_PACKET;
 }
 
+void GameMessages::SendUpdateReputation(LWOOBJID playerId, uint64_t total, const SystemAddress& sysAddr) {
+	// Alpha UpdateReputation (678): u64, the new total. 0x00c6be00 stores it at LWOCharacterComponent +0x158, which the
+	// passport reads when it opens.
+	CBITSTREAM;
+	CMSGHEADER;
+	bitStream.Write(playerId);
+	bitStream.Write(static_cast<uint16_t>(GAME_MSG::GAME_MSG_UPDATE_REPUTATION));
+	bitStream.Write<uint64_t>(total);
+	SEND_PACKET;
+}
+
 void GameMessages::HandleMoveInventoryBatch(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr) {
 	// Alpha MoveInventoryBatch (868, Serialize 0x00b8ac40, field names from ToString 0x00b89b40), wire order:
-	// bit bAllowPartial, bit bOutSuccess, u32 count, u32 dstBag, u32 srcBag, u64 iObjID, u32 moveLOT, u64 iObjIDDest.
+	// bit bAllowPartial, bit bOutSuccess, u32 count, u32 dstBag, u32 moveLOT, u64 moveSubkey, u32 srcBag, u64 startObjectID.
 	bool bAllowPartial = false;
 	bool bOutSuccess = false;
 	uint32_t count = 0;
 	uint32_t dstBag = 0;
 	uint32_t srcBag = 0;
-	LWOOBJID iObjID = LWOOBJID_EMPTY;
+	LWOOBJID moveSubkey = LWOOBJID_EMPTY;
 	uint32_t moveLOT = LOT_NULL;
-	LWOOBJID iObjIDDest = LWOOBJID_EMPTY;
+	LWOOBJID iObjID = LWOOBJID_EMPTY;
 
 	inStream->Read(bAllowPartial);
 	inStream->Read(bOutSuccess);
 	inStream->Read(count);
 	inStream->Read(dstBag);
+	inStream->Read(moveLOT);
+	inStream->Read(moveSubkey);
 	inStream->Read(srcBag);
 	inStream->Read(iObjID);
-	inStream->Read(moveLOT);
-	inStream->Read(iObjIDDest);
 
 	Game::logger->Log("GameMessages", "MoveInventoryBatch: LOT %u x%u, bag %u -> %u, item %llu\n", moveLOT, count, srcBag, dstBag, iObjID);
 
 	auto* inv = entity != nullptr ? entity->GetComponent<InventoryComponent>() : nullptr;
 	if (inv == nullptr) return;
+
+	// Bag 9 is the client's brick-by-brick table. Bricks go there while building and come back afterwards, so the server's
+	// bag stays as it is.
+	constexpr uint32_t tableBag = 9;
+	if (srcBag == tableBag || dstBag == tableBag) {
+		if (srcBag != dstBag) BuildAreas::OnTableMove(entity->GetObjectID(), moveLOT, count, dstBag == tableBag);
+		return;
+	}
+	// Not the player's own bricks.
+	if (srcBag == eInventoryType::BRICKS && BuildAreas::HidesBricks(entity->GetObjectID())) return;
 
 	auto* item = inv->FindItemById(iObjID);
 	if (item == nullptr && IsClientBag(srcBag)) item = inv->FindItemByLot(moveLOT, static_cast<eInventoryType>(srcBag));
@@ -6994,17 +7041,25 @@ void GameMessages::HandleRemoveItemFromInventory(RakNet::BitStream* inStream, En
 	InventoryComponent* inv = static_cast<InventoryComponent*>(entity->GetComponent(COMPONENT_TYPE_INVENTORY));
 	if (!inv) return;
 
+	// A challenge's brick, which only the client has. Below, its LOT would find the player's own brick.
+	const bool lent = BuildAreas::HidesBricks(entity->GetObjectID()) &&
+		(eInvType == eInventoryType::BRICKS || BuildAreas::IsLent(entity->GetObjectID(), iObjID));
+
 	// Resolve the item robustly: the trash flow may carry only the subkey (blueprint id) or only the LOT.
-	auto* item = inv->FindItemById(iObjID);
-	if (item == nullptr && iSubkey != LWOOBJID_EMPTY) item = inv->FindItemBySubKey(iSubkey);
-	if (item == nullptr && iObjTemplate != LOT_NULL && IsClientBag(eInvType)) item = inv->FindItemByLot(iObjTemplate, static_cast<eInventoryType>(eInvType));
-	if (item == nullptr && iObjTemplate != LOT_NULL) item = inv->FindItemByLot(iObjTemplate);
+	auto* item = lent ? nullptr : inv->FindItemById(iObjID);
+	if (!lent && item == nullptr && iSubkey != LWOOBJID_EMPTY) item = inv->FindItemBySubKey(iSubkey);
+	if (!lent && item == nullptr && iObjTemplate != LOT_NULL && IsClientBag(eInvType)) item = inv->FindItemByLot(iObjTemplate, static_cast<eInventoryType>(eInvType));
+	if (!lent && item == nullptr && iObjTemplate != LOT_NULL) item = inv->FindItemByLot(iObjTemplate);
 
 	// The alpha client's trash sends bConfirmed = 0 and iStackCount = 0 (seen in logs), so bDeleteItem alone means
 	// "delete", and a stack count of 0 means the whole item.
 	if (item != nullptr && (iStackCount == 0 || iStackCount > item->GetCount())) iStackCount = item->GetCount();
 
 	bool removed = false;
+	if (lent && bDeleteItem) {
+		iStackCount = BuildAreas::OnLentRemoved(entity->GetObjectID(), iObjID, iObjTemplate, iStackCount);
+		removed = iStackCount > 0;
+	}
 	if (item != nullptr && bDeleteItem) {
 		const bool isModel = (item->GetLot() == 6662) || (item->GetSubKey() != LWOOBJID_EMPTY);
 		if (isModel) {
@@ -7113,6 +7168,9 @@ void GameMessages::HandleMoveItemBetweenInventoryTypes(RakNet::BitStream* inStre
 	if (!inv) return;
 
 	if (!IsClientBag(inventoryTypeB)) return;
+
+	// Those are a challenge's bricks, not the player's own.
+	if (inventoryTypeA == eInventoryType::BRICKS && BuildAreas::HidesBricks(entity->GetObjectID())) return;
 
 	auto* item = IsClientBag(inventoryTypeA) ? inv->FindItemByLot(templateID, static_cast<eInventoryType>(inventoryTypeA)) : nullptr;
 	if (item == nullptr) item = inv->FindItemByLot(templateID);
@@ -7499,6 +7557,7 @@ void GameMessages::HandleUseNonEquipmentItem(RakNet::BitStream* inStream, Entity
 	if (!inv) return;
 
 	auto* item = inv->FindItemById(itemConsumed);
+	if (item == nullptr && TryOpenBrickMode(entity, nullptr, itemConsumed)) return;
 
 	// Using something takes it from its normal bag, so a sold package would never run out.
 	if (item == nullptr || IsInBuyback(item))
@@ -7507,7 +7566,7 @@ void GameMessages::HandleUseNonEquipmentItem(RakNet::BitStream* inStream, Entity
 	}
 
 	// Dropping a brick on the ground ends up here (NDUIScene::UseItemOn found no target object).
-	if (TryOpenBrickMode(entity, item)) return;
+	if (TryOpenBrickMode(entity, item, itemConsumed)) return;
 
 	item->UseNonEquip();
 }

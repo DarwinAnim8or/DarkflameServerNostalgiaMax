@@ -5,6 +5,7 @@
 #include <thread>
 #include <algorithm>
 
+#include "ModularBuildComponent.h"
 #include "MD5.h"
 
 //DLU Includes:
@@ -96,7 +97,8 @@ static std::vector<LDFBaseData*> BuildAlphaSaveData(const std::string& xmlData) 
 					data.push_back(new LDFData<int32_t>(key(prefix + "slot"), i->IntAttribute("s")));
 					data.push_back(new LDFData<LWOOBJID>(key(prefix + "subkey"), i->Int64Attribute("sk")));
 					data.push_back(new LDFData<bool>(key(prefix + "bonded"), i->BoolAttribute("b")));
-					data.push_back(new LDFData<bool>(key(prefix + "equip"), i->BoolAttribute("eq")));
+					// Older saves can have the Thinking Hat marked as worn; it is only worn while building.
+					data.push_back(new LDFData<bool>(key(prefix + "equip"), i->BoolAttribute("eq") && !ModularBuildComponent::IsThinkingHat(i->IntAttribute("l"))));
 				}
 			}
 		}
@@ -202,6 +204,7 @@ static std::vector<LDFBaseData*> BuildAlphaSaveData(const std::string& xmlData) 
 #include "SlashCommandHandler.h"
 #include "ExhibitModeration.h"
 #include "ExhibitVotes.h"
+#include "BuildAreas.h"
 #include "NameModeration.h"
 #include "PropertyManagementComponent.h"
 #include "InventoryComponent.h"
@@ -506,6 +509,7 @@ int main(int argc, char** argv) {
 
 			ExhibitModeration::Update(deltaTime);
 			ExhibitVotes::Update(deltaTime);
+			BuildAreas::Update(deltaTime);
 			NameModeration::Update(deltaTime);
 		}
 

@@ -46,6 +46,9 @@ namespace ExhibitVotes {
 	/// Adds to a character's total only; the caller progresses the achievements.
 	void AddTotal(uint32_t characterId, uint32_t amount);
 
+	/// Tells the player's client their total, after it changed.
+	void SendTotal(Entity* player);
+
 	/// A character's total reputation.
 	uint64_t TotalOf(uint32_t characterId);
 

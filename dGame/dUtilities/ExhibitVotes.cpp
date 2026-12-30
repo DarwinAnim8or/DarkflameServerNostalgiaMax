@@ -154,6 +154,7 @@ namespace {
 				if (!ClaimPending(entry.first, entry.second)) continue;
 				auto* player = ready[entry.first];
 				ProgressRanks(player, entry.second);
+				ExhibitVotes::SendTotal(player);
 				Tell(player, "Players voted for your models! You earned " + std::to_string(entry.second) + " reputation.");
 			}
 		} catch (sql::SQLException& e) {
@@ -269,10 +270,19 @@ void ExhibitVotes::HandleVote(Entity* voter, Entity* exhibit, uint64_t ugcId) {
 	respond(VoteOk, info.votes + 1, TotalOf(info.ownerCharacter), 1);
 
 	ProgressRanks(voter, Config().perVoteCast);
+	SendTotal(voter);
+
+	// The voting window shows the vote count from the model list, so send the voter this model again.
+	ExhibitModeration::Spotlight(exhibit, ugcId, voter);
 }
 
 void ExhibitVotes::AddTotal(uint32_t characterId, uint32_t amount) {
 	AddReputation(characterId, amount, 0);
+}
+
+void ExhibitVotes::SendTotal(Entity* player) {
+	if (player == nullptr || player->GetCharacter() == nullptr) return;
+	GameMessages::SendUpdateReputation(player->GetObjectID(), TotalOf(player->GetCharacter()->GetID()), player->GetSystemAddress());
 }
 
 uint64_t ExhibitVotes::TotalOf(uint32_t characterId) {

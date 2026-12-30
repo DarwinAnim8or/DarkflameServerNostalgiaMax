@@ -71,6 +71,10 @@ namespace ExhibitModeration {
 	/// What to answer when `viewer`'s client asks for the pedestal's models: its spotlight, if any, else LookupAll.
 	bool ModelsFor(Entity* exhibit, Entity* viewer, ModelList& models);
 
+	/// Answers that question. Nothing is sent if the exhibit never had a model: it stays as the level made it.
+	/// `viewer` may be null while they are still loading.
+	void SendModelsFor(Entity* exhibit, Entity* viewer, const SystemAddress& sysAddr);
+
 	/**
 	 * Call every frame. Every few seconds, checks this world's placements that wait for review: once the dashboard's
 	 * AI review (or a moderator elsewhere) decides one, shows the result in this world and tells the player. Also sends

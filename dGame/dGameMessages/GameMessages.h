@@ -67,8 +67,9 @@ namespace GameMessages {
 	void SendRestoreToPostLoadStats(Entity * entity, const SystemAddress& sysAddr);
 	void SendServerDoneLoadingAllObjects(Entity * entity, const SystemAddress& sysAddr);
     void SendGMLevelBroadcast(const LWOOBJID& objectID, uint8_t level);
-    void SendChatModeUpdate(const LWOOBJID& objectID, uint8_t level);
+    void SendChatModeUpdate(const LWOOBJID& objectID, uint8_t level, const SystemAddress& sysAddr);
     
+	void SendAddItemToInventoryClientSync(Entity* entity, const SystemAddress& sysAddr, LOT lot, uint32_t inventoryType, uint32_t slot, const LWOOBJID& objectID, bool showFlyingLoot, int itemCount, LWOOBJID subKey = LWOOBJID_EMPTY);
 	void SendAddItemToInventoryClientSync(Entity* entity, const SystemAddress& sysAddr, Item* item, const LWOOBJID& objectID, bool showFlyingLoot, int itemCount, LWOOBJID subKey = LWOOBJID_EMPTY);
     void SendNotifyClientFlagChange(const LWOOBJID& objectID, int iFlagID, bool bFlag, const SystemAddress& sysAddr);
 	void SendChangeObjectWorldState(const LWOOBJID& objectID, int state, const SystemAddress& sysAddr);
@@ -247,11 +248,13 @@ namespace GameMessages {
 	void HandleExhibitPlacement(Entity* player, Entity* exhibit, LWOOBJID itemToUse, const SystemAddress& sysAddr);
 	void HandleOldUseItemOn(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);
 	/// Every model the pedestal may show; the client picks one at random on each showcaseRefresh. Empty list clears it.
-	void SendExhibitModelList(LWOOBJID exhibitId, const std::vector<std::pair<uint64_t, std::u16string>>& models, const SystemAddress& sysAddr, bool broadcast);
+	/// releaseIfEmpty: with an empty list, also let other pedestals of the same instance show the model it had.
+	void SendExhibitModelList(LWOOBJID exhibitId, const std::vector<std::pair<uint64_t, std::u16string>>& models, const SystemAddress& sysAddr, bool broadcast, bool releaseIfEmpty = false);
 	void SendExhibitPlacementResponse(LWOOBJID exhibitId, uint32_t result, const SystemAddress& sysAddr);
 	void HandleExhibitVote(RakNet::BitStream* inStream, Entity* exhibit, const SystemAddress& sysAddr);
 	void SendExhibitVoteResponse(LWOOBJID exhibitId, int32_t responseCode, int32_t blueprintVotes, int64_t ownerReputation, LWOOBJID voterId, int32_t votesSpent, const SystemAddress& sysAddr);
 	void SendAdjustVotesLeft(LWOOBJID playerId, int32_t delta, const SystemAddress& sysAddr);
+	void SendUpdateReputation(LWOOBJID playerId, uint64_t total, const SystemAddress& sysAddr);
 	void HandleDownloadBlueprintMetadataRequest(RakNet::BitStream* inStream, const SystemAddress& sysAddr, LWOOBJID targetObjectID);
 	void SendDownloadBlueprintMetadataResponse(LWOOBJID targetObjectID, const SystemAddress& sysAddr, bool success, LWOOBJID blueprintSubKey, uint64_t ugcId, uint32_t accountId, uint32_t characterId, const std::u16string& name);
 	void HandleMoveInventoryBatch(RakNet::BitStream* inStream, Entity* entity, const SystemAddress& sysAddr);

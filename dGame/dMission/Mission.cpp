@@ -9,6 +9,7 @@
 #include "DestroyableComponent.h"
 #include "EntityManager.h"
 #include "ExhibitVotes.h"
+#include "BuildAreas.h"
 #include "Game.h"
 #include "GameMessages.h"
 #include "Mail.h"
@@ -525,6 +526,8 @@ void Mission::YieldRewards() {
         if (info->isChoiceReward && m_Reward > 0) break;
     }
 
+    if (info->id == 370) BuildAreas::GiveDuckReward(entity); // "Build a Duck"
+
     if (info->reward_currency > 0 || coinsToSend > 0) {
         eLootSourceType lootSource = info->isMission ? LOOT_SOURCE_MISSION : LOOT_SOURCE_ACHIEVEMENT;
         character->SetCoins(character->GetCoins() + info->reward_currency + coinsToSend, lootSource);
@@ -544,6 +547,7 @@ void Mission::YieldRewards() {
 
     if (info->reward_reputation > 0) {
         ExhibitVotes::AddTotal(character->GetID(), static_cast<uint32_t>(info->reward_reputation));
+        ExhibitVotes::SendTotal(entity);
         missionComponent->Progress(MissionTaskType::MISSION_TASK_TYPE_EARN_REPUTATION, 0, 0L, "", info->reward_reputation);
     }
 

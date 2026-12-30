@@ -12,6 +12,7 @@
 #include "EntityManager.h"
 #include "RenderComponent.h"
 #include "SkillComponent.h"
+#include "BuildAreas.h"
 
 class Inventory;
 
@@ -180,7 +181,7 @@ void Item::SetCount(const uint32_t value, const bool silent, const bool disassem
 		{
 			GameMessages::SendAddItemToInventoryClientSync(entity, entity->GetSystemAddress(), this, id, showFlyingLoot, delta);
 		}
-		else
+		else if (inventory->GetType() != eInventoryType::BRICKS || !BuildAreas::HidesBricks(entity->GetObjectID()))
 		{
 			GameMessages::SendRemoveItemFromInventory(entity, entity->GetSystemAddress(), id, lot, inventory->GetType(), delta, value);
 		}
