@@ -192,6 +192,11 @@ public:
      */
 	void UnEquipItem(Item* item);
 
+	/**
+	 * Takes off any Thinking Hat the entity is wearing (it is only worn while building).
+	 */
+	void UnEquipThinkingHats();
+
     /**
      * Adds a buff related to equipping a lot to the entity
      * @param lot the lot to find buffs for

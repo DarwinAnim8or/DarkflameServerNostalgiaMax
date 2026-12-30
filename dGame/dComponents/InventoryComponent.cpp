@@ -20,6 +20,7 @@
 #include "PossessorComponent.h"
 #include "PossessableComponent.h"
 #include "ModuleAssemblyComponent.h"
+#include "ModularBuildComponent.h"
 #include "VehiclePhysicsComponent.h"
 #include "CharacterComponent.h"
 #include "dZoneManager.h"
@@ -670,7 +671,8 @@ void InventoryComponent::LoadXml(tinyxml2::XMLDocument* document)
 
 			const auto* item = new Item(id, lot, inventory, slot, count, bound, config, parent, subKey);
 
-			if (equipped)
+			// Characters saved before the hat was kept out of the save can still have it marked as worn.
+			if (equipped && !ModularBuildComponent::IsThinkingHat(lot))
 			{
 				const auto info = Inventory::FindItemComponent(lot);
 
@@ -795,7 +797,8 @@ void InventoryComponent::UpdateXml(tinyxml2::XMLDocument* document)
 			itemElement->SetAttribute("s", static_cast<unsigned int>(item->GetSlot()));
 			itemElement->SetAttribute("c", static_cast<unsigned int>(item->GetCount()));
 			itemElement->SetAttribute("b", item->GetBound());
-			itemElement->SetAttribute("eq", item->IsEquipped());
+			// The Thinking Hat is only worn while building, which ends with the session: never save it as worn.
+			itemElement->SetAttribute("eq", item->IsEquipped() && !ModularBuildComponent::IsThinkingHat(item->GetLot()));
 			itemElement->SetAttribute("sk", item->GetSubKey());
 
 			// Begin custom xml
@@ -1049,7 +1052,7 @@ void InventoryComponent::EquipItem(Item* item, const bool skipChecks)
 
 		if (!building)
 		{
-			if (item->GetLot() == 6086)
+			if (ModularBuildComponent::IsThinkingHat(item->GetLot()))
 			{
 				return;
 			}
@@ -1135,6 +1138,20 @@ void InventoryComponent::UnEquipItem(Item* item)
 	{
 		PropertyManagementComponent::Instance()->GetParent()->OnZonePropertyModelRemovedWhileEquipped(m_Parent);
 		dZoneManager::Instance()->GetZoneControlObject()->OnZonePropertyModelRemovedWhileEquipped(m_Parent);
+	}
+}
+
+void InventoryComponent::UnEquipThinkingHats()
+{
+	const auto equipped = m_Equipped; // UnEquip changes the map
+
+	for (const auto& pair : equipped)
+	{
+		if (!ModularBuildComponent::IsThinkingHat(pair.second.lot)) continue;
+
+		auto* hat = FindItemById(pair.second.id);
+
+		if (hat != nullptr) hat->UnEquip();
 	}
 }
 

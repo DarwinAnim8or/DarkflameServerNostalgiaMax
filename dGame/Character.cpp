@@ -16,6 +16,8 @@
 #include "Zone.h"
 #include "ChatPackets.h"
 #include "Inventory.h"
+#include "InventoryComponent.h"
+#include "ModularBuildComponent.h"
 #include "NsJonnyFlagMissionServer.h"
 
 Character::Character(uint32_t id, User* parentUser) {
@@ -192,7 +194,7 @@ void Character::DoQuickXMLDataParse() {
 			sib->QueryAttribute("l", &lot);
 
 			if (eq) {
-				if (lot != 0) m_EquippedItems.push_back(lot);
+				if (lot != 0 && !ModularBuildComponent::IsThinkingHat(lot)) m_EquippedItems.push_back(lot);
 			}
 
 			sib = sib->NextSiblingElement();
@@ -316,6 +318,11 @@ void Character::SetBuildMode(bool buildMode)
 	auto* controller = dZoneManager::Instance()->GetZoneControlObject();
 
 	controller->OnFireEventServerSide(m_OurEntity, buildMode ? "OnBuildModeEnter" : "OnBuildModeLeave");
+
+	// The Thinking Hat is never worn outside build mode, however the build ended.
+	if (!buildMode && m_OurEntity != nullptr) {
+		if (auto* inventory = m_OurEntity->GetComponent<InventoryComponent>()) inventory->UnEquipThinkingHats();
+	}
 }
 
 void Character::SaveXMLToDatabase() {
