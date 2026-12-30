@@ -9,11 +9,17 @@
 #include "dpCommon.h"
 #include "dpWorld.h"
 #include "EntityManager.h"
+#include "PetComponent.h"
 #include "SimplePhysicsComponent.h"
 #include "DetourCrowd.h"
 #include "DetourNavMeshQuery.h"
 
 std::map<LOT, float> MovementAIComponent::m_PhysicsSpeedCache = {};
+
+// How often clients are told where a moving entity is. The alpha client dead-reckons from the last position + velocity
+// (LWOBasePhysComponent::PredictFrameStats 0x00c49500), but only for a limited time: after that it walks back to the
+// last position it was sent, and once it is 15 units off it snaps. 200 ms is the client's own move packet interval.
+static constexpr float MOVE_SYNC_INTERVAL = 0.2f;
 
 MovementAIComponent::MovementAIComponent(Entity* parent, MovementAIInfo info) : Component(parent) {
 	m_Info = std::move(info);
@@ -97,6 +103,20 @@ void MovementAIComponent::Update(const float deltaTime) {
 
 		if (m_Timer > 0)
 		{
+			// Keep our position current between waypoints: loot, targeting and collision all read it.
+			SetPosition(GetLegPosition());
+
+			m_SyncTimer -= deltaTime;
+
+			if (m_SyncTimer <= 0)
+			{
+				m_SyncTimer = MOVE_SYNC_INTERVAL;
+
+				SetVelocity(m_LegVelocity);
+
+				EntityManager::Instance()->SerializeEntity(m_Parent);
+			}
+
 			return;
 		}
 
@@ -109,26 +129,27 @@ void MovementAIComponent::Update(const float deltaTime) {
 
 	NiPoint3 velocity = NiPoint3::ZERO;
 
-	if (AdvanceWaypointIndex()) // Do we have another waypoint to seek?
+	// Paths repeat their first and last points. Skip those, or clients are told to stand still for a frame at each.
+	auto hasWaypoint = AdvanceWaypointIndex();
+
+	while (hasWaypoint && Vector3::DistanceSquared(GetCurrentWaypoint(), source) < 0.05f * 0.05f)
 	{
+		hasWaypoint = AdvanceWaypointIndex();
+	}
+
+	if (hasWaypoint) // Do we have another waypoint to seek?
+	{
+		if (m_Speed * m_BaseSpeed <= 0) // Would never get there
+		{
+			Stop();
+
+			return;
+		}
+
 		m_NextWaypoint = GetCurrentWaypoint();
 
-		if (m_NextWaypoint == source)
-		{
-			m_Timer = 0;
-
-			goto nextAction;
-		}
-
-		if (m_CurrentSpeed < m_Speed)
-		{
-			m_CurrentSpeed += m_Acceleration;
-		}
-
-		if (m_CurrentSpeed > m_Speed)
-		{
-			m_CurrentSpeed = m_Speed;
-		}
+		// This used to ramp up once per waypoint, so anything that re-paths often (pets) never got up to speed.
+		m_CurrentSpeed = m_Speed;
 
 		const auto speed = m_CurrentSpeed * m_BaseSpeed;
 
@@ -157,6 +178,8 @@ void MovementAIComponent::Update(const float deltaTime) {
 			SetDestination(m_Queue.top());
 
 			m_Queue.pop();
+
+			return; // The next update starts that leg; no need to have clients stop in between.
 		}
 		else
 		{
@@ -174,7 +197,9 @@ void MovementAIComponent::Update(const float deltaTime) {
 		}
 	}
 	
-	nextAction:
+	m_LegStart = source;
+	m_LegVelocity = velocity;
+	m_SyncTimer = MOVE_SYNC_INTERVAL;
 
 	SetVelocity(velocity);
 
@@ -218,6 +243,22 @@ NiPoint3 MovementAIComponent::GetCurrentPosition() const
 	return m_Parent->GetPosition();
 }
 
+NiPoint3 MovementAIComponent::GetLegPosition() const
+{
+	if (m_TotalTime <= 0) // Not underway yet
+	{
+		return GetCurrentPosition();
+	}
+
+	const auto factor = (m_TotalTime - m_Timer) / m_TotalTime;
+
+	return NiPoint3(
+		m_LegStart.x + factor * (m_NextWaypoint.x - m_LegStart.x),
+		m_LegStart.y + factor * (m_NextWaypoint.y - m_LegStart.y),
+		m_LegStart.z + factor * (m_NextWaypoint.z - m_LegStart.z)
+	);
+}
+
 NiPoint3 MovementAIComponent::ApproximateLocation() const
 {
 	auto source = GetCurrentPosition();
@@ -227,15 +268,7 @@ NiPoint3 MovementAIComponent::ApproximateLocation() const
 		return source;
 	}
 	
-	auto destination = m_NextWaypoint;
-
-	auto factor = m_TotalTime > 0 ? (m_TotalTime - m_Timer) / m_TotalTime : 0;
-
-	auto x = source.x + factor * (destination.x - source.x);
-	auto y = source.y + factor * (destination.y - source.y);
-	auto z = source.z + factor * (destination.z - source.z);
-
-	NiPoint3 approximation = NiPoint3(x, y, z);
+	NiPoint3 approximation = GetLegPosition();
 	
 	if (dpWorld::Instance().IsLoaded())
 	{
@@ -293,7 +326,7 @@ void MovementAIComponent::Stop()
 
 		m_LastSentVelocity = NiPoint3::ZERO;
 		m_LastSentPosition = GetCurrentPosition();
-		m_CrowdSyncTimer = 0.5f;
+		m_CrowdSyncTimer = MOVE_SYNC_INTERVAL;
 		m_CrowdSinceSync = 0.0f;
 	}
 
@@ -312,6 +345,13 @@ void MovementAIComponent::Stop()
 	m_CurrentSpeed = 0;
 	
 	EntityManager::Instance()->SerializeEntity(m_Parent);
+}
+
+void MovementAIComponent::HoldPosition()
+{
+	Stop();
+
+	ReleaseCrowdAgent();
 }
 
 void MovementAIComponent::PullToPoint(const NiPoint3& point)
@@ -683,7 +723,7 @@ bool MovementAIComponent::CanUseCrowd() const
 {
 	return dpWorld::Instance().HasCrowd()
 		&& !m_ScriptedPath
-		&& m_Parent->GetComponent<BaseCombatAIComponent>() != nullptr;
+		&& (m_Parent->GetComponent<BaseCombatAIComponent>() != nullptr || m_Parent->GetComponent<PetComponent>() != nullptr);
 }
 
 float MovementAIComponent::GetCrowdMaxSpeed() const
@@ -878,7 +918,7 @@ void MovementAIComponent::UpdateCrowd(const float deltaTime)
 		return;
 	}
 
-	// Clients extrapolate from position + velocity, so only resend when the velocity turns or every half second.
+	// Clients extrapolate from position + velocity, so so resend when the velocity turns, and at least every MOVE_SYNC_INTERVAL.
 	const NiPoint3 velocity(agent->vel[0], agent->vel[1], agent->vel[2]);
 	const auto threshold = std::max(1.0f, agent->params.maxSpeed * 0.2f);
 	const auto velocityChanged = Vector3::DistanceSquared(velocity, m_LastSentVelocity) > threshold * threshold;
@@ -897,7 +937,7 @@ void MovementAIComponent::UpdateCrowd(const float deltaTime)
 
 	m_LastSentVelocity = velocity;
 	m_LastSentPosition = position;
-	m_CrowdSyncTimer = 0.5f;
+	m_CrowdSyncTimer = MOVE_SYNC_INTERVAL;
 	m_CrowdSinceSync = 0;
 
 	EntityManager::Instance()->SerializeEntity(m_Parent);

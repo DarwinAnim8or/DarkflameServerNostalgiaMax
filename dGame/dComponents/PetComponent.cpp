@@ -209,7 +209,7 @@ void PetComponent::OnUse(Entity* originator)
 
     if (movementAIComponent != nullptr)
     {
-        movementAIComponent->Stop();
+        movementAIComponent->HoldPosition(); // Nothing may push the pet away from the tamer during the minigame.
     }
 
     inventoryComponent->DespawnPet();
@@ -556,13 +556,21 @@ void PetComponent::Update(float deltaTime)
 
     skipTresure:
 
+    // At once a second the pet reached its owner's old position and stood there until the next look.
+    m_Timer = 0.25f;
+
+    if (Vector3::DistanceSquared(position, destination) < haltDistance * haltDistance)
+    {
+        m_MovementAI->Stop();
+
+        return;
+    }
+
     m_MovementAI->SetHaltDistance(haltDistance);
     
     m_MovementAI->SetSpeed(2.5f);
 
     m_MovementAI->SetDestination(destination);
-
-    m_Timer = 1;
 }
 
 void PetComponent::TryBuild(std::vector<Brick>& bricks, bool clientFailed) 

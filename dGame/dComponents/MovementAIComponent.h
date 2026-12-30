@@ -205,6 +205,12 @@ public:
 	void PullToPoint(const NiPoint3& point);
 
     /**
+     * Stops and leaves the crowd, so passing enemies and pets can't nudge this entity aside. The next SetDestination
+     * joins it again.
+     */
+	void HoldPosition();
+
+    /**
      * Steps the entity along the navmesh at once, stopping at walls and ledges, after which it carries on with what
      * it was doing. Does nothing on zones without a navmesh or while following a scripted path.
      * @param delta how far to step, the y coordinate is ignored
@@ -240,7 +246,7 @@ public:
 private:
 
 	/**
-	 * DetourCrowd movement, used for combat AI on zones with a navmesh. Scripted paths (SetPath), pets and zones
+	 * DetourCrowd movement, used for combat AI and pets on zones with a navmesh. Scripted paths (SetPath) and zones
 	 * without a navmesh keep the waypoint stepping below.
 	 */
 	bool CanUseCrowd() const;
@@ -261,6 +267,13 @@ private:
 	float m_CrowdSinceSync = 0.0f;
 	float m_CrowdStallTimer = 0.0f;
 	bool m_ScriptedPath = false;
+
+	// Where we are on the straight line between the last waypoint and the next one
+	NiPoint3 GetLegPosition() const;
+
+	NiPoint3 m_LegStart = NiPoint3::ZERO;
+	NiPoint3 m_LegVelocity = NiPoint3::ZERO;
+	float m_SyncTimer = 0.0f;
 
     /**
      * Sets the current position of the entity
