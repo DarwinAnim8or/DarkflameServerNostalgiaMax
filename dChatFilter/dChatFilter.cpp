@@ -26,6 +26,10 @@ dChatFilter::dChatFilter(const std::string& filepath, bool dontGenerateDCF) {
 		ExportWordlistToDCF(filepath + ".dcf");
 	}
 
+	if (m_Words.empty()) {
+		Game::logger->Log("dChatFilter", "No words loaded: %s.txt is missing or empty. Every word from players will be refused.\n", filepath.c_str());
+	}
+
 	//Read player names that are ok as well:
 	auto stmt = Database::CreatePreppedStmt("select name from charinfo;");
 	auto res = stmt->executeQuery();
@@ -67,6 +71,7 @@ bool dChatFilter::ReadWordlistDCF(const std::string& filepath) {
 		if (hdr.formatVersion == formatVersion) {
 			size_t wordsToRead = 0;
 			BinaryIO::BinaryRead(file, wordsToRead);
+			if (wordsToRead == 0) return false; // written while the .txt was missing; read the .txt again
 			m_Words.reserve(wordsToRead);
 
 			size_t word = 0;
@@ -87,6 +92,8 @@ bool dChatFilter::ReadWordlistDCF(const std::string& filepath) {
 }
 
 void dChatFilter::ExportWordlistToDCF(const std::string& filepath) {
+	if (m_Words.empty()) return; // don't cache a missing word list
+
 	std::ofstream file(filepath, std::ios::binary | std::ios_base::out);
 	if (file) {
 		BinaryIO::BinaryWrite(file, uint32_t(dChatFilterDCF::header));
