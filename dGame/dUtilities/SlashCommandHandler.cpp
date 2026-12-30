@@ -64,6 +64,8 @@
 #include "VehiclePhysicsComponent.h"
 #include "BuffComponent.h"
 #include "SkillComponent.h"
+#include "CDClientManager.h"
+#include "CDSkillBehaviorTable.h"
 #include "VanityUtilities.h"
 #include "ExhibitModeration.h"
 #include "GameConfig.h"
@@ -797,6 +799,53 @@ void SlashCommandHandler::HandleChatCommand(const std::u16string& command, Entit
 
 		comp->RemoveMission(missionID);
 		ChatPackets::SendSystemMessage(sysAddr, u"Mission removed.");
+		return;
+	}
+
+	// Gives the player a skill as their active attack without needing an item that has it.
+	if (chatCommand == "addskill" && entity->GetGMLevel() >= GAME_MASTER_LEVEL_DEVELOPER) {
+		uint32_t skillID;
+
+		if (args.empty() || !GeneralUtils::TryParse(args[0], skillID)) {
+			ChatPackets::SendSystemMessage(sysAddr, u"Usage: /addskill <skill id>");
+			return;
+		}
+
+		auto* skillTable = CDClientManager::Instance()->GetTable<CDSkillBehaviorTable>("SkillBehavior");
+		const auto skill = skillTable->GetSkillByID(skillID);
+
+		if (skill.skillID == 0) {
+			ChatPackets::SendSystemMessage(sysAddr, u"There is no skill with that id.");
+			return;
+		}
+
+		auto* inventory = entity->GetComponent<InventoryComponent>();
+
+		if (inventory == nullptr) return;
+
+		inventory->AddTestSkill(skillID);
+		ChatPackets::SendSystemMessage(sysAddr, u"Skill " + GeneralUtils::to_u16string(skillID) + u" is now your attack (behavior " + GeneralUtils::to_u16string(skill.behaviorID) + u").");
+		return;
+	}
+
+	if (chatCommand == "removeskill" && entity->GetGMLevel() >= GAME_MASTER_LEVEL_DEVELOPER) {
+		uint32_t skillID;
+
+		if (args.empty() || !GeneralUtils::TryParse(args[0], skillID)) {
+			ChatPackets::SendSystemMessage(sysAddr, u"Usage: /removeskill <skill id>");
+			return;
+		}
+
+		auto* inventory = entity->GetComponent<InventoryComponent>();
+
+		if (inventory == nullptr) return;
+
+		if (!inventory->RemoveTestSkill(skillID)) {
+			ChatPackets::SendSystemMessage(sysAddr, u"You didn't add that skill with /addskill. Skills from items go away when you unequip the item.");
+			return;
+		}
+
+		ChatPackets::SendSystemMessage(sysAddr, u"Skill removed.");
 		return;
 	}
 

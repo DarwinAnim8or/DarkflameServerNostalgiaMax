@@ -215,6 +215,10 @@ void GameMessageHandler::HandleMessage(RakNet::BitStream* inStream, const System
 			GameMessages::HandleExhibitQueryCurrentModel(entity, sysAddr);
 			break;
 
+		case GAME_MSG_EXHIBIT_VOTE: // alpha 616: the Vote button of a pedestal's voting window
+			GameMessages::HandleExhibitVote(inStream, entity, sysAddr);
+			break;
+
 		case GAME_MSG_OLD_USE_ITEM_ON: // alpha 656: OldUseItemOn{ itemToUse, targetObject, targetPosition } — the pedestal drop
 			GameMessages::HandleOldUseItemOn(inStream, entity, sysAddr);
 			break;

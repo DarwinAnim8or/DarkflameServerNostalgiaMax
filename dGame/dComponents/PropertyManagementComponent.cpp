@@ -690,10 +690,30 @@ void PropertyManagementComponent::SetModerationStatus(const uint32_t status, con
 
 	auto* update = Database::CreatePreppedStmt("UPDATE properties SET mod_approved = ?, rejection_reason = ? WHERE id = ?;");
 	update->setBoolean(1, status == 2);
-	update->setString(2, reason.c_str());
+	update->setString(2, status == 3 ? reason.c_str() : ""); // only a rejection has a rejection reason
 	update->setInt64(3, propertyId);
 	update->executeUpdate();
 	delete update;
+}
+
+std::pair<uint32_t, std::string> PropertyManagementComponent::LookupModerationStatus() const
+{
+	std::pair<uint32_t, std::string> current = { moderationStatus, moderationReason };
+	if (owner == LWOOBJID_EMPTY) return current;
+
+	auto* lookup = Database::CreatePreppedStmt("SELECT mod_approved, rejection_reason FROM properties WHERE id = ?;");
+	lookup->setInt64(1, propertyId);
+	auto* result = lookup->executeQuery();
+	if (result->next())
+	{
+		const std::string reason = result->getString(2).c_str();
+		if (result->getBoolean(1)) current = { 2, moderationStatus == 2 ? moderationReason : "" };
+		else if (!reason.empty()) current = { 3, reason };
+		else if (moderationStatus != 1) current = { 0, "" };
+	}
+	delete result;
+	delete lookup;
+	return current;
 }
 
 void PropertyManagementComponent::Load()
@@ -970,8 +990,10 @@ void PropertyManagementComponent::OnQueryPropertyData(Entity* originator, const 
 	}
 	message.ClaimedTime = claimed;
 	message.PrivacyOption = privacy;
-	message.ModerationStatus = moderationStatus;
-	message.ModerationText = moderationReason;
+	// From the database: the dashboard approves and rejects while the property is running.
+	const auto moderation = LookupModerationStatus();
+	message.ModerationStatus = moderation.first;
+	message.ModerationText = moderation.second;
 	
 	message.Paths = GetPaths();
 

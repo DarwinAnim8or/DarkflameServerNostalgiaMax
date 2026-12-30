@@ -5,6 +5,7 @@
 
 
 #include "BehaviorSlot.h"
+#include <set>
 #include "tinyxml2.h"
 
 #include "dCommonVars.h"
@@ -336,6 +337,20 @@ public:
      * @return the skill related to the passed LOT
      */
 	static uint32_t FindSkill(LOT lot);
+
+    /**
+     * Gives the entity a skill that belongs to no item and makes it the active attack, for testing (/addskill).
+     * Adding the same skill again makes it the active attack again. Not saved; gone after a zone change.
+     * @param skill the skill to add
+     */
+	void AddTestSkill(uint32_t skill);
+
+    /**
+     * Removes a skill added by AddTestSkill and makes the equipped weapon's skill the active attack again
+     * @param skill the skill to remove
+     * @return false if the skill was not added by AddTestSkill
+     */
+	bool RemoveTestSkill(uint32_t skill);
 	
 	~InventoryComponent() override;
 	
@@ -349,6 +364,11 @@ private:
      * The skills that this entity currently has active
      */
 	std::map<BehaviorSlot, uint32_t> m_Skills;
+
+    /**
+     * Skills given by AddTestSkill, separate from the ones that come from items
+     */
+	std::set<uint32_t> m_TestSkills;
 
     /**
      * The pets this entity has, mapped by object ID and pet info

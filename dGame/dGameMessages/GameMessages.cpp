@@ -72,6 +72,7 @@
 #include "TradingManager.h"
 #include "NsJonnyFlagMissionServer.h"
 #include "ExhibitModeration.h"
+#include "ExhibitVotes.h"
 
 #include <cmath>
 #include <unordered_map>
@@ -2856,17 +2857,27 @@ void GameMessages::HandlePropertyModerationAction(RakNet::BitStream* inStream, E
 	auto* propertyManager = PropertyManagementComponent::Instance();
 	if (propertyManager == nullptr) return;
 
-	// Only the owner (who gets approved on request, below) or a moderator.
+	// Only the owner (who asks for approval, below) or a moderator.
 	auto* player = Player::GetPlayer(sysAddr);
-	if (player == nullptr || (propertyManager->GetOwnerId() != player->GetObjectID() && player->GetGMLevel() < GAME_MASTER_LEVEL_LEAD_MODERATOR)) return;
+	if (player == nullptr) return;
+	const bool isModerator = player->GetGMLevel() >= GAME_MASTER_LEVEL_LEAD_MODERATOR;
+	if (propertyManager->GetOwnerId() != player->GetObjectID() && !isModerator) return;
 	const LWOOBJID actorId = player->GetObjectID();
 
 	// Statuses: 0 = none, 1 = pending, 2 = approved, 3 = rejected.
-	// Auto-approve on request so local/private server players can immediately publish their property.
-	const uint32_t newStatus = (actionType == 3) ? 3u : 2u;
-	const std::string statusMsg = (newStatus == 2u) ? "Property approved!" : reason;
+	// Auto-approve on request so local/private server players can immediately publish their property. With
+	// property_moderation=1 only a moderator can do that; the owner's request waits for one (or for the dashboard).
+	uint32_t newStatus = (actionType == 3) ? 3u : 2u;
+	if (!isModerator && Game::config->GetValue("property_moderation") == "1") {
+		newStatus = propertyManager->LookupModerationStatus().first == 2 ? 2u : 1u;
+	}
+	const std::string statusMsg = (newStatus == 2u) ? "Property approved!"
+		: (newStatus == 1u) ? "Waiting for approval."
+		: reason.empty() ? "Rejected by a moderator." : reason;
 
+	if (newStatus == 1u) propertyManager->Save(); // so the review sees the models as they are now
 	propertyManager->SetModerationStatus(newStatus, statusMsg);
+	if (newStatus == 1u) ExhibitModeration::RequestDashboardReview();
 	SendPropertyModerationStatusUpdate(entity->GetObjectID(), newStatus, statusMsg, UNASSIGNED_SYSTEM_ADDRESS);
 	SendPropertyModerationActionResponse(entity->GetObjectID(), actorId, propertyManager->GetPropertyId(), 0, actionType, statusMsg, sysAddr);
 	propertyManager->OnQueryPropertyData(player != nullptr ? player : entity, UNASSIGNED_SYSTEM_ADDRESS, entity->GetObjectID());
@@ -6622,7 +6633,15 @@ void GameMessages::SendExhibitModelList(LWOOBJID exhibitId, const std::vector<st
 	// on every showcaseRefresh and spawns it with u_subkey = element e1. So the pedestal only cycles through what is
 	// in this list. Every response first removes the shown model (LWOExhibitComponent::removeModel, 0x00c97860) and
 	// spawns one only if the vector is not empty, so an empty list clears the pedestal. All models go in category 1
-	// ("mine"; exhibit_include_models_mine=1).
+	// ("mine"; exhibit_include_models_mine=1), except on a pedestal with voting: FUN_00c97960 skips that category there,
+	// so they go in the fifth ("public"; exhibit_include_models_public=1).
+	const bool voting = ExhibitVotes::VotingAllowed(EntityManager::Instance()->GetEntity(exhibitId));
+	std::map<uint64_t, ExhibitVotes::ModelInfo> infos;
+	if (voting) {
+		std::vector<uint64_t> ugcIds;
+		for (const auto& model : models) ugcIds.push_back(ExhibitVotes::ToUgcId(model.first));
+		infos = ExhibitVotes::InfoFor(ugcIds);
+	}
 	const auto writeWString = [](RakNet::BitStream& bs, const std::u16string& s) {
 		bs.Write(static_cast<uint32_t>(s.size()));
 		for (size_t i = 0; i < s.size(); ++i) bs.Write(static_cast<uint16_t>(s[i]));
@@ -6633,15 +6652,19 @@ void GameMessages::SendExhibitModelList(LWOOBJID exhibitId, const std::vector<st
 	bitStream.Write(exhibitId);
 	bitStream.Write(static_cast<uint16_t>(GAME_MSG::GAME_MSG_EXHIBIT_MODEL_QUERY_RESPONSE));
 	const uint32_t count = static_cast<uint32_t>(models.size());
-	bitStream.Write<uint32_t>(count); // header count 1
+	bitStream.Write<uint32_t>(voting ? 0 : count); // header count 1: mine
 	bitStream.Write<uint32_t>(0);
 	bitStream.Write<uint32_t>(0);
 	bitStream.Write<uint32_t>(0);
-	bitStream.Write<uint32_t>(0);
+	bitStream.Write<uint32_t>(voting ? count : 0); // header count 5: public
 	bitStream.Write<uint32_t>(count); // element count
 	for (const auto& model : models) {
 		const uint64_t blueprintSubKey = model.first;
 		const std::u16string& name = model.second;
+		// The voting window refuses a model without an owner name (e9), or whose owner account (e8) is the viewer's. The
+		// client believes its own account is 0 (CharacterComponent::Serialize), so the server checks the latter.
+		const auto info = infos[ExhibitVotes::ToUgcId(blueprintSubKey)];
+		const std::u16string ownerName = GeneralUtils::ASCIIToUTF16(info.ownerName);
 		// element (stride 0x1a8):
 		bitStream.Write<LWOOBJID>(blueprintSubKey); // e1 +0x00: blueprint id, used as u_subkey of the display model
 		bitStream.Write<uint32_t>(0);                // e2 +0x08
@@ -6650,21 +6673,21 @@ void GameMessages::SendExhibitModelList(LWOOBJID exhibitId, const std::vector<st
 		writeWString(bitStream, name);               // e5 +0x14: model name
 		writeWString(bitStream, u"");                // e6 +0x3c
 		bitStream.Write<LWOOBJID>(0);                // e7 +0x68
-		bitStream.Write<LWOOBJID>(0);                // e8 +0x70
-		writeWString(bitStream, u"");                // e9 +0x78
+		bitStream.Write<LWOOBJID>(info.ownerAccount); // e8 +0x70: owner's account id
+		writeWString(bitStream, ownerName);          // e9 +0x78: owner name
 		bitStream.Write<LWOOBJID>(0);                // e10 +0xa0
 		bitStream.Write<LWOOBJID>(0);                // e11 +0xa8
 		writeWString(bitStream, u"");                // e12 +0xb0
 		bitStream.Write<LWOOBJID>(0);                // e13 +0xd8
 		bitStream.Write<LWOOBJID>(0);                // e14 +0xe0
-		writeWString(bitStream, u"");                // e15 +0xe8
+		writeWString(bitStream, ownerName);          // e15 +0xe8: original creator
 		bitStream.Write(false);                      // e16 +0x110 bit
 		bitStream.Write(false);                      // e17 +0x111 bit
 		bitStream.Write<LWOOBJID>(0);                // e18 +0x118
 		bitStream.Write<LWOOBJID>(0);                // e19 +0x120
 		bitStream.Write<uint32_t>(0);                // e20 +0x128
 		bitStream.Write<uint32_t>(0);                // e21 +0x12c
-		bitStream.Write<uint32_t>(0);                // e22 +0x130
+		bitStream.Write<uint32_t>(info.votes);       // e22 +0x130: total votes
 		bitStream.Write<uint32_t>(0);                // e23 +0x134 vec3
 		bitStream.Write<uint32_t>(0);
 		bitStream.Write<uint32_t>(0);
@@ -6688,6 +6711,38 @@ void GameMessages::SendExhibitPlacementResponse(LWOOBJID exhibitId, uint32_t res
 	bitStream.Write(exhibitId);
 	bitStream.Write(static_cast<uint16_t>(GAME_MSG::GAME_MSG_EXHIBIT_PLACEMENT_RESPONSE));
 	bitStream.Write<uint32_t>(result);
+	SEND_PACKET;
+}
+
+void GameMessages::HandleExhibitVote(RakNet::BitStream* inStream, Entity* exhibit, const SystemAddress& sysAddr) {
+	// Alpha ExhibitVote (616), sent to the pedestal by 0x00c95a50: u64 blueprint id (element e1 of the model list), then
+	// a u32 count and that many u64 pedestal ids, which aren't needed: votes belong to the model, not the pedestal.
+	uint64_t blueprintSubKey = 0;
+	if (exhibit == nullptr || !inStream->Read(blueprintSubKey)) return;
+	ExhibitVotes::HandleVote(Player::GetPlayer(sysAddr), exhibit, ExhibitVotes::ToUgcId(blueprintSubKey));
+}
+
+void GameMessages::SendExhibitVoteResponse(LWOOBJID exhibitId, int32_t responseCode, int32_t blueprintVotes, int64_t ownerReputation, LWOOBJID voterId, int32_t votesSpent, const SystemAddress& sysAddr) {
+	// Alpha ExhibitVoteResponse (645), handled by 0x00c98810, which shows a tooltip for the code (see ExhibitVotes.cpp).
+	CBITSTREAM;
+	CMSGHEADER;
+	bitStream.Write(exhibitId);
+	bitStream.Write(static_cast<uint16_t>(GAME_MSG::GAME_MSG_EXHIBIT_VOTE_RESPONSE));
+	bitStream.Write<int32_t>(blueprintVotes);
+	bitStream.Write<int64_t>(ownerReputation);
+	bitStream.Write<int32_t>(responseCode);
+	bitStream.Write<LWOOBJID>(voterId);
+	bitStream.Write<int32_t>(votesSpent);
+	SEND_PACKET;
+}
+
+void GameMessages::SendAdjustVotesLeft(LWOOBJID playerId, int32_t delta, const SystemAddress& sysAddr) {
+	// Alpha AdjustVotesLeft (687): i32 delta. The client keeps the result between 0 and character_votes_per_day.
+	CBITSTREAM;
+	CMSGHEADER;
+	bitStream.Write(playerId);
+	bitStream.Write(static_cast<uint16_t>(GAME_MSG::GAME_MSG_ADJUST_VOTES_LEFT));
+	bitStream.Write<int32_t>(delta);
 	SEND_PACKET;
 }
 

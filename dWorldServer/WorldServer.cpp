@@ -201,6 +201,7 @@ static std::vector<LDFBaseData*> BuildAlphaSaveData(const std::string& xmlData) 
 #include "Player.h"
 #include "SlashCommandHandler.h"
 #include "ExhibitModeration.h"
+#include "ExhibitVotes.h"
 #include "NameModeration.h"
 #include "PropertyManagementComponent.h"
 #include "InventoryComponent.h"
@@ -504,6 +505,7 @@ int main(int argc, char** argv) {
 			Metrics::EndMeasurement(MetricVariable::UpdateSpawners);
 
 			ExhibitModeration::Update(deltaTime);
+			ExhibitVotes::Update(deltaTime);
 			NameModeration::Update(deltaTime);
 		}
 
@@ -1566,6 +1568,12 @@ void HandlePacket(Packet* packet) {
 					} catch (std::exception& ex) {
 						Game::logger->Log("WorldServer", "Could not load guild for character %u: %s\n", c->GetID(), ex.what());
 					}
+
+					// LoadConfigData also reads "nVotes" (int -> +0xf4, showcase votes left today) and "reputation" (int64 ->
+					// +0x158).
+					ExhibitVotes::SeedTotal(c->GetID(), c->GetXMLData());
+					saveData.push_back(new LDFData<int32_t>(u"nVotes", ExhibitVotes::VotesLeft(user->GetAccountID())));
+					saveData.push_back(new LDFData<uint64_t>(u"reputation", ExhibitVotes::TotalOf(c->GetID())));
 
 					// Must match where the player entity is placed: a pending GM /pull target if present,
 					// otherwise the arrival point when coming from another zone, or the saved position (or zone spawn).

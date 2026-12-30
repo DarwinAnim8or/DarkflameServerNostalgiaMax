@@ -86,8 +86,10 @@ Entity* EntityManager::CreateEntity(EntityInfo info, User* user, Entity* parentE
 			id = info.id;
 		}
 
-		// Exclude the zone control object from any flags
-		if(!controller && info.lot != 14) {
+		// Exclude the zone control object from any flags. Brick-built models (LOT 14) need them like everything else: the
+		// alpha client only gives an object a ghost component if its ID has one of bits 58-63 set (0x00822670), and without
+		// one it never applies the construction data, which left the models at 0, 0, 0.
+		if (!controller) {
 
 			// The client flags means the client should render the entity
 			id = GeneralUtils::SetBit(id, OBJECT_BIT_CLIENT);

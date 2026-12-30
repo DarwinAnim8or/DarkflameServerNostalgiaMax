@@ -1348,6 +1348,44 @@ void InventoryComponent::RemoveItemSkills(const LOT lot)
 	}
 }
 
+void InventoryComponent::AddTestSkill(const uint32_t skill)
+{
+	// The client counts how often a skill was added (msgAddSkill 0x00d58060), so take ours off before adding it again.
+	if (!m_TestSkills.insert(skill).second)
+	{
+		GameMessages::SendRemoveSkill(m_Parent, skill);
+	}
+
+	GameMessages::SendAddSkill(m_Parent, skill, static_cast<int>(BehaviorSlot::Primary));
+}
+
+bool InventoryComponent::RemoveTestSkill(const uint32_t skill)
+{
+	if (m_TestSkills.erase(skill) == 0)
+	{
+		return false;
+	}
+
+	GameMessages::SendRemoveSkill(m_Parent, skill);
+
+	// When the active skill goes away the client (msgRemoveSkill 0x00d58770) falls back to the lowest skill id it has,
+	// not to the weapon. The last skill added is the active one, so add the weapon's (or the unarmed) skill again.
+	const auto index = m_Skills.find(BehaviorSlot::Primary);
+
+	if (index != m_Skills.end())
+	{
+		GameMessages::SendRemoveSkill(m_Parent, index->second);
+	}
+	else
+	{
+		m_Skills.insert_or_assign(BehaviorSlot::Primary, 1);
+	}
+
+	GameMessages::SendAddSkill(m_Parent, m_Skills[BehaviorSlot::Primary], static_cast<int>(BehaviorSlot::Primary));
+
+	return true;
+}
+
 void InventoryComponent::TriggerPassiveAbility(PassiveAbilityTrigger trigger) 
 {
 	for (auto* set : m_Itemsets)

@@ -1,6 +1,7 @@
 #include "UserManager.h"
 #include "NameModeration.h"
 #include "ExhibitModeration.h"
+#include "ExhibitVotes.h"
 #include <fstream>
 #include <future>
 #include <sstream>
@@ -414,6 +415,8 @@ void UserManager::DeleteCharacter(const SystemAddress& sysAddr, Packet* packet) 
 			delete stmt;
 		}
         
+		ExhibitVotes::OnCharacterDeleted(static_cast<uint32_t>(charID));
+
         WorldPackets::SendCharacterDeleteResponse(sysAddr, true);
     }
 }

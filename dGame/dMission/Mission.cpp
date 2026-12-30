@@ -8,6 +8,7 @@
 #include "CharacterComponent.h"
 #include "DestroyableComponent.h"
 #include "EntityManager.h"
+#include "ExhibitVotes.h"
 #include "Game.h"
 #include "GameMessages.h"
 #include "Mail.h"
@@ -542,7 +543,7 @@ void Mission::YieldRewards() {
     }*/
 
     if (info->reward_reputation > 0) {
-        // TODO: Track reputation in the character and database.
+        ExhibitVotes::AddTotal(character->GetID(), static_cast<uint32_t>(info->reward_reputation));
         missionComponent->Progress(MissionTaskType::MISSION_TASK_TYPE_EARN_REPUTATION, 0, 0L, "", info->reward_reputation);
     }
 

@@ -150,6 +150,12 @@ public:
 
 	void SetModerationStatus(uint32_t status, const std::string& reason);
 	uint32_t GetModerationStatus() const { return moderationStatus; }
+
+	/**
+	 * Returns the moderation status and its text as the database has them now, including changes the dashboard made
+	 * while this property is running.
+	 */
+	std::pair<uint32_t, std::string> LookupModerationStatus() const;
 	const std::string& GetModerationReason() const { return moderationReason; }
 	LWOOBJID GetPropertyId() const { return propertyId; }
 
