@@ -28,7 +28,7 @@ RebuildComponent::~RebuildComponent() {
 	delete m_Precondition;
 
 	Entity* builder = GetBuilder();
-	if (builder) {
+	if (builder && m_State == eRebuildState::REBUILD_BUILDING) { // a finished build keeps its builder for a moment
 		CancelRebuild(builder, eFailReason::REASON_BUILD_ENDED, true);
 	}
 	
@@ -126,6 +126,12 @@ void RebuildComponent::Update(float deltaTime) {
 	}
 	case REBUILD_COMPLETED: {
 		m_Timer += deltaTime;
+
+		// The slam has started by now. Drop the builder, or everyone who comes near later sees it again.
+		if (m_Builder != LWOOBJID_EMPTY && m_Timer >= 1.0f) {
+			m_Builder = LWOOBJID_EMPTY;
+			EntityManager::Instance()->SerializeEntity(m_Parent);
+		}
 
 		// For reset times < 0 this has to be handled manually
 		if (m_ResetTime > 0) {
@@ -428,7 +434,6 @@ void RebuildComponent::CompleteRebuild(Entity* user) {
 
 	GameMessages::SendRebuildNotifyState(m_Parent, m_State, eRebuildState::REBUILD_COMPLETED, user->GetObjectID());
 	GameMessages::SendPlayFXEffect(m_Parent, 507, u"create", "BrickFadeUpVisCompleteEffect", LWOOBJID_EMPTY, 0.4f, 1.0f, true);
-	// bSuccess, not bFail: a failed build skips the lift and slam animation. Same order as upstream DLU.
 	GameMessages::SendEnableRebuild(m_Parent, false, false, true, eFailReason::REASON_NOT_GIVEN, m_ResetTime, user->GetObjectID());
 	GameMessages::SendTerminateInteraction(user->GetObjectID(), eTerminateType::FROM_INTERACTION, m_Parent->GetObjectID());
 
@@ -461,7 +466,8 @@ void RebuildComponent::CompleteRebuild(Entity* user) {
 		LootGenerator::Instance().DropActivityLoot(builder, m_Parent, m_ActivityId, 1);
 	}
 
-	m_Builder = LWOOBJID_EMPTY;
+	// Keep m_Builder: the serialization goes out at the end of the tick, and the alpha client only plays the lift and
+	// slam ("slamshake", ProcessStateChange 0x00d342a0) if the completed state still lists a builder. Update clears it.
 
 	// Notify scripts
 	for (auto* script : CppScripts::GetEntityScripts(m_Parent)) {

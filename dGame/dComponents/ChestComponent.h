@@ -5,6 +5,7 @@
 #include "dCommonVars.h"
 #include "RakNetTypes.h"
 #include "Component.h"
+#include "NiPoint3.h"
 
 #include <map>
 #include <unordered_map>
@@ -67,6 +68,7 @@ public:
     /**
      * Drops a chest holding these items at the source's position, owned by the player. Floor loot (see IsFloorLoot)
      * is left out: the caller drops that on the floor. Returns false (no chest) if nothing went in.
+     * If the owner has an unopened chest close by, the items go into that one and its lifetime starts over.
      */
     static bool SpawnLootChest(Entity* owner, Entity* source, const std::unordered_map<LOT, int32_t>& items);
 
@@ -80,12 +82,21 @@ public:
     static ChestComponent* GetOpenChest(const LWOOBJID& player);
 
 private:
+    /** The owner's closest unopened chest within the combine radius, or nullptr. */
+    static ChestComponent* FindChestToCombine(const LWOOBJID& owner, const NiPoint3& position);
+
+    /** Shows a new chest, or moves one, clear of quickbuilds. Returns true if another chest took this one's place. */
+    bool UpdatePosition();
+
     void SendLootList(Entity* player);
     void GiveEntry(Entity* player, const LootEntry& entry);
     void Close(Entity* player);
 
     LWOOBJID m_OwnerObjId = LWOOBJID_EMPTY;
     int32_t m_LootSourceObjId = -1;
+    NiPoint3 m_DropPosition = NiPoint3::ZERO;
+    bool m_CheckPosition = true;
+    bool m_Constructed = false; // Whether clients have been sent the chest
     bool m_Opened = false;
 
     /** Keyed by a running id; the client lists the items in key order and answers with the position. */

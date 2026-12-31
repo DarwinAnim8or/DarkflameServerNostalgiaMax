@@ -26,7 +26,9 @@ namespace {
 	const std::string RetryTimer = "YrkPathRetry";
 
 	constexpr float PollInterval = 0.25f;
-	constexpr float IdleSpeed = 0.75f; // L_YRK_NPC_ON_TIMER idle.onEnter: SetPathingSpeed{speed=.75}
+	// L_YRK_NPC_ON_TIMER idle.onEnter uses SetPathingSpeed{speed=.75} and calls it walking, but the alpha client only
+	// plays the walk animation below .53 of the physics speed (GetGroundMovementAnim 0x00c7fa60).
+	constexpr float IdleSpeed = 0.5f;
 	constexpr float RunSpeed = 2.0f;   // the Lua uses 5 (x7 base speed is far too fast here); clamp to a jog
 }
 

@@ -17,8 +17,9 @@
 std::map<LOT, float> MovementAIComponent::m_PhysicsSpeedCache = {};
 
 // How often clients are told where a moving entity is. The alpha client dead-reckons from the last position + velocity
-// (LWOBasePhysComponent::PredictFrameStats 0x00c49500), but only for a limited time: after that it walks back to the
-// last position it was sent, and once it is 15 units off it snaps. 200 ms is the client's own move packet interval.
+// (LWOBasePhysComponent::PredictFrameStats 0x00c49500) and glides towards that; once it is 15 units off it snaps, and
+// after 6.4 s without an update it goes back to the last position it was sent. 200 ms is the client's own move packet
+// interval.
 static constexpr float MOVE_SYNC_INTERVAL = 0.2f;
 
 MovementAIComponent::MovementAIComponent(Entity* parent, MovementAIInfo info) : Component(parent) {

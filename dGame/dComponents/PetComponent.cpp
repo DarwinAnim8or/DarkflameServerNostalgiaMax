@@ -382,6 +382,33 @@ void PetComponent::OnUse(Entity* originator)
     }
 }
 
+// Pet speeds in units per second; MovementAIComponent wants a multiple of the LOT's physics speed (6 for every pet).
+// The alpha client picks the animation from that same multiple (GetGroundMovementAnim 0x00c7fa60): walking below
+// 0.53 (if the model has a walk animation), otherwise the run animation played at speed / physics speed, so 15 units/s looked like a frantic sprint.
+static constexpr float PET_WALK_SPEED = 2.5f; // PetComponent.walkSpeed, the same for every pet
+static constexpr float PET_RUN_SPEED = 5.0f;  // PetComponent.runSpeed
+// PetComponent.sprintSpeed is 10, but players run at 16.1: the pet would drop behind and be warped over and over.
+static constexpr float PET_CATCH_UP_SPEED = 17.5f;
+static constexpr float PET_WALK_DISTANCE = 8.0f;
+static constexpr float PET_CATCH_UP_DISTANCE = 14.0f; // Below the 15 units at which Update starts counting towards a warp
+
+static float ToSpeedMultiplier(Entity* pet, float unitsPerSecond)
+{
+    const auto baseSpeed = MovementAIComponent::GetBaseSpeed(pet->GetLOT());
+
+    return baseSpeed > 0 ? unitsPerSecond / baseSpeed : 1.0f;
+}
+
+static float GetFollowSpeed(float distance)
+{
+    if (distance <= PET_WALK_DISTANCE) return PET_WALK_SPEED;
+    if (distance >= PET_CATCH_UP_DISTANCE) return PET_CATCH_UP_SPEED;
+
+    const auto factor = (distance - PET_WALK_DISTANCE) / (PET_CATCH_UP_DISTANCE - PET_WALK_DISTANCE);
+
+    return PET_RUN_SPEED + factor * (PET_CATCH_UP_SPEED - PET_RUN_SPEED);
+}
+
 void PetComponent::Update(float deltaTime) 
 {
     if (m_StartPosition == NiPoint3::ZERO)
@@ -568,7 +595,7 @@ void PetComponent::Update(float deltaTime)
 
     m_MovementAI->SetHaltDistance(haltDistance);
     
-    m_MovementAI->SetSpeed(2.5f);
+    m_MovementAI->SetSpeed(ToSpeedMultiplier(m_Parent, GetFollowSpeed(std::sqrt(Vector3::DistanceSquared(position, destination)))));
 
     m_MovementAI->SetDestination(destination);
 }
@@ -1089,11 +1116,12 @@ void PetComponent::Wander()
 		return;
 	}
 
-	m_MovementAI->SetSpeed(info.wanderSpeed);
+	m_MovementAI->SetSpeed(ToSpeedMultiplier(m_Parent, PET_WALK_SPEED));
 
 	m_MovementAI->SetDestination(destination);
 
-	m_Timer += (m_MovementAI->GetCurrentPosition().x - destination.x) / info.wanderSpeed;
+	// Stand still for that long after getting there, not counting the walk
+	m_Timer += std::sqrt(Vector3::DistanceSquared(m_MovementAI->GetCurrentPosition(), destination)) / PET_WALK_SPEED;
 }
 
 void PetComponent::Activate(Item* item, bool registerPet) 
