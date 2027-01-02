@@ -13,7 +13,10 @@ class User;
 struct SystemAddress;
 
 namespace WorldPackets {
-    void SendLoadStaticZone(const SystemAddress& sysAddr, float x, float y, float z, uint32_t checksum);
+    void SendLoadStaticZone(const SystemAddress& sysAddr, uint16_t instanceID, float x, float y, float z, uint32_t checksum);
+	// Tells the client to load the zone this server runs. Does nothing on a server without a zone (character select).
+	// again: the client is already in this zone.
+	void SendLoadCurrentZone(const SystemAddress& sysAddr, bool again = false);
 	void SendCharacterList(const SystemAddress& sysAddr, User * user);
 	void SendCharacterCreationResponse(const SystemAddress& sysAddr, eCreationResponse response);
 	void SendCharacterRenameResponse(const SystemAddress& sysAddr, eRenameResponse response);

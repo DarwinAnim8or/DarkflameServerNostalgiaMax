@@ -14,13 +14,13 @@
 #include "dZoneManager.h"
 #include "ZCompression.h"
 
-void WorldPackets::SendLoadStaticZone(const SystemAddress& sysAddr, float x, float y, float z, uint32_t checksum) {
+void WorldPackets::SendLoadStaticZone(const SystemAddress& sysAddr, uint16_t instanceID, float x, float y, float z, uint32_t checksum) {
     RakNet::BitStream bitStream;
     PacketUtils::WriteHeader(bitStream, CLIENT, MSG_CLIENT_LOAD_STATIC_ZONE);
     
 	auto zone = dZoneManager::Instance()->GetZone()->GetZoneID();
 	bitStream.Write(static_cast<uint16_t>(zone.GetMapID()));
-	bitStream.Write(static_cast<uint16_t>(zone.GetInstanceID()));
+	bitStream.Write(instanceID);
 	//bitStream.Write(static_cast<uint32_t>(zone.GetCloneID()));
 	bitStream.Write(0);
 
@@ -34,6 +34,25 @@ void WorldPackets::SendLoadStaticZone(const SystemAddress& sysAddr, float x, flo
     bitStream.Write(static_cast<uint32_t>(0));     // Change this to eventually use 4 on activity worlds
     
     SEND_PACKET
+}
+
+void WorldPackets::SendLoadCurrentZone(const SystemAddress& sysAddr, bool again) {
+	auto* zone = dZoneManager::Instance()->GetZone();
+	if (zone == nullptr) return;
+
+	NiPoint3 pos = NiPoint3::ZERO;
+	if (zone->GetZoneID().GetMapID() == 1100) pos = zone->GetSpawnPos();
+
+	// The client skips loading when map, instance and clone all match the zone it is in
+	// (LWOResMgr2Interface::MainThread_HandleLoadZoneSendMsg, 0x00806840). It uses the instance for nothing else, so give it
+	// one it hasn't had. Real ones count up from 0 and stay below 0x8000.
+	auto instanceID = static_cast<uint16_t>(zone->GetZoneID().GetInstanceID());
+	if (again) {
+		static uint16_t s_TimesLoadedAgain = 0;
+		instanceID = 0x8000 | (++s_TimesLoadedAgain & 0x7FFF);
+	}
+
+	SendLoadStaticZone(sysAddr, instanceID, pos.x, pos.y, pos.z, zone->GetChecksum());
 }
 
 void WorldPackets::SendCharacterList ( const SystemAddress& sysAddr, User* user ) {
@@ -146,8 +165,11 @@ void WorldPackets::SendCreateCharacter(const SystemAddress& sysAddr, const LWOOB
     // Without this key the chat box stays in mode 2 and never asks the server to check the words in general chat.
     // GMs above forum moderator skip the word filter, so they keep mode 2.
     LDFData<int32_t>* chatmode = new LDFData<int32_t>(u"chatmode", gm > GAME_MASTER_LEVEL_FORUM_MODERATOR ? 2 : 0);
-    LDFData<bool>* editor_enabled = new LDFData<bool>(u"editor_enabled", true);
-    LDFData<int32_t>* editor_level = new LDFData<int32_t>(u"editor_level", 9);
+    // The client checks these before it lets anyone use the editor and the map commands, which it registers at level 6.
+    // MapEditing checks the GM level again for everything that reaches the server.
+    const bool canEdit = gm >= GAME_MASTER_LEVEL_JUNIOR_DEVELOPER;
+    LDFData<bool>* editor_enabled = new LDFData<bool>(u"editor_enabled", canEdit);
+    LDFData<int32_t>* editor_level = new LDFData<int32_t>(u"editor_level", canEdit ? 9 : 0);
 
     LDFData<float>* posX = new LDFData<float>(u"position.x", position.x);
     LDFData<float>* posY = new LDFData<float>(u"position.y", position.y);

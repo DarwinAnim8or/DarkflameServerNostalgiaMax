@@ -370,7 +370,7 @@ void SlashCommandHandler::HandleChatCommand(const std::u16string& command, Entit
 				entity->GetCharacter()->SaveXMLToDatabase();
 
 				GameMessages::StopAll2DAmbientSounds(entity);
-				WorldPackets::SendTransferToWorld(sysAddr, serverIP, serverPort, mythranShift);
+				UserManager::Instance()->TransferToWorld(sysAddr, zoneID, zoneInstance, serverIP, serverPort, mythranShift);
 			});
 	}
 
@@ -399,7 +399,7 @@ void SlashCommandHandler::HandleChatCommand(const std::u16string& command, Entit
 				entity->GetCharacter()->SaveXMLToDatabase();
 
 				GameMessages::StopAll2DAmbientSounds(entity);
-				WorldPackets::SendTransferToWorld(sysAddr, serverIP, serverPort, mythranShift);
+				UserManager::Instance()->TransferToWorld(sysAddr, zoneID, zoneInstance, serverIP, serverPort, mythranShift);
 			});
 	}
 
@@ -1804,7 +1804,7 @@ void SlashCommandHandler::HandleChatCommand(const std::u16string& command, Entit
 					entity->GetCharacter()->SaveXMLToDatabase();
 
 					GameMessages::StopAll2DAmbientSounds(entity);
-					WorldPackets::SendTransferToWorld(sysAddr, serverIP, serverPort, mythranShift);
+					UserManager::Instance()->TransferToWorld(sysAddr, zoneID, zoneInstance, serverIP, serverPort, mythranShift);
 				});
 				
                 return;

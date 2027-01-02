@@ -205,6 +205,7 @@ static std::vector<LDFBaseData*> BuildAlphaSaveData(const std::string& xmlData) 
 #include "ExhibitModeration.h"
 #include "ExhibitVotes.h"
 #include "BuildAreas.h"
+#include "MapEditing.h"
 #include "NameModeration.h"
 #include "PropertyManagementComponent.h"
 #include "InventoryComponent.h"
@@ -532,6 +533,7 @@ int main(int argc, char** argv) {
 		//Handle world-specific packets:
 		float timeSpent = 0.0f;
 
+		UserManager::Instance()->UpdateReentries();
 		UserManager::Instance()->DeletePendingRemovals();
 
 		auto t1 = std::chrono::high_resolution_clock::now();
@@ -1229,21 +1231,7 @@ void HandleMasterPacket(Packet* packet) {
 					//Create our user and send them in:
 					UserManager::Instance()->CreateUser(clientAddress, username, sessionKey);
 
-					auto zone = dZoneManager::Instance()->GetZone();
-					if (zone) {
-						float x = 0.0f;
-						float y = 0.0f;
-						float z = 0.0f;
-
-						if (zone->GetZoneID().GetMapID() == 1100) {
-							auto pos = zone->GetSpawnPos();
-							x = pos.x;
-							y = pos.y;
-							z = pos.z;
-						}
-
-						WorldPackets::SendLoadStaticZone(clientAddress, x, y, z, zone->GetChecksum());
-					}
+					WorldPackets::SendLoadCurrentZone(clientAddress);
 
 					if (Game::server->GetZoneID() == 0) {
 						//Since doing this reroute breaks the client's request, we have to call this manually.
@@ -1405,6 +1393,26 @@ void HandlePacket(Packet* packet) {
 	if (packet->data[1] != WORLD) return;
 	
 	switch (packet->data[3]) {
+		case MSG_WORLD_CLIENT_SLASH_RELOAD_MAP:
+			MapEditing::HandleReload(packet);
+			break;
+
+		case MSG_WORLD_CLIENT_SLASH_PUSH_MAP_REQUEST:
+			MapEditing::HandlePushRequest(packet);
+			break;
+
+		case MSG_WORLD_CLIENT_SLASH_PUSH_MAP:
+			MapEditing::HandlePush(packet);
+			break;
+
+		case MSG_WORLD_CLIENT_SLASH_PULL_MAP:
+			MapEditing::HandlePull(packet);
+			break;
+
+		case MSG_WORLD_CLIENT_LOCK_MAP_REQUEST:
+			MapEditing::HandleLock(packet);
+			break;
+
 		case MSG_WORLD_CLIENT_VALIDATION: {
 			std::string username = PacketUtils::ReadString(0x08, packet, true);
 			std::string sessionKey = PacketUtils::ReadString(74, packet, true).substr(0, 32);

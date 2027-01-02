@@ -22,6 +22,9 @@
 #include "Entity.h"
 #include "EntityManager.h"
 #include "SkillComponent.h"
+#include "Player.h"
+#include "PropertyManagementComponent.h"
+#include "dMessageIdentifiers.h"
 
 UserManager * UserManager::m_Address = nullptr;
 
@@ -538,11 +541,70 @@ void UserManager::LoginCharacter(const SystemAddress& sysAddr, uint32_t playerID
 				character->SetZoneInstance(zoneInstance);
 				character->SetZoneClone(zoneClone);
 			}
-			WorldPackets::SendTransferToWorld(transferAddr, serverIP, serverPort, mythranShift);
+			UserManager::Instance()->TransferToWorld(transferAddr, zoneID, zoneInstance, serverIP, serverPort, mythranShift);
             return;
         });
     } else {
         Game::logger->Log("UserManager", "Unknown error occurred when logging in a character, either hasCharacter or character variable != true.\n");
+    }
+}
+
+// The client can't be transferred to the server it is connected to: it closes the connection and connects again at once
+// (LwoNetClient::Process_World_TransferToWorld, 0x009a88e0), and RakNet refuses a second connection to an address that is
+// still closing. It doesn't need to: it handles the load zone message the same on any connection, and unloads the world it
+// is in first (0x009a7640). So on the server, do what leaving and connecting again would have done.
+void UserManager::TransferToWorld(const SystemAddress& sysAddr, uint32_t zoneID, uint32_t zoneInstance, const std::string& serverIP, uint16_t serverPort, bool mythranShift) {
+    if (zoneID != Game::server->GetZoneID() || zoneInstance != static_cast<uint32_t>(Game::server->GetInstanceID()) || serverPort != Game::server->GetPort()) {
+        WorldPackets::SendTransferToWorld(sysAddr, serverIP, serverPort, mythranShift);
+        return;
+    }
+
+    auto* user = GetUser(sysAddr);
+    if (!user || std::count(m_Reentries.begin(), m_Reentries.end(), sysAddr)) return;
+
+    Game::logger->Log("UserManager", "%s enters zone %i (instance %i) again on the same connection\n", user->GetUsername().c_str(), Game::server->GetZoneID(), Game::server->GetInstanceID());
+
+    // Before the player is removed below, so that the client isn't told to remove its own player while in the world
+    WorldPackets::SendLoadCurrentZone(sysAddr, true);
+
+    // None when coming from character select
+    if (auto* player = Player::GetPlayer(sysAddr)) {
+        if (auto* skillComponent = player->GetComponent<SkillComponent>()) skillComponent->Reset();
+        if (player->GetCharacter()) player->GetCharacter()->SaveXMLToDatabase();
+
+        EntityManager::Instance()->DestroyEntity(player);
+
+        CBITSTREAM;
+        PacketUtils::WriteHeader(bitStream, CHAT_INTERNAL, MSG_CHAT_INTERNAL_PLAYER_REMOVED_NOTIFICATION);
+        bitStream.Write(player->GetObjectID());
+        Game::chatServer->Send(&bitStream, SYSTEM_PRIORITY, RELIABLE, 0, Game::chatSysAddr, false);
+
+        if (PropertyManagementComponent::Instance() != nullptr) PropertyManagementComponent::Instance()->Save();
+    }
+
+    m_Reentries.push_back(sysAddr);
+}
+
+void UserManager::UpdateReentries() {
+    for (auto it = m_Reentries.begin(); it != m_Reentries.end();) {
+        const auto sysAddr = *it;
+        auto* user = GetUser(sysAddr);
+
+        // The player is deleted at the end of an entity update, and uses the user and character until then
+        if (user && Player::GetPlayer(sysAddr) != nullptr) {
+            ++it;
+            continue;
+        }
+
+        it = m_Reentries.erase(it);
+        if (!user) continue; // Left in the meantime
+
+        const std::string username = user->GetUsername();
+        const std::string sessionKey = user->GetSessionKey();
+
+        // Loads the characters again; the one with the latest login is the one that enters
+        DeleteUser(sysAddr);
+        CreateUser(sysAddr, username, sessionKey);
     }
 }
 

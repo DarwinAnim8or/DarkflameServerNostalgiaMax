@@ -134,7 +134,7 @@ void Player::SendToZone(LWOMAPID zoneId, LWOCLONEID cloneId)
 
 		GameMessages::StopAll2DAmbientSounds(entity); // 2D ambient sounds otherwise keep playing in the next world
 
-		WorldPackets::SendTransferToWorld(sysAddr, serverIP, serverPort, mythranShift);
+		UserManager::Instance()->TransferToWorld(sysAddr, zoneID, zoneInstance, serverIP, serverPort, mythranShift);
 
 		EntityManager::Instance()->DestructEntity(entity);
 		return;

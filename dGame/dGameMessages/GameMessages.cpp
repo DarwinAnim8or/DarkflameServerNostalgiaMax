@@ -5866,7 +5866,7 @@ void GameMessages::HandleFireEventServerSide(RakNet::BitStream* inStream, Entity
 			// 2D ambient sounds from zone triggers otherwise keep playing in the next world.
 			GameMessages::StopAll2DAmbientSounds(player);
 
-			WorldPackets::SendTransferToWorld(sysAddr, serverIP, serverPort, mythranShift);
+			UserManager::Instance()->TransferToWorld(sysAddr, zoneID, zoneInstance, serverIP, serverPort, mythranShift);
 			return;
 		});
 	}

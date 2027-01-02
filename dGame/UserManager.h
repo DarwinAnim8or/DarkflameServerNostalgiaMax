@@ -38,7 +38,13 @@ public:
 	void RenameCharacter(const SystemAddress& sysAddr, Packet* packet);
 	void LoginCharacter(const SystemAddress& sysAddr, uint32_t playerID);
 
+	// Sends a player to the server Master answered with, which can be the one they are already on
+	void TransferToWorld(const SystemAddress& sysAddr, uint32_t zoneID, uint32_t zoneInstance, const std::string& serverIP, uint16_t serverPort, bool mythranShift);
+	// Finishes the transfers to this server. Call every frame, after the entity update and before DeletePendingRemovals.
+	void UpdateReentries();
+
 	void SaveAllActiveCharacters();
+
 
 	size_t GetUserCount() const { return m_Users.size(); }
 
@@ -47,6 +53,7 @@ private:
 	//std::vector<User*> m_Users;
 	std::map<SystemAddress, User*> m_Users;
 	std::vector<User*> m_UsersToDelete;
+	std::vector<SystemAddress> m_Reentries; // Players entering the zone this server runs again
 	
 	std::vector<std::string> m_FirstNames;
 	std::vector<std::string> m_MiddleNames;

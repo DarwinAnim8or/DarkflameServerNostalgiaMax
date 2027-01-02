@@ -1432,6 +1432,22 @@ void HandlePacket(Packet* packet) {
 			break;
 		}
 
+		case MSG_MASTER_RELOAD_ZONE: {
+			RakNet::BitStream inStream(packet->data, packet->length, false);
+			uint64_t header = inStream.Read(header);
+
+			LWOMAPID mapID;
+			if (Game::im->GetInstanceBySysAddr(packet->systemAddress) == nullptr || !inStream.Read(mapID))
+				return;
+
+			// Zone files are read once, when a world starts. The next player to enter gets a new instance.
+			Game::logger->Log("MasterServer", "Shutting down every instance of map %i to reload it\n", static_cast<int>(mapID));
+			for (auto* instance : Game::im->GetInstances()) {
+				if (instance != nullptr && instance->GetMapID() == mapID && instance->GetIsReady()) instance->Shutdown();
+			}
+			break;
+		}
+
 		case MSG_MASTER_SHUTDOWN_UNIVERSE: {
 			Game::logger->Log("MasterServer","Received shutdown universe command, shutting down in 10 minutes.\n");
 			shouldShutdown = true;
